@@ -1,0 +1,60 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["**/out/**", "**/dist/**", "**/node_modules/**", "**/release/**", "test-results/**"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error"
+  },
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "eslint/no-underscore-dangle": "off",
+    "unicorn/require-module-specifiers": "off",
+    "import/no-unassigned-import": "off"
+  },
+  "overrides": [
+    {
+      "files": ["packages/host/test/**", "packages/llm/test/**", "packages/store/test/**", "apps/desktop/src/renderer/src/**/*.spec.ts", "e2e/**"],
+      "rules": {
+        "typescript/no-non-null-assertion": "off"
+      }
+    },
+    {
+      "files": ["apps/desktop/src/renderer/**"],
+      "rules": {
+        "eslint/no-restricted-imports": ["error", {
+          "paths": [
+            { "name": "electron", "allowTypeImports": true, "message": "渲染器只能用 preload 暴露的 window 能力" },
+            { "name": "@hibot/store", "message": "渲染器不直连数据库，走 RPC" },
+            { "name": "@hibot/llm", "message": "渲染器不跑模型调用，走 RPC" },
+            { "name": "@hibot/host", "message": "渲染器不 import 宿主实现，只依赖 @hibot/protocol" }
+          ],
+          "patterns": [{ "group": ["node:*"], "message": "渲染器没有 Node 环境" }]
+        }]
+      }
+    },
+    {
+      "files": ["apps/desktop/src/preload/**"],
+      "rules": {
+        "eslint/no-restricted-imports": ["error", {
+          "paths": [
+            { "name": "@hibot/store", "message": "preload 不碰数据库" },
+            { "name": "@hibot/llm", "message": "preload 不跑模型调用" },
+            { "name": "@hibot/host", "message": "preload 只做 contextBridge 白名单" }
+          ]
+        }]
+      }
+    },
+    {
+      "files": ["packages/protocol/**"],
+      "rules": {
+        "eslint/no-restricted-imports": ["error", {
+          "patterns": [{
+            "group": ["node:*", "electron", "react", "react-dom", "@hibot/store", "@hibot/llm", "@hibot/host"],
+            "message": "protocol 是纯契约层，不得依赖运行时或具体实现"
+          }]
+        }]
+      }
+    }
+  ]
+}

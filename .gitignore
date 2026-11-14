@@ -4,6 +4,7 @@ docs-internal/
 # 依赖与产物
 node_modules/
 dist/
+out/
 release/
 *.tsbuildinfo
 

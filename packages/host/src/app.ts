@@ -8,7 +8,7 @@ import {
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
-import { createEventBus, type EventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { runTurn } from "./turn.js";
 import type { MessagesRepo, SessionsRepo } from "./ports.js";
 

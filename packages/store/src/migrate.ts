@@ -21,7 +21,7 @@ const FILE_RE = /^(\d{4})_([a-z0-9_]+)\.sql$/;
 export function migrate(db: Db, migrationsDir: string): MigrationResult {
   const files = readdirSync(migrationsDir)
     .filter((f) => FILE_RE.test(f))
-    .sort();
+    .toSorted();
 
   const currentRow = db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
   const from = currentRow?.user_version ?? 0;

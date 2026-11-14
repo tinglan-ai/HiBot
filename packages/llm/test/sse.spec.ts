@@ -25,7 +25,7 @@ describe("SSE 解析", () => {
   });
 
   it("跨分片的一帧能正确拼起来（真实网络的分片场景）", async () => {
-    const frames = await collect(streamOf(["data: {\"hel", 'lo\":1}\n', "\n"]));
+    const frames = await collect(streamOf(["data: {\"hel", 'lo":1}\n', "\n"]));
     expect(frames).toHaveLength(1);
     expect(frames[0]?.data).toBe('{"hello":1}');
   });
