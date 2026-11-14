@@ -5,9 +5,11 @@ export * from "./truncate.js";
 export * from "./decide.js";
 export * from "./fingerprint.js";
 export * from "./registry.js";
+export * from "./select.js";
 export { readFileTool, listDirTool, runCommandTool, BUILTIN_TOOLS } from "./builtin.js";
 export { readProcessOutputTool, killProcessTool, JOB_TOOLS } from "./builtin-jobs.js";
 export { searchFilesTool } from "./builtin-search.js";
+export { requestToolsTool, REQUEST_TOOLS_NAME } from "./builtin-request.js";
 export {
   writeFileTool,
   editFileTool,

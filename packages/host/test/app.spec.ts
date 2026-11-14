@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEventBus } from "../src/events.js";
-import { makeHost, TOKEN } from "./helpers.js";
+import { auth, createSession, makeHost, TOKEN } from "./helpers.js";
 
 function makeApp() {
   const { app, bus } = makeHost();
@@ -36,6 +36,39 @@ describe("鉴权", () => {
       headers: { authorization: "Bearer wrong" },
     });
     expect(res.status).toBe(401);
+  });
+});
+
+describe("会话接口的输入校验", () => {
+  it("agentId 传数字返回 400，而不是 500", async () => {
+    const { app, db } = makeHost();
+    const res = await app.request("/v1/sessions", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ agentId: 5 }),
+    });
+    expect(res.status).toBe(400);
+    db.close();
+  });
+
+  it("limit 非法时退回默认值，不会退化成不限量", async () => {
+    const { app, messages, db } = makeHost();
+    const sessionId = await createSession(app);
+    for (let i = 0; i < 210; i += 1) {
+      messages.append({ sessionId, role: "user", clientMessageId: `m-${i}` });
+    }
+
+    // ?limit=abc → NaN。以前直接传给 SQLite，LIMIT NULL 等于不限量，一次拉全库
+    const malformed = await app.request(`/v1/sessions/${sessionId}/messages?limit=abc`, {
+      headers: auth,
+    });
+    expect(((await malformed.json()) as { messages: unknown[] }).messages).toHaveLength(200);
+
+    const negative = await app.request(`/v1/sessions/${sessionId}/messages?limit=-5`, {
+      headers: auth,
+    });
+    expect(((await negative.json()) as { messages: unknown[] }).messages).toHaveLength(1);
+    db.close();
   });
 });
 

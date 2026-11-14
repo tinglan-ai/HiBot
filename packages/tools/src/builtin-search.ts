@@ -34,6 +34,7 @@ export const searchFilesTool: ToolDefinition<z.infer<typeof SearchFilesInput>> =
     "在代码库里找东西：按文件名找，或按内容正则找。不知道某个东西在哪个文件里、要找某个定义/调用点/某段文本时用它；只想看目录结构用 list_dir。",
   inputSchema: SearchFilesInput,
   capabilities: ["fs.read", "fs.list"],
+  groups: ["search"],
   minTier: "readonly",
   timeoutMs: 20_000,
   outputBudgetChars: 24_000,

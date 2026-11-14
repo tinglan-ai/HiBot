@@ -41,6 +41,12 @@ export type ChatAction =
   | { type: "reset"; messages: MessageView[]; approvals?: ApprovalView[] }
   | { type: "event"; event: DomainEvent }
   | { type: "approval_decided"; approvalId: string }
+  /**
+   * 切回一个还在流式的会话时恢复光标。
+   *
+   * 历史接口只返回已落库的消息，不返回"这条还在写"；切走再切回时只能由界面凭事件记录补这一笔。
+   */
+  | { type: "streaming"; messageId: string }
   | { type: "error"; message: string };
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
@@ -53,8 +59,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         error: null,
       };
 
+    case "streaming":
+      return { ...state, streamingId: action.messageId };
+
     case "error":
-      return { ...state, error: action.message };
+      // 失败就是本轮结束了：光标不能再亮着（断流时尤其明显——没有终态事件，只剩它提醒用户）。
+      // 宿主恢复流式时会靠下一条 delta 把 streamingId 重新点起来。
+      return { ...state, error: action.message, streamingId: null };
 
     case "approval_decided":
       return { ...state, approvals: state.approvals.filter((a) => a.id !== action.approvalId) };
@@ -67,6 +78,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (state.messages.some((m) => m.id === e.message.id)) return state;
         return {
           ...state,
+          // 新回合开始了，上一条红字该退场：一次失败之后成功聊上，报错还挂着就是假消息
+          error: null,
           messages: [
             ...state.messages,
             {
@@ -157,7 +170,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       }
 
       if (e.type === "message.completed") {
-        return { ...state, streamingId: state.streamingId === e.messageId ? null : state.streamingId };
+        // 回合正常收尾同样清掉旧报错：断流后重连、新消息又跑通了，红字留着只会误导
+        return {
+          ...state,
+          error: null,
+          streamingId: state.streamingId === e.messageId ? null : state.streamingId,
+        };
       }
 
       if (e.type === "error") {

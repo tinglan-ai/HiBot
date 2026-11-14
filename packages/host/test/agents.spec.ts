@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { createMockProvider, type ChatRequest } from "@hibot/llm";
-import { auth, createSession, makeHost } from "./helpers.js";
+import {
+  auth,
+  createSession,
+  makeHost,
+  scriptedProvider,
+  textEvents,
+  toolCallEvents,
+} from "./helpers.js";
 
 interface AgentDto {
   id: string;
@@ -10,6 +17,7 @@ interface AgentDto {
   model: string | null;
   sessionId: string | null;
   lastActiveAt: number | null;
+  archivedAt?: number | null;
 }
 
 async function lister(app: ReturnType<typeof makeHost>["app"]): Promise<AgentDto[]> {
@@ -169,6 +177,132 @@ describe("人格与模型真的生效", () => {
     db.close();
   });
 });
+describe("归档与恢复", () => {
+  it("归档后从列表消失，已归档里能找回来，聊天记录一起留着", async () => {
+    const { app, db } = makeHost();
+    const created = await app.request("/v1/agents", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "小周", emoji: "🧑‍💻", persona: "爱较真" }),
+    });
+    const id = ((await created.json()) as { agent: AgentDto }).agent.id;
+    const sessionId = await createSession(app, id);
+
+    const archived = await app.request(`/v1/agents/${id}`, { method: "DELETE", headers: auth });
+    expect(archived.status).toBe(200);
+    expect((await archived.json()) as { archived: boolean }).toEqual({ archived: true });
+
+    // 正常列表里没有了
+    expect((await lister(app)).map((a) => a.id)).not.toContain(id);
+
+    // 已归档里能找回来，且会话还在——"删掉一个 Bot"不该顺手抹掉聊天记录
+    const res = await app.request("/v1/agents/archived", { headers: auth });
+    const list = ((await res.json()) as { agents: AgentDto[] }).agents;
+    const found = list.find((a) => a.id === id);
+    expect(found?.name).toBe("小周");
+    expect(found?.sessionId).toBe(sessionId);
+    expect(found?.archivedAt).toBeGreaterThan(0);
+
+    // 恢复后回到列表，人格也还在
+    const restored = await app.request(`/v1/agents/${id}/restore`, { method: "POST", headers: auth });
+    expect(restored.status).toBe(200);
+    const back = ((await restored.json()) as { agent: AgentDto }).agent;
+    expect(back.persona).toBe("爱较真");
+    expect((await lister(app)).map((a) => a.id)).toContain(id);
+    db.close();
+  });
+
+  it("默认 Bot 不能归档：重启会把它恢复回来，删了又回来更困惑", async () => {
+    const { app, db } = makeHost();
+    const res = await app.request("/v1/agents/default", { method: "DELETE", headers: auth });
+    expect(res.status).toBe(409);
+    expect((await lister(app)).map((a) => a.id)).toEqual(["default"]);
+    db.close();
+  });
+
+  it("归档后建了同名 Bot，恢复旧的要 409，而不是替用户改名", async () => {
+    const { app, db } = makeHost();
+    const created = await app.request("/v1/agents", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "小周" }),
+    });
+    const oldId = ((await created.json()) as { agent: AgentDto }).agent.id;
+    await app.request(`/v1/agents/${oldId}`, { method: "DELETE", headers: auth });
+
+    // 唯一索引只约束"未归档"的行，所以同名新 Bot 建得出来
+    const again = await app.request("/v1/agents", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "小周" }),
+    });
+    expect(again.status).toBe(201);
+
+    const restore = await app.request(`/v1/agents/${oldId}/restore`, { method: "POST", headers: auth });
+    expect(restore.status).toBe(409);
+    expect(((await restore.json()) as { detail: string }).detail).toContain("同名");
+    db.close();
+  });
+
+  it("恢复一个不存在的归档 id 返回 404", async () => {
+    const { app, db } = makeHost();
+    const res = await app.request("/v1/agents/ghost/restore", { method: "POST", headers: auth });
+    expect(res.status).toBe(404);
+    db.close();
+  });
+});
+
+/** 以某个 Bot 的身份跑一次命令，返回它落库的工具卡状态 */
+async function runCommandAs(
+  app: ReturnType<typeof makeHost>["app"],
+  messages: ReturnType<typeof makeHost>["messages"],
+  agentId: string,
+  clientMessageId: string,
+): Promise<string | undefined> {
+  const sessionId = await createSession(app, agentId);
+  await app.request(`/v1/sessions/${sessionId}/messages`, {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ text: "跑个命令", clientMessageId }),
+  });
+  const card = messages
+    .listBySession(sessionId)
+    .flatMap((m) => m.parts)
+    .filter((p) => p.kind === "tool_call")
+    .map((p) => JSON.parse(p.content) as { status?: string });
+  return card[0]?.status;
+}
+
+describe("Bot 的权限档位", () => {
+  it("Bot 设成只读就真的只读——档位存了却不用等于没有", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-tier", "run_command", { command: "echo tier-check" }),
+      textEvents("好"),
+    ]);
+    const { app, messages, db } = makeHost({ provider });
+    const created = await app.request("/v1/agents", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "看客", tier: "readonly" }),
+    });
+    const id = ((await created.json()) as { agent: AgentDto }).agent.id;
+
+    expect(await runCommandAs(app, messages, id, "tier-1")).toBe("denied");
+    db.close();
+  });
+
+  it("Bot 的档位不能比全局更宽：全局只读时默认 Bot 仍是只读", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-tier2", "run_command", { command: "echo tier-check" }),
+      textEvents("好"),
+    ]);
+    // 默认 Bot 在库里是 workspace；全局 readonly 必须压住它（档位只收紧不放大）
+    const { app, messages, db } = makeHost({ provider, tier: "readonly" });
+    expect(await runCommandAs(app, messages, "default", "tier-2")).toBe("denied");
+    db.close();
+  });
+});
+
 describe("最后活跃时间跟着消息走", () => {
   it("发一条消息后会话的 updatedAt 会前进，Bot 列表的顺序才说得通", async () => {
     const { app, sessions, db } = makeHost();

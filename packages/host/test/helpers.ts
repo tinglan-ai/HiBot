@@ -11,6 +11,7 @@ import {
   defaultMigrationsDir,
   migrate,
   openDb,
+  schemaVersion,
 } from "@hibot/store";
 import { createMockProvider, type LlmEvent, type LlmProvider } from "@hibot/llm";
 import { createJobService, type PermissionTier } from "@hibot/tools";
@@ -68,6 +69,7 @@ export function makeHost(options: HostOptions = {}) {
     audit,
     ...(options.provider === null ? {} : { provider: options.provider ?? createMockProvider() }),
     defaultModel: "mock-model",
+    dbVersion: schemaVersion(db),
     model,
     logger,
     jobs,

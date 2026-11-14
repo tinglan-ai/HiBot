@@ -262,8 +262,70 @@ body {
   font-weight: 600;
 }
 
+/*
+ * 一格里两个按钮：主按钮吃掉整行宽度，归档按钮固定宽。
+ * 归档按钮不放进主按钮里（按钮不能嵌套），所以宽度得由外层这层 flex 分。
+ */
+.bot-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.bot-row > .bot-item {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+/*
+ * 归档按钮常驻但压暗，hover 才提亮：完全藏到 hover 才出现的话，
+ * 用触控板的人要先乱划一下才知道这里有东西。
+ */
+.bot-row__archive {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity var(--dur-fast) var(--ease-out-quint),
+    background var(--dur-fast) var(--ease-out-quint);
+}
+
+.bot-row:hover .bot-row__archive { opacity: 1; }
+
+.bot-row__archive:hover {
+  background: var(--color-hover);
+  color: var(--color-text-primary);
+}
+
+.bot-row__archive:focus-visible {
+  outline: 2px solid var(--brand-400);
+  outline-offset: -2px;
+  opacity: 1;
+}
+
+.sidebar__footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
 .sidebar__new {
   width: 100%;
+}
+
+/* 归档入口比「+ 新建 Bot」轻一档：主操作仍然是新建 */
+.sidebar__archived {
+  width: 100%;
+  color: var(--color-text-tertiary);
 }
 
 .main {
@@ -747,6 +809,49 @@ body {
   margin-top: var(--space-2);
 }
 
+/* ---------- 归档确认层与「已归档」弹层 ---------- */
+/* 确认层只有一两句话，380px 就够；窄一点反而更像"一个需要回答的问题" */
+.settings__panel--confirm {
+  max-width: 380px;
+}
+
+.settings__panel--archived {
+  max-width: 520px;
+}
+
+.archived {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.archived__emoji {
+  flex: 0 0 auto;
+  font-size: var(--text-md);
+  line-height: 1;
+}
+
+.archived__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archived__meta {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---------- 新建 Bot 弹层（复用 .settings 的遮罩与面板） ---------- */
 /* 人格 textarea 加四排模板按钮，420px 会挤成两行一个字，宽一点读得下去 */
 .settings__panel--wide {
@@ -935,3 +1040,133 @@ body {
   color: var(--color-text-secondary);
   word-break: break-all;
 }
+
+/* ---------- 审批中心的两个页签 ---------- */
+/*
+ * 页签贴着一条下边线，选中项用品牌色压一条 2px 的下划线：
+ * 不做整块填充，免得和下面的卡片抢视觉重量（面板里已经有琥珀色待审批卡了）。
+ */
+.approvals-tabs {
+  display: flex;
+  gap: var(--space-1);
+  margin: var(--space-3) 0 var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.approvals-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 var(--space-3);
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.approvals-tab:hover { color: var(--color-text-secondary); }
+
+.approvals-tab:focus-visible {
+  outline: 2px solid var(--brand-400);
+  outline-offset: -2px;
+}
+
+.approvals-tab--active {
+  border-bottom-color: var(--color-brand-solid);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.approvals-tab--active .approvals-tab__count {
+  background: color-mix(in srgb, var(--brand-500) 16%, transparent);
+  color: var(--color-brand-solid);
+}
+
+.approvals-tab__count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--color-hover);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* ---------- 已处理的审批 ---------- */
+.history {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.history__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.history__time {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 「谁想干的」靠右：一眼能把"谁"和"什么时候"分开，不会读成一长串 */
+.history__bot {
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.history__desc {
+  margin-top: var(--space-1);
+  color: var(--color-text-primary);
+  word-break: break-all;
+}
+
+.history__reason {
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.history__args {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.history__args pre {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2);
+  max-height: 140px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg, var(--n-200));
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/*
+ * 状态徽标：和 .pill 同一档尺寸，语气色直接复用语义 token，
+ * 暗色主题下自动跟着 --color-*-bg/fg 翻转，不用为浅色底单独调一版。
+ */
+.history-status {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.history-status--ok { background: var(--color-ok-bg); color: var(--color-ok-fg); }
+.history-status--bad { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+.history-status--warn { background: var(--color-warn-bg); color: var(--color-warn-fg); }

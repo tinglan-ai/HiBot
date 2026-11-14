@@ -40,6 +40,18 @@ export function formatLastActive(at: number | null, now: number): string {
 }
 
 /**
+ * 归档时间的文案。
+ *
+ * 复用上面那套"多久之前"的口径，而不是另写一套日期格式：用户刚在左栏见过「3 分钟前」，
+ * 归档列表里再换成「14:03」就得让他在脑子里换算一遍。协议里这个字段是可选的，空值直说不知道。
+ */
+export function formatArchivedAt(at: number | null, now: number): string {
+  if (at === null) return "归档时间未知";
+  const relative = formatLastActive(at, now);
+  return relative === "刚刚" ? "刚刚归档" : `${relative}归档`;
+}
+
+/**
  * 授权还剩多久。和上面那个反着算：一个说"过去多久"，一个说"还有多久"。
  *
  * 一律向下取整：剩 29.6 天说成"29 天"只是保守，说成"30 天"会让人晚一天发现权限过期。

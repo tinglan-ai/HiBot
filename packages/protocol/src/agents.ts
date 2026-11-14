@@ -21,6 +21,13 @@ export const AgentSummary = z.object({
   sessionId: z.string().nullable(),
   /** 最近活跃时间（最近会话的 updatedAt）；没有会话为 null */
   lastActiveAt: z.number().int().nullable(),
+  /**
+   * 归档时间。非空 = 已收进「已归档」，正常列表里不出现。
+   *
+   * 可选而不是必填：创建/更新接口返回的对象不必为了一个字段全部重构成 null，
+   * 只有归档列表（GET /v1/agents/archived）会带上它。
+   */
+  archivedAt: z.number().int().nullable().optional(),
 });
 export type AgentSummary = z.infer<typeof AgentSummary>;
 

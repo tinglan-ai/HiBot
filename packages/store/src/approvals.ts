@@ -133,6 +133,20 @@ export function createApprovalsRepo(db: Db) {
       return this.get(id);
     },
 
+    /**
+     * 进程启动时把上一进程留下的 pending 全部转 expired。
+     *
+     * 审批的"等待者"是一个内存里的 Promise：进程一死，那个回合就没了。
+     * 这些行如果留在 pending，界面会一直显示"等你决定"，点下去只会拿到 409——
+     * 用户被一个永远处理不掉的红点吊着。诚实的做法是标记超时，让它在历史里留痕。
+     */
+    expireAllPending(now = Date.now()): number {
+      const result = db
+        .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE status = 'pending'")
+        .run(now);
+      return Number(result.changes ?? 0);
+    },
+
     /** 过期的待决审批转 expired。启动时与每次查询前各跑一次。 */
     expireStale(now = Date.now()): number {
       const result = db
@@ -154,6 +168,18 @@ export function createApprovalsRepo(db: Db) {
       return allRows<RawApproval>(
         db,
         "SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at ASC",
+      ).map(toRow);
+    },
+
+    /**
+     * 审批历史（跨会话）。只收终态：pending 还在等用户决定，混进"已处理"列表只会越看越乱。
+     * decided_at 可能撞在同一毫秒（过期清理与手动决定同毫秒发生），rowid DESC 兜底让顺序可复现。
+     */
+    listHistoryAll(limit = 50): ApprovalRow[] {
+      return allRows<RawApproval>(
+        db,
+        "SELECT * FROM approvals WHERE status != 'pending' ORDER BY decided_at DESC, rowid DESC LIMIT ?",
+        limit,
       ).map(toRow);
     },
 

@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import {
   API_PREFIX,
+  ApprovalSummary,
   CreateAgentInput,
+  CreateSessionInput,
   DecideApprovalInput,
   HealthResponse,
   PROTOCOL_VERSION,
@@ -12,11 +14,12 @@ import {
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
-import type { JobService, PermissionTier } from "@hibot/tools";
+import type { ApprovalRow } from "@hibot/store";
+import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import type { EventBus } from "./events.js";
 import type { ModelRuntime } from "./model-runtime.js";
 import type { Logger } from "./logger.js";
-import { runTurn } from "./turn.js";
+import { DuplicateMessageError, runTurn } from "./turn.js";
 import type { AgentsRepo, ApprovalsRepo, AuditRepo, GrantsRepo, MessagesRepo, SessionsRepo } from "./ports.js";
 
 export interface BuildAppOptions {
@@ -44,7 +47,10 @@ export interface BuildAppOptions {
   systemPrompt?: string;
   /** 工具能碰的文件边界与权限档位 */
   workspaceRoot: string;
+  /** 全局默认档位。Bot 自己的档位只能更严，不能更松 */
   tier: PermissionTier;
+  /** 数据库 schema 版本，健康检查如实上报（以前恒为 0，等于没有这个人） */
+  dbVersion?: number;
 }
 
 /** 审批等不到决定时的兜底（与 turn.ts 的 TTL 一致） */
@@ -53,6 +59,17 @@ const APPROVAL_WAIT_MS = 60 * 60 * 1000;
 /** 重名靠数据库唯一索引兜住——先查一遍再插会在并发下漏掉（"两个都查了都没有"） */
 function isUniqueViolation(error: unknown): boolean {
   return error instanceof Error && /UNIQUE constraint failed/.test(error.message);
+}
+
+/**
+ * 审批转 DTO 一律走这里。
+ *
+ * 库里存着 argsRaw（完整参数，重放校验要用）和指纹；界面只需要预览。
+ * 之前直接把行对象塞进响应，等于把一个可能夹带密钥的完整命令交给渲染进程——
+ * 一次 XSS 就能把它带走。ApprovalSummary 是白名单，zod 会剔除多余字段。
+ */
+function toApprovalDto(row: ApprovalRow, agentName: string | null): ApprovalSummary {
+  return ApprovalSummary.parse({ ...row, agentName });
 }
 
 /**
@@ -144,7 +161,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       HealthResponse.parse({
         status: "ok",
         version,
-        dbVersion: 0,
+        dbVersion: options.dbVersion ?? 0,
         uptimeMs: Date.now() - startedAt,
         protocolVersion: PROTOCOL_VERSION,
       }),
@@ -187,19 +204,37 @@ export function buildApp(options: BuildAppOptions): Hono {
   // ── Bot ────────────────────────────────────────────────────
   // 列表要带上"最近一个会话"，否则界面没法做到"点一下就进去"
 
-  function summarizeAgents(): Array<ReturnType<AgentsRepo["create"]> & { sessionId: string | null; lastActiveAt: number | null }> {
+  /**
+   * 给 Bot 挂上"最近一个会话"和"最后活跃"。
+   *
+   * 泛型不是花架子：归档列表的元素多一个 archivedAt，用同一个函数就不会出现
+   * "列表里有、归档里丢字段"这种两边各自维护的漂移。
+   */
+  function summarizeAgents<T extends { id: string }>(
+    source: readonly T[],
+  ): Array<T & { sessionId: string | null; lastActiveAt: number | null }> {
     const recent = new Map<string, { id: string; updatedAt: number }>();
     // sessions.list() 已按 updated_at DESC 排好，第一个就是每个 Bot 最近的会话
     for (const session of sessions.list()) {
       if (!recent.has(session.agentId)) recent.set(session.agentId, session);
     }
-    return agents.list().map((agent) => {
+    return source.map((agent) => {
       const last = recent.get(agent.id);
       return { ...agent, sessionId: last?.id ?? null, lastActiveAt: last?.updatedAt ?? null };
     });
   }
 
-  app.get(`${API_PREFIX}/agents`, (c) => c.json({ agents: summarizeAgents() }));
+  app.get(`${API_PREFIX}/agents`, (c) => c.json({ agents: summarizeAgents(agents.list()) }));
+
+  /**
+   * 已归档的 Bot。
+   *
+   * 归档不是删除：会话与消息都还在，恢复之后能接着聊。用户建错一个 Bot 的成本
+   * 不该是"它永远占着左栏"。
+   */
+  app.get(`${API_PREFIX}/agents/archived`, (c) =>
+    c.json({ agents: summarizeAgents(agents.listArchived()) }),
+  );
 
   app.post(`${API_PREFIX}/agents`, async (c) => {
     const parsed = CreateAgentInput.safeParse(await c.req.json().catch(() => ({})));
@@ -249,7 +284,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     try {
       const updated = agents.update(id, parsed.data);
       if (!updated) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot。" }), 404);
-      const summary = summarizeAgents().find((a) => a.id === id);
+      const summary = summarizeAgents(agents.list()).find((a) => a.id === id);
       return c.json({ agent: summary ?? { ...updated, sessionId: null, lastActiveAt: null } });
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -259,13 +294,81 @@ export function buildApp(options: BuildAppOptions): Hono {
     }
   });
 
+  /**
+   * 归档一个 Bot（软删）。
+   *
+   * 默认 Bot 拒绝：ensureDefault() 在每次启动时都会把它恢复回来——
+   * "删了又自己回来"比"不让删"更让人困惑。想换掉它，改名字和人格即可。
+   */
+  app.delete(`${API_PREFIX}/agents/:id`, (c) => {
+    const id = c.req.param("id");
+    if (id === "default") {
+      return c.json(
+        makeProblem("CONFLICT", {
+          detail: "默认 Bot 不能归档。你可以改它的名字和人格；想换个主力，新建一个 Bot 就行。",
+        }),
+        409,
+      );
+    }
+    const name = agents.get(id)?.name;
+    if (!agents.archive(id)) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot，它可能已经被归档了。" }), 404);
+    }
+    logger.info("Bot 已归档", { agentId: id, name });
+    return c.json({ archived: true });
+  });
+
+  /**
+   * 把归档的 Bot 请回来。
+   *
+   * 名字是唯一索引（只对未归档的行生效）：归档一个 Bot 后又建了同名的新 Bot，
+   * 恢复时必然撞名。这时不能替用户改名——两个"小明"谁是谁，只有用户知道。
+   */
+  app.post(`${API_PREFIX}/agents/:id/restore`, (c) => {
+    const id = c.req.param("id");
+    try {
+      const restored = agents.restore(id);
+      if (!restored) {
+        return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个已归档的 Bot。" }), 404);
+      }
+      logger.info("Bot 已恢复", { agentId: id, name: restored.name });
+      return c.json({ agent: summarizeAgents([restored])[0] });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        return c.json(
+          makeProblem("CONFLICT", {
+            detail: "已经有一个同名 Bot 在列表里了。先给它改个名字，再恢复这个。",
+          }),
+          409,
+        );
+      }
+      throw error;
+    }
+  });
+
   app.post(`${API_PREFIX}/sessions`, async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { agentId?: string; title?: string };
-    const agentId = body.agentId?.trim() || "default";
+    // as: req.json() 的静态类型是 unknown/any；这里立刻过 zod，不再把裸值往下传
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const rawAgentId = body["agentId"] ?? "default";
+    const parsed = CreateSessionInput.safeParse({
+      agentId: typeof rawAgentId === "string" ? rawAgentId.trim() : rawAgentId,
+      ...(body["title"] === undefined ? {} : { title: body["title"] }),
+    });
+    if (!parsed.success) {
+      return c.json(
+        makeProblem("VALIDATION_FAILED", {
+          detail: "agentId 必须是非空字符串，标题最多 200 字。",
+          context: { issues: parsed.error.issues },
+        }),
+        400,
+      );
+    }
+
+    const agentId = parsed.data.agentId;
     if (!agents.get(agentId)) {
       return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot，它可能已经被删除了。" }), 404);
     }
-    const session = sessions.create({ agentId, title: body.title ?? null });
+    const session = sessions.create({ agentId, title: parsed.data.title ?? null });
     return c.json({ session }, 201);
   });
 
@@ -279,7 +382,11 @@ export function buildApp(options: BuildAppOptions): Hono {
     if (!sessions.get(id)) {
       return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
     }
-    return c.json({ messages: messages.listBySession(id, Number(c.req.query("limit") ?? 200)) });
+    // ?limit=abc 会得到 NaN；SQLite 把 NaN 绑成 NULL，LIMIT NULL 等于不限量。
+    // 历史接口有这个 clamp，这里之前漏了。
+    const rawLimit = Number(c.req.query("limit") ?? 200);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 1000) : 200;
+    return c.json({ messages: messages.listBySession(id, limit) });
   });
 
   /**
@@ -328,6 +435,27 @@ export function buildApp(options: BuildAppOptions): Hono {
     // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
     const modelName = agent?.model ?? chosen.model;
 
+    /**
+     * 实际生效的档位：Bot 的档位只能收紧，不能放大（《10-架构/04》§3.1）。
+     *
+     * 取更严的那个而不是直接信 agent.tier：全局档位是宿主启动时的安全边界，
+     * 一个 Bot 的配置不该能把它撬开。反过来，Bot 设成只读就必须真的是只读——
+     * 以前这个字段存了、能改，但一次都没被读过。
+     */
+    const effectiveTier: PermissionTier =
+      agent && tierRank(agent.tier) < tierRank(options.tier) ? agent.tier : options.tier;
+
+    // 同一会话同时只允许一个回合：两条并行回合会交错写同一份消息流，
+    // 而且后一条的 finally 会把前一条的取消器删掉，"停止"从此对它失效。
+    if (running.has(sessionId)) {
+      return c.json(
+        makeProblem("CONFLICT", {
+          detail: "这个会话还在回复上一条消息。等它结束，或者先点「停止」。",
+        }),
+        409,
+      );
+    }
+
     const controller = new AbortController();
     running.set(sessionId, controller);
     try {
@@ -342,7 +470,7 @@ export function buildApp(options: BuildAppOptions): Hono {
           jobs,
           bus,
           workspaceRoot: options.workspaceRoot,
-          tier: options.tier,
+          tier: effectiveTier,
           awaitApproval,
         },
         {
@@ -358,8 +486,21 @@ export function buildApp(options: BuildAppOptions): Hono {
 
       logger.info("回合结束", { sessionId, durationMs: Date.now() - startedTurnAt, messageId: assistantMessageId });
       return c.json({ messageId: assistantMessageId });
+    } catch (error) {
+      if (error instanceof DuplicateMessageError) {
+        // 客户端重试了同一条消息。重复执行写/删是真实副作用，必须明确拒绝
+        return c.json(
+          makeProblem("CONFLICT", {
+            detail: "这条消息已经发送过了，不会重复执行。",
+            context: { userMessageId: error.userMessageId },
+          }),
+          409,
+        );
+      }
+      throw error;
     } finally {
-      running.delete(sessionId);
+      // 只删自己的控制器：并发入口已经拦住了，但这条兜底让"谁的回合谁清理"始终成立
+      if (running.get(sessionId) === controller) running.delete(sessionId);
     }
   });
 
@@ -409,7 +550,8 @@ export function buildApp(options: BuildAppOptions): Hono {
   app.get(`${API_PREFIX}/approvals`, (c) => {
     approvals.expireStale();
     const sessionId = c.req.query("sessionId");
-    return c.json({ approvals: sessionId ? approvals.listPending(sessionId) : approvals.listPendingAll() });
+    const rows = sessionId ? approvals.listPending(sessionId) : approvals.listPendingAll();
+    return c.json({ approvals: rows.map((row) => toApprovalDto(row, null)) });
   });
 
   /**
@@ -429,6 +571,33 @@ export function buildApp(options: BuildAppOptions): Hono {
           argsPreview: preview?.argsPreview ?? "",
         };
       }),
+    });
+  });
+
+  /**
+   * 已处理的审批（批准/拒绝/超时）。
+   *
+   * 待审批面板只回答"现在有几件事等我"，回答不了"上周它想删我什么、我拒了没有"。
+   * 这个接口就是给后一个问题用的。
+   */
+  app.get(`${API_PREFIX}/approvals/history`, (c) => {
+    // 这里只读，不做过期清理：打开历史顺手把某条待办改成过期，
+    // 而界面那份待办列表还是旧快照，就会留下一张点不动的卡。
+    // 过期清理由待办查询（GET /v1/approvals）与启动流程负责。
+    const rawLimit = Number(c.req.query("limit") ?? 50);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 50;
+    const rows = approvals.listHistoryAll(limit);
+
+    // 会话 → Bot 名。一条审批只有 sessionId，而用户认的是 Bot 的名字。
+    const agentNames = new Map<string, string | null>();
+    for (const row of rows) {
+      if (agentNames.has(row.sessionId)) continue;
+      const session = sessions.get(row.sessionId);
+      agentNames.set(row.sessionId, session ? (agents.get(session.agentId)?.name ?? null) : null);
+    }
+
+    return c.json({
+      approvals: rows.map((row) => toApprovalDto(row, agentNames.get(row.sessionId) ?? null)),
     });
   });
 

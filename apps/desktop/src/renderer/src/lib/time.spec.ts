@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatGrantExpiry, formatLastActive } from "./time.js";
+import { formatArchivedAt, formatGrantExpiry, formatLastActive } from "./time.js";
 
 // 本地时间构造：比对的是本地日历日，用 Date.UTC 会在东八区把日期挤到前一天
 const now = new Date(2026, 0, 15, 10, 0, 0).getTime();
@@ -47,6 +47,21 @@ describe("最后活跃文案", () => {
 
   it("时钟漂移（时间在未来）时不说负数", () => {
     expect(formatLastActive(now + 5_000, now)).toBe("刚刚");
+  });
+});
+
+describe("归档时间文案", () => {
+  it("沿用最后活跃的相对口径", () => {
+    expect(formatArchivedAt(now - 3 * MINUTE, now)).toBe("3 分钟前归档");
+    expect(formatArchivedAt(new Date(2026, 0, 12, 10, 0, 0).getTime(), now)).toBe("3 天前归档");
+  });
+
+  it("刚归档不说「刚刚归档」重复两遍「刚刚」", () => {
+    expect(formatArchivedAt(now - 5_000, now)).toBe("刚刚归档");
+  });
+
+  it("旧宿主没给归档时间时直说不知道", () => {
+    expect(formatArchivedAt(null, now)).toBe("归档时间未知");
   });
 });
 

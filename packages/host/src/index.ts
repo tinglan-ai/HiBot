@@ -11,6 +11,7 @@ import {
   defaultMigrationsDir,
   migrate,
   openDb,
+  schemaVersion,
 } from "@hibot/store";
 import { createJobService, type PermissionTier } from "@hibot/tools";
 import { createMockProvider, createScriptedToolProvider, type LlmProvider } from "@hibot/llm";
@@ -104,6 +105,9 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const grants = createGrantsRepo(db);
   const audit = createAuditRepo(db);
   approvals.expireStale();
+  // 上一个进程的等待者已经不存在了：这些 pending 永远等不到人决定，直接标超时。
+  // 不这么做，重启后「需要你」会挂着一个点不动的红点。
+  approvals.expireAllPending();
   grants.purgeExpired();
   const bus = createEventBus();
 
@@ -134,6 +138,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     jobs,
     ...(injected ? { provider: injected } : {}),
     defaultModel: options.defaultModel ?? "mock-model",
+    dbVersion: schemaVersion(db),
     model,
     ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
     workspaceRoot,

@@ -21,6 +21,14 @@ export type Capability =
   | "mem.write"
   | "secret.read";
 
+/**
+ * 工具分组：按需投喂按组挑子集（《10-架构/04》§2.15）。
+ *
+ * 不按"危险程度"或"输出大小"分，因为分组的唯一用途是决定这一轮给不给它；
+ * 同一组的工具在模型眼里是同一类活，必须一起出现才可用。
+ */
+export type ToolGroup = "read" | "write" | "exec" | "jobs" | "search" | "meta";
+
 /** 档位 → 允许的能力位。硬编码常量，不做成配置——配置化的权限矩阵必然被改错。 */
 const READONLY_CAPS: ReadonlySet<Capability> = new Set(["fs.read", "fs.list", "ui.notify"]);
 const WORKSPACE_CAPS: ReadonlySet<Capability> = new Set([
@@ -111,6 +119,13 @@ export interface ToolDefinition<TInput = unknown> {
   /** 参数 schema。同时用于：模型侧 JSON Schema、执行前校验、审批指纹 */
   inputSchema: z.ZodType<TInput>;
   capabilities: readonly Capability[];
+  /**
+   * 所属分组。按需投喂据此决定这一轮投不投它（《10-架构/04》§2.15）。
+   *
+   * 必填不是为了好看：漏填的工具会在没有关键词的 turn 里彻底消失，
+   * 而模型看不出"少了一个工具"，只会绕路或者放弃——这种 bug 只能靠编译期拦住。
+   */
+  groups: readonly ToolGroup[];
   /** 最低档位。低于此档直接 deny，连审批机会都没有 */
   minTier: PermissionTier;
   /** 超时毫秒。超时杀子进程树 */

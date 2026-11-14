@@ -38,6 +38,16 @@ const toRow = (r: RawAgent): AgentRow => ({
   updatedAt: r.updated_at,
 });
 
+/** 归档查询的 WHERE 已经保证 deleted_at 非空，收窄成 number 后调用方不用再判空 */
+interface RawArchivedAgent extends RawAgent {
+  deleted_at: number;
+}
+
+const toArchivedRow = (r: RawArchivedAgent) => ({
+  ...toRow(r),
+  archivedAt: r.deleted_at,
+});
+
 export function createAgentsRepo(db: Db) {
   return {
     create(input: {
@@ -78,6 +88,15 @@ export function createAgentsRepo(db: Db) {
       ).map(toRow);
     },
 
+    /** 回收站列表。deleted_at 一并返回：界面要写"什么时候归档的"，updatedAt 表达不了这个语义 */
+    listArchived(): Array<AgentRow & { archivedAt: number }> {
+      // rowid DESC 兜底：同一毫秒归档的两个 Bot 只按 deleted_at 排序不可复现（SQLite 不保证稳定序）
+      return allRows<RawArchivedAgent>(
+        db,
+        "SELECT * FROM agents WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, rowid DESC",
+      ).map(toArchivedRow);
+    },
+
     /**
      * 局部更新。
      *
@@ -116,6 +135,21 @@ export function createAgentsRepo(db: Db) {
       if (!current) return false;
       runStatement(db, "UPDATE agents SET deleted_at = ?, updated_at = ? WHERE id = ?", Date.now(), Date.now(), id);
       return true;
+    },
+
+    /**
+     * 取消归档。只认已归档的 id：在用的 Bot 调这个返回 null，不当成"恢复成功"——
+     * 重复点一次不该让用户以为又发生了一件事。
+     *
+     * 名字被在用的 Bot 占着时，唯一索引 ux_agents_name 会抛 SQLITE_CONSTRAINT。
+     * 这里故意不 catch：让 host 转成 409，用户看到"这名字已经被占了"；
+     * 吞掉就成了静默失败，界面上会显示恢复成功但列表里没有。
+     */
+    restore(id: string): AgentRow | null {
+      const archived = getRow<RawAgent>(db, "SELECT * FROM agents WHERE id = ? AND deleted_at IS NOT NULL", id);
+      if (!archived) return null;
+      runStatement(db, "UPDATE agents SET deleted_at = NULL, updated_at = ? WHERE id = ?", Date.now(), id);
+      return this.get(id);
     },
 
     /**

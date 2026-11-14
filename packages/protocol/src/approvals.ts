@@ -20,6 +20,13 @@ export const ApprovalSummary = z.object({
   createdAt: z.number().int(),
   expiresAt: z.number().int(),
   decidedAt: z.number().int().nullable(),
+  /**
+   * 发起这次操作的 Bot 名字。
+   *
+   * 已处理列表是跨会话的：只看到"运行命令：rmdir"，用户想不起是哪个 Bot 想干的。
+   * 会话或 Bot 已被删时给 null，不编造。
+   */
+  agentName: z.string().nullable().optional(),
 });
 export type ApprovalSummary = z.infer<typeof ApprovalSummary>;
 

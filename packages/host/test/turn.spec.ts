@@ -44,16 +44,20 @@ describe("一次完整回合", () => {
     db.close();
   });
 
-  it("同一 clientMessageId 重发不会产生第二轮对话", async () => {
+  it("同一 clientMessageId 重发返回 409，不会悄悄再跑一轮", async () => {
     const { app, messages, db } = makeHost();
     const sessionId = await createSession(app);
     const body = JSON.stringify({ text: "hi", clientMessageId: "same" });
 
-    await app.request(`/v1/sessions/${sessionId}/messages`, { method: "POST", headers: auth, body });
-    await app.request(`/v1/sessions/${sessionId}/messages`, { method: "POST", headers: auth, body });
+    const first = await app.request(`/v1/sessions/${sessionId}/messages`, { method: "POST", headers: auth, body });
+    expect(first.status).toBe(200);
+    const again = await app.request(`/v1/sessions/${sessionId}/messages`, { method: "POST", headers: auth, body });
+    expect(again.status).toBe(409);
 
-    const userMessages = messages.listBySession(sessionId).filter((m) => m.role === "user");
-    expect(userMessages).toHaveLength(1);
+    const loaded = messages.listBySession(sessionId);
+    expect(loaded.filter((m) => m.role === "user")).toHaveLength(1);
+    // 助手消息也只有一条：多一条就等于又调了一次模型、又可能执行一次工具
+    expect(loaded.filter((m) => m.role === "assistant")).toHaveLength(1);
     db.close();
   });
 
@@ -315,7 +319,7 @@ describe("记住的授权", () => {
       toolCallEvents("call-g3", "run_command", { command: "git push --force origin dev" }),
       textEvents("换了分支所以又问"),
     ]);
-    const { app, bus, db } = makeHost({ provider });
+    const { app, bus, messages, db } = makeHost({ provider });
     const events: string[] = [];
     bus.subscribe({ write: (c) => events.push(c), close: () => {} });
     const sessionId = await createSession(app);
@@ -340,6 +344,18 @@ describe("记住的授权", () => {
 
     const askedOnce = (events.join("").match(/event: approval\.requested/g) ?? []).length;
     expect(askedOnce).toBe(1);
+
+    // 刚写入的授权不能反过来取消这次调用：复核要排在写授权之前。
+    // 以前这里会被判"复核未通过"，用户点了"总是允许"却什么都没发生。
+    expect(events.join("")).not.toContain("复核未通过");
+    const toolCards = messages
+      .listBySession(sessionId)
+      .flatMap((m) => m.parts)
+      .filter((p) => p.kind === "tool_call")
+      .map((p) => JSON.parse(p.content) as { status?: string });
+    // 命令本身可能失败（测试环境里没有远端仓库），但绝不能是 denied：
+    // denied 意味着这次调用被审批流程取消掉，用户点了"总是允许"却什么都没发生
+    expect(toolCards[0]?.status, "批准并记住之后，这一次必须真的进入执行").not.toBe("denied");
 
     // 第二次：同一条命令，指纹命中，不再弹卡
     await send("g-2");
@@ -387,6 +403,36 @@ describe("中断回合", () => {
     const all = events.join("");
     expect(all).toContain("event: message.completed");
     expect(all).not.toContain('"type":"error"');
+    db.close();
+  });
+
+  it("同一会话并发第二条消息返回 409，且第一条仍能被停止", async () => {
+    const { app, bus, db } = makeHost({ provider: slowProvider(200) });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+    const sessionId = await createSession(app);
+
+    const first = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "写篇长文", clientMessageId: "c-1" }),
+    });
+    await waitForEvent(events, (s) => s.includes("event: message.part.delta"));
+
+    // 两条并行回合会交错写同一份消息流，后一条的 finally 还会删掉前一条的取消器
+    const second = await app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "再来一篇", clientMessageId: "c-2" }),
+    });
+    expect(second.status).toBe(409);
+
+    const stopped = await app.request(`/v1/sessions/${sessionId}/interrupt`, {
+      method: "POST",
+      headers: auth,
+    });
+    expect(await stopped.json()).toEqual({ aborted: true });
+    await first;
     db.close();
   });
 

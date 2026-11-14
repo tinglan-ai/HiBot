@@ -43,8 +43,11 @@ export function migrate(db: Db, migrationsDir: string): MigrationResult {
       applied.push(file);
     } catch (error) {
       db.exec("ROLLBACK");
+      // 每个文件各一个事务：这条失败回滚的只是本文件，前面的已经提交。
+      // 报真实版本而不是 from——运维照这句话找回滚点，说错了就是误导。
+      const actual = (db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? from;
       throw new Error(
-        `迁移失败：${file}。数据库已回滚到版本 ${from}。原因：${error instanceof Error ? error.message : String(error)}`,
+        `迁移失败：${file}（已应用 ${applied.length} 个）。数据库当前版本 ${actual}。原因：${error instanceof Error ? error.message : String(error)}`,
         { cause: error },
       );
     }

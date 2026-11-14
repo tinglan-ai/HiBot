@@ -24,6 +24,15 @@ export interface HibotClient {
   listAgents(): Promise<AgentSummary[]>;
   createAgent(input: CreateAgentInput): Promise<AgentSummary>;
   updateAgent(agentId: string, input: UpdateAgentInput): Promise<AgentSummary>;
+  /**
+   * 归档（软删）。只是从列表里收起来：会话和消息都留着，
+   * 所以用户点错了还能从「已归档」里请回来，不是不可逆操作。
+   */
+  archiveAgent(agentId: string): Promise<boolean>;
+  /** 已归档的 Bot。和 listAgents 分开取：正常列表里不该出现它们 */
+  listArchivedAgents(): Promise<AgentSummary[]>;
+  /** 取消归档；返回恢复后的 Bot（可能带新的 sessionId/lastActiveAt） */
+  restoreAgent(agentId: string): Promise<AgentSummary>;
   listSessions(): Promise<SessionSummary[]>;
   createSession(agentId: string, title?: string): Promise<SessionSummary>;
   listMessages(sessionId: string): Promise<MessageView[]>;
@@ -39,6 +48,12 @@ export interface HibotClient {
    * 而不是"当前这个对话里有没有"——切走一个 Bot 时用户也在等。
    */
   listPendingApprovals(): Promise<ApprovalSummary[]>;
+  /**
+   * 已处理的审批（批准/拒绝/超时），按处理时间倒序。
+   *
+   * 待办列表回答不了"上周它想删我什么、我拒了没有"——那个问题要靠这份历史。
+   */
+  listApprovalHistory(limit?: number): Promise<ApprovalSummary[]>;
   /** 记住过的授权。用户有权知道"我到底给了它多少权限" */
   listGrants(): Promise<GrantSummary[]>;
   /** 撤销一条授权；返回 false 表示宿主那边本来就没有这条 */
@@ -139,6 +154,25 @@ export function createClient(origin: string, token: string): HibotClient {
       return r.agent;
     },
 
+    async archiveAgent(agentId) {
+      const body = await json<{ archived: boolean }>(`/v1/agents/${encodeURIComponent(agentId)}`, {
+        method: "DELETE",
+      });
+      return body.archived;
+    },
+
+    async listArchivedAgents() {
+      const body = await json<{ agents: AgentSummary[] }>("/v1/agents/archived");
+      return body.agents;
+    },
+
+    async restoreAgent(agentId) {
+      const body = await json<{ agent: AgentSummary }>(`/v1/agents/${encodeURIComponent(agentId)}/restore`, {
+        method: "POST",
+      });
+      return body.agent;
+    },
+
     async listSessions() {
       const r = await json<{ sessions: SessionSummary[] }>("/v1/sessions");
       return r.sessions;
@@ -186,6 +220,11 @@ export function createClient(origin: string, token: string): HibotClient {
       return body.approvals;
     },
 
+    async listApprovalHistory(limit = 50) {
+      const body = await json<{ approvals: ApprovalSummary[] }>(`/v1/approvals/history?limit=${limit}`);
+      return body.approvals;
+    },
+
     async listGrants() {
       const body = await json<{ grants: GrantSummary[] }>("/v1/grants");
       return body.grants;
@@ -208,6 +247,9 @@ export function createClient(origin: string, token: string): HibotClient {
 
     subscribe(onEvent, onError) {
       const controller = new AbortController();
+      // 组件卸载时会主动 abort；那种情况不是"断线"，不能弹错。
+      // 光看 signal.aborted 不够：对端先关流、我们后 abort 时两者难以区分，所以单记一个标志位。
+      let closedByUs = false;
 
       void (async () => {
         try {
@@ -249,6 +291,13 @@ export function createClient(origin: string, token: string): HibotClient {
               boundary = buffer.search(/\r?\n\r?\n/);
             }
           }
+
+          // 读到流尾：对端把连接关了（宿主重启、代理空闲超时）。
+          // 以前这里直接 break，界面就一直显示"已连接"、半截回复挂着常驻光标——
+          // 用户看到的"在线"是假的。本轮不做自动重连，但必须让状态变回离线并说清楚。
+          if (!closedByUs) {
+            onError("连接已断开，回复可能不完整。重启应用可以恢复连接。");
+          }
         } catch (error) {
           if (!controller.signal.aborted) {
             onError(error instanceof Error ? error.message : String(error));
@@ -256,7 +305,10 @@ export function createClient(origin: string, token: string): HibotClient {
         }
       })();
 
-      return () => controller.abort();
+      return () => {
+        closedByUs = true;
+        controller.abort();
+      };
     },
   };
 }

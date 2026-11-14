@@ -61,6 +61,12 @@ describe("会话事件折叠", () => {
     expect(state.messages).toHaveLength(1);
   });
 
+  it("切回流式中的会话时恢复光标", () => {
+    // 重拉的历史里没有"还在写"这个标记，只能靠这个 action 补回来
+    const state = chatReducer(initialChatState, { type: "streaming", messageId: "m9" });
+    expect(state.streamingId).toBe("m9");
+  });
+
   it("message.completed 清除流式标记", () => {
     let state = chatReducer(initialChatState, { type: "event", event: created("m5", "assistant") });
     state = chatReducer(state, {
@@ -97,6 +103,41 @@ describe("会话事件折叠", () => {
     });
     expect(messageText(state.messages[0]!)).toBe("答案");
     expect(state.messages[0]!.parts.find((p) => p.kind === "reasoning")?.content).toBe("思考");
+  });
+});
+
+const errored = (): DomainEvent =>
+  ev("error", { code: "MODEL_UNAVAILABLE", message: "模型挂了", retryable: true });
+
+describe("错误的出场与退场", () => {
+  it("新消息到达时清掉旧报错", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: errored() });
+    expect(state.error).toBe("模型挂了");
+    state = chatReducer(state, {
+      type: "event",
+      event: created("m10", "user", [{ id: "p10", kind: "text", content: "再试一次" }]),
+    });
+    expect(state.error).toBeNull();
+  });
+
+  it("回合正常收尾时也清掉旧报错", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: created("m11", "assistant") });
+    // 旧报错还挂在 state 上（比如上一次断流留下的）
+    state = { ...state, error: "连接已断开" };
+    state = chatReducer(state, {
+      type: "event",
+      event: ev("message.completed", { sessionId: "s1", messageId: "m11", usage: null }),
+    });
+    expect(state.error).toBeNull();
+  });
+
+  it("界面侧的失败要停掉流式光标，别让半截回复一直闪", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: created("m12", "assistant") });
+    state = chatReducer(state, { type: "streaming", messageId: "m12" });
+    expect(state.streamingId).toBe("m12");
+    state = chatReducer(state, { type: "error", message: "连接已断开" });
+    expect(state.streamingId).toBeNull();
+    expect(state.error).toBe("连接已断开");
   });
 });
 

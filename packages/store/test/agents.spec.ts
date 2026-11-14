@@ -46,6 +46,69 @@ describe("Bot 仓储", () => {
     db.close();
   });
 
+  it("归档列表只含已归档的，按归档时间倒序", () => {
+    const db = freshDb();
+    const agents = createAgentsRepo(db);
+    const first = agents.create({ name: "小周" });
+    const second = agents.create({ name: "小满" });
+    // default 还在用，不该出现在回收站里
+    expect(agents.listArchived()).toEqual([]);
+
+    agents.archive(first.id);
+    agents.archive(second.id);
+    // 直接写死 deleted_at：靠 Date.now() 排队会在同一毫秒撞上，测的就不是"按时间倒序"了
+    db.prepare("UPDATE agents SET deleted_at = ? WHERE id = ?").run(2000, first.id);
+    db.prepare("UPDATE agents SET deleted_at = ? WHERE id = ?").run(1000, second.id);
+
+    const archived = agents.listArchived();
+    expect(archived.map((a) => a.id)).toEqual([first.id, second.id]);
+    expect(archived.map((a) => a.archivedAt)).toEqual([2000, 1000]);
+    expect(archived.some((a) => a.id === "default")).toBe(false);
+    db.close();
+  });
+
+  it("恢复归档的 Bot 后重新出现在 list()，且回收站里没有了", () => {
+    const db = freshDb();
+    const agents = createAgentsRepo(db);
+    const created = agents.create({ name: "小周" });
+    agents.archive(created.id);
+    expect(agents.get(created.id)).toBeNull();
+    expect(agents.list().map((a) => a.id)).not.toContain(created.id);
+
+    const restored = agents.restore(created.id);
+    expect(restored?.id).toBe(created.id);
+    expect(restored?.name).toBe("小周");
+    expect(restored?.updatedAt).toBeGreaterThanOrEqual(created.updatedAt);
+    expect(agents.get(created.id)?.id).toBe(created.id);
+    expect(agents.list().map((a) => a.id)).toContain(created.id);
+    expect(agents.listArchived()).toEqual([]);
+    expect(agents.restore(created.id)).toBeNull();
+    db.close();
+  });
+
+  it("restore 对不存在的 id 和在用的 Bot 都返回 null", () => {
+    const db = freshDb();
+    const agents = createAgentsRepo(db);
+    expect(agents.restore("不存在的-id")).toBeNull();
+    expect(agents.restore("default")).toBeNull();
+    db.close();
+  });
+
+  it("恢复时名字被在用的 Bot 占着，让 UNIQUE 约束抛出来，且不留下半边状态", () => {
+    const db = freshDb();
+    const agents = createAgentsRepo(db);
+    const old = agents.create({ name: "小周" });
+    agents.archive(old.id);
+    const replacement = agents.create({ name: "小周" });
+
+    expect(() => agents.restore(old.id)).toThrow(/UNIQUE/);
+    // 失败的恢复不能顺手清掉 deleted_at：原来那条还得老老实实待在回收站里
+    expect(agents.get(old.id)).toBeNull();
+    expect(agents.listArchived().map((a) => a.id)).toEqual([old.id]);
+    expect(agents.get(replacement.id)?.name).toBe("小周");
+    db.close();
+  });
+
   it("默认 Bot 被软删后能恢复，而不是撞主键", () => {
     const db = freshDb();
     const agents = createAgentsRepo(db);

@@ -1,8 +1,13 @@
 import type { ChatMessage, LlmProvider, ToolCallPayload } from "@hibot/llm";
 import {
+  REQUEST_TOOLS_NAME,
   decide,
   fingerprint,
   getTool,
+  listTools,
+  parseToolRequest,
+  selectToolsFor,
+  tierRank,
   toOpenAiTools,
   type JobService,
   type PermissionTier,
@@ -46,6 +51,19 @@ export interface RunTurnDeps {
   awaitApproval: (approvalId: string, signal: AbortSignal) => Promise<"once" | "always" | "deny">;
 }
 
+/**
+ * 同一 clientMessageId 重复提交。
+ *
+ * 不是故障，是调用方在重试——但重跑一个有副作用的回合（写文件、删文件）比 409 危险。
+ * 让上层把它翻译成 409，调用方知道"这句话已经发过了"。
+ */
+export class DuplicateMessageError extends Error {
+  constructor(readonly userMessageId: string) {
+    super("这条消息已经发送过了，不会重复执行。");
+    this.name = "DuplicateMessageError";
+  }
+}
+
 /** 一条回复里最多几轮工具调用。超过就停：多半是模型在打转。 */
 const MAX_TOOL_ROUNDS = 8;
 
@@ -81,24 +99,29 @@ export async function runTurn(
     role: "user",
     clientMessageId: input.clientMessageId,
   });
-  if (created) {
-    const userPart = messages.appendPart({
-      messageId: userMessage.id,
-      kind: "text",
-      content: input.userText,
-    });
-    bus.emit({
-      type: "message.created",
-      sessionId: input.sessionId,
-      message: {
-        id: userMessage.id,
-        sessionId: input.sessionId,
-        role: "user",
-        createdAt: userMessage.createdAt,
-        parts: [{ id: userPart.id, kind: "text", content: userPart.content }],
-      },
-    });
+  if (!created) {
+    // 同一个 clientMessageId 又来了一次：这一句已经跑过，不能再跑。
+    // 重复执行写/删是真实副作用，静默重跑比报错危险得多；
+    // 返回"首次结果"需要额外的关联查询，等真出现重试需求再做。
+    throw new DuplicateMessageError(userMessage.id);
   }
+
+  const userPart = messages.appendPart({
+    messageId: userMessage.id,
+    kind: "text",
+    content: input.userText,
+  });
+  bus.emit({
+    type: "message.created",
+    sessionId: input.sessionId,
+    message: {
+      id: userMessage.id,
+      sessionId: input.sessionId,
+      role: "user",
+      createdAt: userMessage.createdAt,
+      parts: [{ id: userPart.id, kind: "text", content: userPart.content }],
+    },
+  });
 
   // 会话的 updated_at 必须跟着消息走：会话列表按它排序，Bot 列表的"最后活跃"也读它。
   // 漏掉这一行，聊过的会话永远排在后面，界面上看起来像"没动静"。
@@ -121,8 +144,37 @@ export async function runTurn(
 
   // 组装上下文：系统提示 + 最近历史（含刚写入的用户消息）
   const history = messages.listBySession(input.sessionId, input.historyLimit ?? 30);
+
+  /**
+   * 这一轮投喂哪些工具（《10-架构/04》§2.15）。
+   *
+   * 每轮重算而不是开头算一次：request_tools 解锁后要立刻生效，
+   * run_command 转后台后 read_process_output 也要跟着出现。
+   */
+  const recentTools = collectRecentTools(history);
+  const requested = new Set<string>();
+  const buildTools = (): ReturnType<typeof selectToolsFor> =>
+    selectToolsFor({
+      text: input.userText,
+      tier: deps.tier,
+      hasLiveJobs: deps.jobs.list().some((job) => job.status === "running"),
+      recentTools,
+      requested: [...requested],
+    });
+
+  // 没投喂的工具不能留给模型瞎猜：明确告诉它"缺了哪些、怎么要"
+  const offered = new Set(buildTools().map((tool) => tool.name));
+  const withheld = listTools()
+    .map((tool) => tool.name)
+    .filter((name) => !offered.has(name));
+  const toolHint =
+    withheld.length === 0
+      ? ""
+      : `\n\n这一轮没有直接提供这些工具：${withheld.join("、")}。需要用时先调用 ${REQUEST_TOOLS_NAME} 申请，下一轮就能用。`;
+  const systemPrompt = `${input.systemPrompt ?? ""}${toolHint}`.trim();
+
   const chatMessages: ChatMessage[] = [
-    ...(input.systemPrompt ? [{ role: "system" as const, content: input.systemPrompt }] : []),
+    ...(systemPrompt ? [{ role: "system" as const, content: systemPrompt }] : []),
     ...history.map((m) => ({
       role: m.role,
       content: m.parts
@@ -136,7 +188,6 @@ export async function runTurn(
   let inTokens = 0;
   let outTokens = 0;
   let cachedTokens: number | undefined;
-  const tools = toOpenAiTools();
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     let textPartId: string | null = null;
@@ -145,7 +196,7 @@ export async function runTurn(
     const pending = new Map<number, { id: string; name: string; args: string }>();
 
     for await (const event of untilAborted(
-      input.provider.chat({ model: input.model, messages: chatMessages, tools, signal }),
+      input.provider.chat({ model: input.model, messages: chatMessages, tools: toOpenAiTools(buildTools()), signal }),
       signal,
     )) {
       switch (event.type) {
@@ -227,10 +278,18 @@ export async function runTurn(
     // 必须先回传 assistant 的 tool_calls，再给 tool 结果；否则第二轮上下文不完整
     chatMessages.push({ role: "assistant", content: roundText, toolCalls: calls });
 
+    // 这一轮模型能看到的工具名。execute 时用它给"未知工具"写准确提示
+    const availableNames = buildTools().map((tool) => tool.name);
     for (const call of calls) {
       if (signal.aborted) break;
-      const result = await runOneTool(deps, input.sessionId, assistant.id, call, signal);
-      chatMessages.push({ role: "tool", toolCallId: call.id, content: result.content });
+      const result = await runOneTool(deps, input.sessionId, assistant.id, call, signal, availableNames);
+      // request_tools 的"解锁"发生在下一轮的 buildTools()；这里把回执换成
+      // 本次申请的真实结果（能用 / 越权 / 不存在），否则模型会反复申请
+      const content =
+        call.name === REQUEST_TOOLS_NAME
+          ? unlockRequestedTools(call.arguments, deps.tier, requested)
+          : result.content;
+      chatMessages.push({ role: "tool", toolCallId: call.id, content });
     }
   }
 
@@ -263,6 +322,8 @@ async function runOneTool(
   messageId: string,
   call: ToolCallPayload,
   signal: AbortSignal,
+  /** 本回合这一轮实际投喂给模型的工具名。用于"未知工具"时给出可操作的提示 */
+  availableNames: readonly string[],
 ): Promise<ToolResult> {
   const { messages, approvals, grants, audit, bus } = deps;
   const argsPreview = previewArgs(call.arguments);
@@ -270,8 +331,10 @@ async function runOneTool(
 
   // 审计三元组：判定结论、命中的规则、参数指纹。每个出口都通过 finish 落一行，
   // 所以"工具调用没写审计"在结构上不可能发生（《10-架构/04》§7 红线 3）。
-  let auditVerdict: "allow" | "ask" | "deny" = "allow";
-  let auditRuleId = "unparsed";
+  // 默认值是 deny 不是 allow：未知工具/坏 JSON/参数不合 schema 这三条出口根本没跑 decide()，
+  // 事后翻审计把它们看成"系统放行过"是最坏的一种谎。
+  let auditVerdict: "allow" | "ask" | "deny" = "deny";
+  let auditRuleId = "not.evaluated";
   let auditFingerprint = "";
 
   const part = messages.appendPart({
@@ -322,7 +385,11 @@ async function runOneTool(
   const tool = getTool(call.name);
   if (!tool) {
     return finish(
-      { content: `没有名为「${call.name}」的工具。可用工具：${toOpenAiTools().map((t) => t.function.name).join("、")}`, isError: true },
+      {
+        // 不要说"可用工具"全量清单：模型会照着它直接调，然后第二次撞墙
+        content: `没有名为「${call.name}」的工具。这一轮你能直接用：${availableNames.join("、")}。如果缺工具，先用 ${REQUEST_TOOLS_NAME} 申请。`,
+        isError: true,
+      },
       "error",
       "未知工具",
     );
@@ -383,7 +450,9 @@ async function runOneTool(
       approvalId: approval.id,
       toolName: tool.name,
       description,
-      reason: decision.reason,
+      // 事件 schema 限 200 字：理由里常拼着命令本身，长命令会让整帧校验失败、
+      // 卡片根本出不来，回合只能干等超时。截断在发送端做，完整理由已经落库。
+      reason: decision.reason.slice(0, 200),
       argsPreview,
       grantScope: approval.grantScope,
       expiresAt: approval.expiresAt,
@@ -392,33 +461,26 @@ async function runOneTool(
     const verdict = await deps.awaitApproval(approval.id, signal);
     approvals.decide(approval.id, verdict);
 
-    // 授权必须在事件之前落库：界面收到 approval.resolved 会立刻重拉授权列表，
-    // 这里晚一步，用户就会看到"我明明点了总是允许，列表里却没有"。
-    if (verdict === "always" && approval.grantScope) {
-      grants.add({
-        fingerprint: fp,
-        toolName: tool.name,
-        grantScope: approval.grantScope,
-        ttlMs: grantTtl(approval.grantScope),
-      });
-    }
-
-    bus.emit({ type: "approval.resolved", sessionId, approvalId: approval.id, decision: verdict });
-
     if (verdict === "deny") {
+      bus.emit({ type: "approval.resolved", sessionId, approvalId: approval.id, decision: verdict });
       return finish(
         { content: "用户拒绝了这个操作。不要重复同样的调用，换个方法或者先问清楚需求。", isError: true },
         "denied",
         "用户拒绝了",
       );
     }
+
     // 红线 8（《10-架构/04》§7）：批准到执行之间可能隔了几秒也可能隔了几小时，
-    // 工作区里的符号链接和文件都可能已经换了。执行前重跑一次判定，
-    // 规则变了（比如原来在工作区内、现在指向外面）就不执行。
+    // 工作区里的符号链接和文件都可能已经换了。执行前重跑一次判定。
+    //
+    // 这一步必须在写授权之前：先写授权的话，复核会命中刚写进去的那一条
+    // （ruleId 变成 grant.hit），与当初的规则不同——用户刚点"总是允许"，
+    // 这次调用反而被自己的授权取消掉了。
     const recheck = decideNow();
-    if (recheck.verdict === "deny" || recheck.ruleId !== decision.ruleId) {
+    if (recheck.verdict === "deny" || (recheck.verdict === "ask" && recheck.ruleId !== decision.ruleId)) {
       auditVerdict = "deny";
       auditRuleId = "recheck.failed";
+      bus.emit({ type: "approval.resolved", sessionId, approvalId: approval.id, decision: verdict });
       return finish(
         {
           content: `执行前的复核没通过，操作已取消：${recheck.reason}。请重新发起，让用户确认新的情况。`,
@@ -428,6 +490,18 @@ async function runOneTool(
         "复核未通过",
       );
     }
+
+    // 复核通过才落授权，并且仍然在 approval.resolved 之前：
+    // 界面收到事件会立刻重拉授权列表，晚一步就会显示"点了总是允许却没有"。
+    if (verdict === "always" && approval.grantScope) {
+      grants.add({
+        fingerprint: fp,
+        toolName: tool.name,
+        grantScope: approval.grantScope,
+        ttlMs: grantTtl(approval.grantScope),
+      });
+    }
+    bus.emit({ type: "approval.resolved", sessionId, approvalId: approval.id, decision: verdict });
   }
 
   try {
@@ -468,6 +542,59 @@ async function* untilAborted<T>(source: AsyncIterable<T>, signal: AbortSignal): 
 /** 记住的授权有效期（《10-架构/04》§4.3）：命令 7 天，其余 30 天。 */
 function grantTtl(scope: string): number {
   return scope === "command_text" ? 7 * 24 * 3600_000 : 30 * 24 * 3600_000;
+}
+
+/**
+ * 从历史消息里收集最近实际调用过的工具名。
+ *
+ * 跨回合的连续性：用户上一句让它跑测试，这一句只说"看看结果"——文本里没有任何
+ * 执行类关键词，但 read_process_output 必须还在，否则模型只能重新跑一遍，
+ * 或者干脆说它看不到。
+ */
+function collectRecentTools(
+  history: ReadonlyArray<{ parts: ReadonlyArray<{ kind: string; content: string }> }>,
+): string[] {
+  const names = new Set<string>();
+  for (const message of history.slice(-6)) {
+    for (const part of message.parts) {
+      if (part.kind !== "tool_call") continue;
+      try {
+        const parsed = JSON.parse(part.content) as { toolName?: unknown };
+        if (typeof parsed.toolName === "string") names.add(parsed.toolName);
+      } catch {
+        // 老数据或半截 JSON：丢掉这一次连续性就好，不影响正确性
+      }
+    }
+  }
+  return [...names];
+}
+
+/**
+ * 解释一次 request_tools 申请，返回给模型看的回执。
+ *
+ * 三个桶必须分开说：能用的、权限不够的、名字写错的。混成一句"已申请"，
+ * 模型下一轮看不到工具会继续申请，白烧两轮。
+ */
+function unlockRequestedTools(rawArguments: string, tier: PermissionTier, requested: Set<string>): string {
+  const { names, unknown } = parseToolRequest(rawArguments);
+  const granted: string[] = [];
+  const blocked: string[] = [];
+  for (const name of names) {
+    const tool = getTool(name);
+    if (!tool) continue;
+    if (tierRank(tool.minTier) > tierRank(tier)) {
+      blocked.push(name);
+    } else {
+      requested.add(name);
+      granted.push(name);
+    }
+  }
+  const parts = [
+    granted.length > 0 ? `下一轮可以用：${granted.join("、")}` : "",
+    blocked.length > 0 ? `当前权限档位用不了：${blocked.join("、")}` : "",
+    unknown.length > 0 ? `没有这些工具：${unknown.join("、")}` : "",
+  ].filter((text) => text.length > 0);
+  return parts.length > 0 ? parts.join("；") : "没有可解锁的工具。";
 }
 
 function previewArgs(raw: string): string {
