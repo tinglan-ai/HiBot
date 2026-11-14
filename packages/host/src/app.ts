@@ -5,12 +5,15 @@ import {
   DecideApprovalInput,
   HealthResponse,
   PROTOCOL_VERSION,
+  SaveModelSettingsInput,
   SendMessageInput,
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
 import type { PermissionTier } from "@hibot/tools";
 import type { EventBus } from "./events.js";
+import type { ModelRuntime } from "./model-runtime.js";
+import type { Logger } from "./logger.js";
 import { runTurn } from "./turn.js";
 import type { ApprovalsRepo, AuditRepo, GrantsRepo, MessagesRepo, SessionsRepo } from "./ports.js";
 
@@ -25,9 +28,13 @@ export interface BuildAppOptions {
   grants: GrantsRepo;
   /** 每次工具调用都写一行，只追加不修改（《10-架构/04》§7 红线 3） */
   audit: AuditRepo;
-  /** 默认 provider；测试注入 mock，生产注入 OpenAI 兼容适配器 */
-  provider: LlmProvider;
+  /** 显式注入的 provider（测试 / E2E / 强制 mock）。给了就永远用它，不再看用户配置 */
+  provider?: LlmProvider;
   defaultModel: string;
+  /** 用户自己配的模型（baseURL + 模型名 + 密钥）。没注入 provider 时走这里 */
+  model: ModelRuntime;
+  /** 已脱敏、已轮转的宿主日志 */
+  logger: Logger;
   /** 默认系统提示。真实产品里由 Agent 人格提供 */
   systemPrompt?: string;
   /** 工具能碰的文件边界与权限档位 */
@@ -43,8 +50,18 @@ const APPROVAL_WAIT_MS = 60 * 60 * 1000;
  * 拆出来的理由：单元测试可以直接 `app.request(...)`，不需要真的开端口。
  */
 export function buildApp(options: BuildAppOptions): Hono {
-  const { token, startedAt, version, bus, sessions, messages, approvals, grants, audit, provider, defaultModel } =
+  const { token, startedAt, version, bus, sessions, messages, approvals, grants, audit, defaultModel, model, logger } =
     options;
+
+  /**
+   * 这一次请求该用哪个 provider。
+   * 注入的 provider 优先（测试与 E2E 靠它可复现），否则读用户设置；
+   * 两者都没有就是**没配模型**——这时不能拿 mock 假装能聊，要明确告诉用户去设置。
+   */
+  function pickModel(): { provider: LlmProvider; model: string } | null {
+    if (options.provider) return { provider: options.provider, model: defaultModel };
+    return model.resolve();
+  }
   const app = new Hono();
 
   /** 正在等用户决定的审批：id → resolve 函数。决定后由 decide 路由唤醒。 */
@@ -170,6 +187,19 @@ export function buildApp(options: BuildAppOptions): Hono {
       );
     }
 
+    const chosen = pickModel();
+    if (!chosen) {
+      return c.json(
+        makeProblem("MODEL_NOT_CONFIGURED", {
+          detail: "还没有配置模型。点右上角「设置」，填上网关地址、模型名和 API Key。",
+        }),
+        409,
+      );
+    }
+
+    const startedTurnAt = Date.now();
+    logger.info("回合开始", { sessionId, model: chosen.model, historyLimit: undefined });
+
     const controller = new AbortController();
     running.set(sessionId, controller);
     try {
@@ -180,6 +210,7 @@ export function buildApp(options: BuildAppOptions): Hono {
           approvals,
           grants,
           audit,
+          logger,
           bus,
           workspaceRoot: options.workspaceRoot,
           tier: options.tier,
@@ -189,17 +220,47 @@ export function buildApp(options: BuildAppOptions): Hono {
           sessionId,
           userText: parsed.data.text,
           clientMessageId: parsed.data.clientMessageId,
-          provider,
-          model: defaultModel,
+          provider: chosen.provider,
+          model: chosen.model,
           signal: controller.signal,
           ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
         },
       );
 
+      logger.info("回合结束", { sessionId, durationMs: Date.now() - startedTurnAt, messageId: assistantMessageId });
       return c.json({ messageId: assistantMessageId });
     } finally {
       running.delete(sessionId);
     }
+  });
+
+  // ── 模型设置 ────────────────────────────────────────────────
+  // 三个接口都不返回明文密钥：界面只能看到"配没配"和尾号（《05》§3）。
+
+  app.get(`${API_PREFIX}/settings/model`, (c) => c.json(model.settings()));
+
+  app.put(`${API_PREFIX}/settings/model`, async (c) => {
+    const parsed = SaveModelSettingsInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json(
+        makeProblem("VALIDATION_FAILED", {
+          detail: "地址要以 http:// 或 https:// 开头，模型名不能为空。",
+          context: { issues: parsed.error.issues },
+        }),
+        400,
+      );
+    }
+    const saved = model.save(parsed.data);
+    // 记地址和模型名便于排障；密钥只可能以尾号形式出现，且这里根本不传它
+    logger.info("模型配置已更新", { baseURL: saved.baseURL, model: saved.model, keyTail: saved.keyTail });
+    return c.json(saved);
+  });
+
+  /**
+   * 测试连接：由宿主发请求，渲染器只拿结论——密钥一步都不出这个进程。
+   */
+  app.post(`${API_PREFIX}/settings/model/test`, async (c) => {
+    return c.json(await model.testConnection());
   });
 
   /**

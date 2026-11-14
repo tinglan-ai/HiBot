@@ -430,6 +430,13 @@ body {
 }
 
 /*
+ * 次要按钮的悬停填充。中性色阶（--n-*）不随主题翻转，暗色下直接拿 --n-200 会得到
+ * 近白底配近白字，所以单开一个语义 token 让两种主题各给各的。
+ */
+:root { --color-hover: var(--n-200); }
+[data-theme="dark"] { --color-hover: var(--n-800); }
+
+/*
  * 次要按钮。.btn 的基础样式是 border: none，所以这里必须把 border 整个写出来——
  * 只改 border-color 不会产生边框，按钮会看起来像一段纯文字（这条已经踩过一次）。
  */
@@ -440,7 +447,7 @@ body {
 }
 
 .btn--ghost:hover:not(:disabled) {
-  background: var(--n-200);
+  background: var(--color-hover);
 }
 
 /* 审批卡里的次要按钮用警示色，和卡片本身同一个语义 */
@@ -451,5 +458,145 @@ body {
 
 .approval .btn--ghost:hover:not(:disabled) {
   background: rgb(232 185 107 / 0.18);
+}
+
+/* ---------- 设置弹层 ---------- */
+:root {
+  /* 层级取设计系统 §2.8 的档位，组件里不写裸 z-index */
+  --z-overlay: 40;
+  --z-dialog: 50;
+  /* 遮罩 40%（设计系统 §4 Dialog）：从 --n-1000 调透明度，不另挑一个颜色 */
+  --color-scrim: color-mix(in srgb, var(--n-1000) 40%, transparent);
+  --shadow-panel: 0 16px 40px -12px color-mix(in srgb, var(--n-1000) 20%, transparent);
+}
+
+.topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  /* 顶栏整条是拖拽区，按钮得自己开口，否则点下去只会拖窗口 */
+  -webkit-app-region: no-drag;
+}
+
+/* 顶栏只有 44px 高，标准 40px 按钮塞进去会顶格 */
+.btn--sm {
+  height: 28px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+}
+
+.settings {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 四周留边：窄窗口下输入框不会被顶到屏幕外 */
+  padding: var(--space-6);
+  background: var(--color-scrim);
+  animation: settings-fade var(--dur-base) var(--ease-out-quint);
+}
+
+.settings__panel {
+  position: relative;
+  z-index: var(--z-dialog);
+  width: 100%;
+  max-width: 420px;
+  max-height: 100%;
+  overflow-y: auto;
+  padding: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-panel);
+  animation: settings-rise var(--dur-base) var(--ease-out-quint);
+}
+
+@keyframes settings-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes settings-rise {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+
+.settings__title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.settings__intro {
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  color: var(--color-text-tertiary);
+}
+
+/* 输入框、按钮全在正常流里：面板再长也是自己滚，不会盖住自己的字段 */
+.settings__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+
+.settings__label {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.settings__input {
+  height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
+}
+
+.settings__input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.settings__input:focus-visible {
+  border-color: var(--brand-500);
+  /* 与输入区同一圈焦点环；用 brand-500 调出来，不写死 rgb */
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-500) 18%, transparent);
+}
+
+.settings__error {
+  font-size: var(--text-xs);
+  color: var(--color-bad-fg);
+}
+
+.settings__hint {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.settings__status {
+  /* 常驻一行高度：出提示时面板不跳 */
+  min-height: 20px;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.settings__status--ok { color: var(--color-ok-fg); }
+.settings__status--bad { color: var(--color-bad-fg); }
+
+.settings__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
 }
 

@@ -15,8 +15,15 @@ import type { PermissionTier } from "@hibot/tools";
 import { createMockProvider, createScriptedToolProvider, type LlmProvider } from "@hibot/llm";
 import { buildApp, newToken } from "./app.js";
 import { createEventBus } from "./events.js";
+import { createLogger, type Logger } from "./logger.js";
+import { createModelRuntime } from "./model-runtime.js";
+import { createMemorySecretBox, createSecretStore, type SecretBox } from "./secrets.js";
 
 export type { EventBus, Subscriber } from "./events.js";
+export type { Logger } from "./logger.js";
+export { createLogger } from "./logger.js";
+export type { SecretBox } from "./secrets.js";
+export type { ModelRuntime } from "./model-runtime.js";
 export { buildApp } from "./app.js";
 export { runTurn } from "./turn.js";
 
@@ -25,6 +32,8 @@ export interface HostHandle {
   readonly token: string;
   readonly bus: ReturnType<typeof createEventBus>;
   readonly dbPath: string;
+  /** 宿主日志（已脱敏、已轮转）。宿主自己写，也允许调用方补几条 */
+  readonly logger: Logger;
   close(): Promise<void>;
 }
 
@@ -43,6 +52,15 @@ export interface StartHostOptions {
   workspaceRoot?: string;
   /** 权限档位快照。默认工作区档（可读可写工作区，越界要审批） */
   tier?: PermissionTier;
+  /**
+   * 密钥加解密能力。
+   *
+   * Electron 主进程注入 safeStorage（Windows DPAPI / macOS Keychain）；
+   * 不注入时用内存盒——密钥不落盘，重启后要重配。这让 host 可以脱离 Electron 跑（ADR-0002）。
+   */
+  secretBox?: SecretBox;
+  /** 日志级别。默认 info；排障时用 HIBOT_LOG_LEVEL=debug */
+  logLevel?: string;
 }
 
 /** 迁移文件位置：由 store 包自己解析，宿主不猜路径 */
@@ -63,6 +81,13 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const dataDir = options.dataDir ?? join(process.env.HIBOT_HOME ?? defaultHome(), "");
   if (!options.inMemoryDb) mkdirSync(dataDir, { recursive: true });
 
+  const logger = createLogger({
+    dir: join(dataDir, "logs"),
+    ...(options.logLevel ?? process.env.HIBOT_LOG_LEVEL
+      ? { level: options.logLevel ?? process.env.HIBOT_LOG_LEVEL ?? "info" }
+      : {}),
+  });
+
   const dbPath = options.inMemoryDb ? ":memory:" : join(dataDir, "hibot.db");
   const db = openDb(dbPath);
 
@@ -81,6 +106,14 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const workspaceRoot = options.workspaceRoot ?? join(dataDir, "workspace");
   mkdirSync(workspaceRoot, { recursive: true });
 
+  // 密钥库跟着数据目录走；没有注入盒时用内存盒（密钥不落盘，重启后重配）
+  const secretBox = options.secretBox ?? createMemorySecretBox();
+  const secrets = createSecretStore({ dataDir, box: secretBox });
+  const model = createModelRuntime({ dataDir, secrets });
+
+  // 显式注入 > 环境变量脚本 > 用户在设置里配的模型
+  const injected = options.provider ?? providerFromEnv();
+
   const app = buildApp({
     token,
     startedAt: Date.now(),
@@ -91,8 +124,10 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     approvals,
     grants,
     audit,
-    provider: options.provider ?? providerFromEnv(),
+    logger,
+    ...(injected ? { provider: injected } : {}),
     defaultModel: options.defaultModel ?? "mock-model",
+    model,
     ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
     workspaceRoot,
     tier: options.tier ?? "workspace",
@@ -109,15 +144,28 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     });
   });
 
+  logger.info("宿主已启动", {
+    port,
+    version,
+    dataDir,
+    workspaceRoot,
+    tier: options.tier ?? "workspace",
+    // 只说"用哪种模型来源"，绝不记 baseURL 以外的东西，更不记密钥
+    modelSource: injected ? "injected" : "user-config",
+  });
+
   return {
     origin: `http://127.0.0.1:${port}`,
     token,
     bus,
     dbPath,
+    logger,
     async close() {
+      logger.info("宿主正在关闭");
       bus.closeAll();
       await new Promise<void>((done) => server.close(() => done()));
       db.close();
+      await logger.close();
     },
   };
 }
@@ -129,9 +177,11 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
  * 工具调用，才能把"审批 → 执行 → 收尾"整条链路跑出来。只支持这一种脚本，
  * 够用就行——不为测试长出一套配置系统。
  */
-function providerFromEnv(): LlmProvider {
-  const script = process.env.HIBOT_MOCK_SCRIPT;
-  return script ? createScriptedToolProvider(script) : createMockProvider();
+function providerFromEnv(): LlmProvider | undefined {
+  const script = process.env.HIBOT_MOCK_SCRIPT?.trim();
+  if (!script) return undefined;
+  // "echo" 就是原来的回显 mock：E2E 里不调工具的那些用例用它
+  return script === "echo" ? createMockProvider() : createScriptedToolProvider(script);
 }
 
 function defaultHome(): string {

@@ -21,7 +21,9 @@ test("发一条消息，收到流式回复", async () => {
   const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
   const app = await electron.launch({
     args: [appRoot],
-    env: { ...env, HIBOT_HOME: home },
+    // HIBOT_MOCK_SCRIPT=echo：这两条用例验证的是消息链路，不涉及模型配置。
+    // 不设它宿主会如实报"还没配置模型"（那是另一个功能）。
+    env: { ...env, HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
   });
 
   try {
@@ -61,7 +63,8 @@ test("发一条消息，收到流式回复", async () => {
 test("重启后历史消息还在（持久化验证）", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-"));
   const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
-  const launch = () => electron.launch({ args: [appRoot], env: { ...env, HIBOT_HOME: home } });
+  const launch = () =>
+    electron.launch({ args: [appRoot], env: { ...env, HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" } });
 
   try {
     const first = await launch();

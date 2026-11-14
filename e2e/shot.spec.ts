@@ -10,7 +10,11 @@ const appRoot = resolve(__dirname, "../apps/desktop");
 test("screenshot @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
-  const app = await electron.launch({ args: [appRoot], env: { ...env, HIBOT_HOME: home } });
+  // 截图用 echo 脚本：这张图要展示的是"对话长什么样"，不是"没配模型的报错长什么样"
+  const app = await electron.launch({
+    args: [appRoot],
+    env: { ...env, HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
 
   try {
     const win = await app.firstWindow();

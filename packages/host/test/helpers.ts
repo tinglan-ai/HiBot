@@ -15,14 +15,22 @@ import { createMockProvider, type LlmEvent, type LlmProvider } from "@hibot/llm"
 import type { PermissionTier } from "@hibot/tools";
 import { buildApp } from "../src/app.js";
 import { createEventBus } from "../src/events.js";
+import { createLogger } from "../src/logger.js";
+import { createModelRuntime, type ModelRuntime } from "../src/model-runtime.js";
+import { createMemorySecretBox, createSecretStore } from "../src/secrets.js";
 
 export const TOKEN = "test-token";
 export const auth = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
 
 export interface HostOptions {
-  provider?: LlmProvider;
+  /** null = 故意不注入，用来测"用户没配模型"这条真实路径 */
+  provider?: LlmProvider | null;
   tier?: PermissionTier;
   workspaceRoot?: string;
+  /** 配置与密钥落盘的目录。默认与 workspaceRoot 同一个临时目录 */
+  dataDir?: string;
+  /** 自定义模型运行时（指向假网关时用） */
+  modelRuntime?: ModelRuntime;
 }
 
 /** 一套完整装配，测试只关心自己那部分。 */
@@ -36,6 +44,12 @@ export function makeHost(options: HostOptions = {}) {
   const audit = createAuditRepo(db);
   const bus = createEventBus({ heartbeatMs: 60_000 });
   const workspaceRoot = options.workspaceRoot ?? mkdtempSync(join(tmpdir(), "hibot-ws-"));
+  const dataDir = options.dataDir ?? workspaceRoot;
+  const secrets = createSecretStore({ dataDir, box: createMemorySecretBox() });
+  const model = options.modelRuntime ?? createModelRuntime({ dataDir, secrets });
+  // 用真实 logger 但静音：接线本身出错（比如字段序列化抛异常）测试会炸出来，
+  // 又不会给每次跑测试攒一堆日志文件
+  const logger = createLogger({ dir: join(dataDir, "logs"), level: "silent" });
 
   const app = buildApp({
     token: TOKEN,
@@ -47,13 +61,15 @@ export function makeHost(options: HostOptions = {}) {
     approvals,
     grants,
     audit,
-    provider: options.provider ?? createMockProvider(),
+    ...(options.provider === null ? {} : { provider: options.provider ?? createMockProvider() }),
     defaultModel: "mock-model",
+    model,
+    logger,
     workspaceRoot,
     tier: options.tier ?? "workspace",
   });
 
-  return { app, bus, sessions, messages, approvals, grants, audit, db, workspaceRoot };
+  return { app, bus, sessions, messages, approvals, grants, audit, model, secrets, logger, db, workspaceRoot, dataDir };
 }
 
 /** 按轮次返回固定事件序列的 provider：第 n 次 chat() 用 rounds[n]。 */

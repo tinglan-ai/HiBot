@@ -9,6 +9,7 @@ import {
 } from "@hibot/tools";
 import type { ApprovalsRepo, AuditRepo, GrantsRepo, MessagesRepo, SessionsRepo } from "./ports.js";
 import type { EventBus } from "./events.js";
+import type { Logger } from "./logger.js";
 
 export interface RunTurnInput {
   sessionId: string;
@@ -28,6 +29,7 @@ export interface RunTurnDeps {
   approvals: ApprovalsRepo;
   grants: GrantsRepo;
   audit: AuditRepo;
+  logger: Logger;
   bus: EventBus;
   /** 工具的工作区边界与权限档位 */
   workspaceRoot: string;
@@ -191,6 +193,12 @@ export async function runTurn(
         case "error":
           // 用户点了停止时 provider 也会以中止收场，那不是故障，别弹红字吓人
           if (signal.aborted) break;
+          deps.logger.warn("模型返回错误", {
+            sessionId: input.sessionId,
+            code: event.code,
+            retryable: event.retryable,
+            detail: event.message,
+          });
           bus.emit({
             type: "error",
             code: event.code,

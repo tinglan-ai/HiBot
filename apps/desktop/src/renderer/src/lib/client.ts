@@ -3,6 +3,9 @@ import {
   DomainEvent as DomainEventSchema,
   type DomainEvent,
   type HealthResponse,
+  type ModelSettings,
+  type ModelTestResult,
+  type SaveModelSettingsInput,
   type SessionSummary,
 } from "@hibot/protocol";
 
@@ -22,6 +25,12 @@ export interface HibotClient {
   decideApproval(approvalId: string, decision: "once" | "always" | "deny"): Promise<void>;
   /** 恢复待决审批（应用重连时用） */
   listApprovals(sessionId: string): Promise<ApprovalView[]>;
+  /** 模型接入配置；密钥只回流尾号，明文永远不出宿主进程 */
+  getModelSettings(): Promise<ModelSettings>;
+  /** 保存后返回最新配置；apiKey 省略 = 沿用已存的密钥 */
+  saveModelSettings(input: SaveModelSettingsInput): Promise<ModelSettings>;
+  /** 用宿主里"已保存"的配置真打一次请求，结果拿人话回来 */
+  testModel(): Promise<ModelTestResult>;
   /** 订阅事件流；返回取消函数 */
   subscribe(onEvent: (event: DomainEvent) => void, onError: (message: string) => void): () => void;
 }
@@ -132,6 +141,13 @@ export function createClient(origin: string, token: string): HibotClient {
       const body = await json<{ approvals: ApprovalView[] }>(`/v1/approvals?sessionId=${sessionId}`);
       return body.approvals;
     },
+
+    getModelSettings: () => json<ModelSettings>("/v1/settings/model"),
+
+    saveModelSettings: (input) =>
+      json<ModelSettings>("/v1/settings/model", { method: "PUT", body: JSON.stringify(input) }),
+
+    testModel: () => json<ModelTestResult>("/v1/settings/model/test", { method: "POST" }),
 
     subscribe(onEvent, onError) {
       const controller = new AbortController();
