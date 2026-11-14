@@ -7,6 +7,7 @@ import {
   createAuditRepo,
   createGrantsRepo,
   createMessagesRepo,
+  createPersonaRepo,
   createSessionsRepo,
   defaultMigrationsDir,
   migrate,
@@ -104,6 +105,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const approvals = createApprovalsRepo(db);
   const grants = createGrantsRepo(db);
   const audit = createAuditRepo(db);
+  const personaVersions = createPersonaRepo(db);
   approvals.expireStale();
   // 上一个进程的等待者已经不存在了：这些 pending 永远等不到人决定，直接标超时。
   // 不这么做，重启后「需要你」会挂着一个点不动的红点。
@@ -130,6 +132,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     bus,
     sessions,
     agents,
+    personaVersions,
     messages,
     approvals,
     grants,

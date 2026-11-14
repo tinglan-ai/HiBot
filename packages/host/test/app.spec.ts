@@ -72,6 +72,53 @@ describe("会话接口的输入校验", () => {
   });
 });
 
+describe("SSE 断线续传的入口", () => {
+  it("客户端带的 Last-Event-ID 会传给事件总线", async () => {
+    const { app, bus, db } = makeHost();
+    let seen: number | undefined;
+    const original = bus.subscribe.bind(bus);
+    // 只关心"接线有没有通"：真正补发逻辑由 events.spec.ts 覆盖
+    bus.subscribe = (sub, options) => {
+      seen = options?.since;
+      return original(sub, options);
+    };
+
+    const abort = new AbortController();
+    const pending = Promise.resolve(
+      app.request("/v1/events", { headers: { ...auth, "last-event-id": "7" }, signal: abort.signal }),
+    ).catch(() => null);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    abort.abort();
+    await pending;
+
+    expect(seen).toBe(7);
+    db.close();
+  });
+
+  it("也接受 ?since= 查询参数，没带就只收新事件", async () => {
+    const { app, bus, db } = makeHost();
+    const seen: Array<number | undefined> = [];
+    const original = bus.subscribe.bind(bus);
+    bus.subscribe = (sub, options) => {
+      seen.push(options?.since);
+      return original(sub, options);
+    };
+
+    for (const path of ["/v1/events?since=3", "/v1/events"]) {
+      const abort = new AbortController();
+      const pending = Promise.resolve(app.request(path, { headers: auth, signal: abort.signal })).catch(
+        () => null,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      abort.abort();
+      await pending;
+    }
+
+    expect(seen).toEqual([3, undefined]);
+    db.close();
+  });
+});
+
 describe("事件总线", () => {
   it("seq 全局单调递增", () => {
     const bus = createEventBus({ heartbeatMs: 60_000 });

@@ -28,6 +28,11 @@ export interface ChatState {
   /** 等着用户点按钮的审批（可能多条：一轮里模型连调几个工具） */
   approvals: ApprovalView[];
   error: string | null;
+  /**
+   * 已处理事件的 seq 水位。seq 全局单调，重连重放时同一帧会再次到达；
+   * 有了水位就能在入口整条丢弃，不必让每个分支各自去重（漏一个就翻倍）。
+   */
+  lastSeq: number;
 }
 
 export const initialChatState: ChatState = {
@@ -35,10 +40,17 @@ export const initialChatState: ChatState = {
   streamingId: null,
   approvals: [],
   error: null,
+  lastSeq: 0,
 };
 
 export type ChatAction =
-  | { type: "reset"; messages: MessageView[]; approvals?: ApprovalView[] }
+  /**
+   * 换会话 / 重拉历史。
+   *
+   * seqReset 只在宿主重启（实例 id 变了、seq 从 1 重新计数）时为 true：
+   * 那时旧水位比新事件都大，不归零的话闸门会把新事件全当重放丢掉。
+   */
+  | { type: "reset"; messages: MessageView[]; approvals?: ApprovalView[]; seqReset?: boolean }
   | { type: "event"; event: DomainEvent }
   | { type: "approval_decided"; approvalId: string }
   /**
@@ -47,7 +59,9 @@ export type ChatAction =
    * 历史接口只返回已落库的消息，不返回"这条还在写"；切走再切回时只能由界面凭事件记录补这一笔。
    */
   | { type: "streaming"; messageId: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  /** 连接恢复时清掉"连接已断开"这类已过时的报错；不碰消息与水位 */
+  | { type: "clear_error" };
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
@@ -57,6 +71,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         streamingId: null,
         approvals: action.approvals ?? [],
         error: null,
+        // lastSeq 默认不清：seq 是宿主的全局进度，不随"切会话重拉历史"回退。
+        // 归零后宿主重连重放的旧 delta 会被当成新事件再叠一遍，正文直接翻倍。
+        // 只有宿主重启（seq 从头计数）才由调用方显式 seqReset。
+        lastSeq: action.seqReset === true ? 0 : state.lastSeq,
       };
 
     case "streaming":
@@ -67,17 +85,25 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       // 宿主恢复流式时会靠下一条 delta 把 streamingId 重新点起来。
       return { ...state, error: action.message, streamingId: null };
 
+    case "clear_error":
+      return state.error === null ? state : { ...state, error: null };
+
     case "approval_decided":
       return { ...state, approvals: state.approvals.filter((a) => a.id !== action.approvalId) };
 
     case "event": {
       const e = action.event;
 
+      // seq 闸门：<= 水位的就是重放或乱序旧帧，整条丢掉。放在分支最前面，
+      // 后面的分支才能放心假设"每条事件都是新的"。
+      if (e.seq <= state.lastSeq) return state;
+
       if (e.type === "message.created") {
         // 已存在则不重复插入（重连重放同一个 seq 时）
         if (state.messages.some((m) => m.id === e.message.id)) return state;
         return {
           ...state,
+          lastSeq: e.seq,
           // 新回合开始了，上一条红字该退场：一次失败之后成功聊上，报错还挂着就是假消息
           error: null,
           messages: [
@@ -95,8 +121,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 
       if (e.type === "message.part.delta") {
         const target = state.messages.find((m) => m.id === e.messageId);
+        // 找不到目标消息（切会话瞬间别的会话的 delta、或 created 还没到）：
+        // 不应用，也**不推进水位**。推进了就等于把这几个字永久跳过，
+        // 后面重拉历史也补不回"用哪个 part 承接"的信息。
+        if (!target) return state;
         return {
           ...state,
+          lastSeq: e.seq,
           // 只有助手消息才进入"流式中"状态（用户消息不会收到 delta）
           streamingId: target?.role === "assistant" ? e.messageId : state.streamingId,
           messages: state.messages.map((m) => {
@@ -122,6 +153,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         });
         return {
           ...state,
+          lastSeq: e.seq,
           streamingId: e.messageId,
           messages: state.messages.map((m) =>
             m.id === e.messageId ? { ...m, parts: [...m.parts, { id: e.partId, kind: "tool_call", content: payload }] } : m,
@@ -138,6 +170,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         });
         return {
           ...state,
+          lastSeq: e.seq,
           messages: state.messages.map((m) =>
             m.id === e.messageId
               ? { ...m, parts: m.parts.map((p) => (p.id === e.partId ? { ...p, content: payload } : p)) }
@@ -150,6 +183,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (state.approvals.some((a) => a.id === e.approvalId)) return state;
         return {
           ...state,
+          lastSeq: e.seq,
           approvals: [
             ...state.approvals,
             {
@@ -166,20 +200,21 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       }
 
       if (e.type === "approval.resolved") {
-        return { ...state, approvals: state.approvals.filter((a) => a.id !== e.approvalId) };
+        return { ...state, lastSeq: e.seq, approvals: state.approvals.filter((a) => a.id !== e.approvalId) };
       }
 
       if (e.type === "message.completed") {
         // 回合正常收尾同样清掉旧报错：断流后重连、新消息又跑通了，红字留着只会误导
         return {
           ...state,
+          lastSeq: e.seq,
           error: null,
           streamingId: state.streamingId === e.messageId ? null : state.streamingId,
         };
       }
 
       if (e.type === "error") {
-        return { ...state, error: e.message, streamingId: null };
+        return { ...state, lastSeq: e.seq, error: e.message, streamingId: null };
       }
 
       return state;

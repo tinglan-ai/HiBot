@@ -41,6 +41,27 @@ export const CreateAgentInput = z.object({
 });
 export type CreateAgentInput = z.infer<typeof CreateAgentInput>;
 
+/**
+ * 人格的一个历史版本。
+ *
+ * 改人格就是改"这个同事是谁"：用户会想"上周它明明说话更直接"。
+ * 每次保存人格留一版，最近 20 版可回滚。回滚不新增版本——它只是重新选中其中一版，
+ * 再记一条会让历史里出现两个一模一样的条目。
+ */
+export const PersonaVersion = z.object({
+  id: z.number().int(),
+  agentId: z.string(),
+  persona: z.string(),
+  createdAt: z.number().int(),
+});
+export type PersonaVersion = z.infer<typeof PersonaVersion>;
+
+/** 回滚到某一版。versionId 必须属于这个 Bot（宿主会校验）。 */
+export const RollbackPersonaInput = z.object({
+  versionId: z.number().int().positive(),
+});
+export type RollbackPersonaInput = z.infer<typeof RollbackPersonaInput>;
+
 /** 局部更新：只改传了的字段。改名时旧的改名不生效（unique index 会拒绝重名）。 */
 export const UpdateAgentInput = z.object({
   name: z.string().trim().min(1).max(40).optional(),

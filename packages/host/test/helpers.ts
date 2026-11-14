@@ -7,6 +7,7 @@ import {
   createAuditRepo,
   createGrantsRepo,
   createMessagesRepo,
+  createPersonaRepo,
   createSessionsRepo,
   defaultMigrationsDir,
   migrate,
@@ -46,6 +47,7 @@ export function makeHost(options: HostOptions = {}) {
   const approvals = createApprovalsRepo(db);
   const grants = createGrantsRepo(db);
   const audit = createAuditRepo(db);
+  const personaVersions = createPersonaRepo(db);
   const bus = createEventBus({ heartbeatMs: 60_000 });
   const workspaceRoot = options.workspaceRoot ?? mkdtempSync(join(tmpdir(), "hibot-ws-"));
   const dataDir = options.dataDir ?? workspaceRoot;
@@ -63,6 +65,7 @@ export function makeHost(options: HostOptions = {}) {
     bus,
     sessions,
     agents,
+    personaVersions,
     messages,
     approvals,
     grants,
@@ -86,6 +89,7 @@ export function makeHost(options: HostOptions = {}) {
     approvals,
     grants,
     audit,
+    personaVersions,
     model,
     secrets,
     logger,

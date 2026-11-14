@@ -93,6 +93,40 @@ test("截图：归档确认与已归档 @shot", async () => {
   }
 });
 
+test("截图：Bot 设置与人格历史 @shot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-botset-"));
+  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+  const app = await electron.launch({
+    args: [appRoot],
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+
+    // 先存一版人格，历史里才有东西；否则面板展示的是空态
+    await win.locator("[data-testid=bot-edit]").click();
+    await win.locator("[data-testid=bot-persona]").fill("你负责后端。先给结论，再给能跑的命令；改代码前先读现有实现。");
+    await win.locator("[data-testid=bot-save]").click();
+    await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
+
+    await win.locator("[data-testid=bot-edit]").click();
+    await expect(win.locator("[data-testid=persona-version]").first()).toBeVisible({ timeout: 10_000 });
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/bot-settings.png") });
+
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/bot-settings-dark.png") });
+  } finally {
+    await app.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("截图：审批历史 @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-history-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;

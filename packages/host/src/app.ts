@@ -8,6 +8,7 @@ import {
   DecideApprovalInput,
   HealthResponse,
   PROTOCOL_VERSION,
+  RollbackPersonaInput,
   SaveModelSettingsInput,
   SendMessageInput,
   UpdateAgentInput,
@@ -20,7 +21,15 @@ import type { EventBus } from "./events.js";
 import type { ModelRuntime } from "./model-runtime.js";
 import type { Logger } from "./logger.js";
 import { DuplicateMessageError, runTurn } from "./turn.js";
-import type { AgentsRepo, ApprovalsRepo, AuditRepo, GrantsRepo, MessagesRepo, SessionsRepo } from "./ports.js";
+import type {
+  AgentsRepo,
+  ApprovalsRepo,
+  AuditRepo,
+  GrantsRepo,
+  MessagesRepo,
+  PersonaRepo,
+  SessionsRepo,
+} from "./ports.js";
 
 export interface BuildAppOptions {
   token: string;
@@ -43,6 +52,8 @@ export interface BuildAppOptions {
   /** 后台命令服务。run_command 超过 5 秒会把命令交给它 */
   jobs: JobService;
   agents: AgentsRepo;
+  /** 人格历史。每次保存人格留一版，最近 20 版可回滚 */
+  personaVersions: PersonaRepo;
   /** 默认系统提示。真实产品里由 Agent 人格提供 */
   systemPrompt?: string;
   /** 工具能碰的文件边界与权限档位 */
@@ -92,6 +103,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     logger,
     jobs,
     agents,
+    personaVersions,
   } = options;
 
   /**
@@ -169,17 +181,28 @@ export function buildApp(options: BuildAppOptions): Hono {
   );
 
   app.get(`${API_PREFIX}/events`, (c) => {
+    /**
+     * 断线续传：客户端带上最后收到的 seq（EventSource 用标准头，其余用 ?since=）。
+     * 没带就只收新事件，行为与以前完全一致。
+     */
+    const rawSince = c.req.header("last-event-id") ?? c.req.query("since");
+    const since = rawSince === undefined ? Number.NaN : Number(rawSince);
+    const replayFrom = Number.isFinite(since) && since >= 0 ? { since } : undefined;
+
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const enc = new TextEncoder();
-        const unsubscribe = bus.subscribe({
-          write(chunk) {
-            controller.enqueue(enc.encode(chunk));
+        const unsubscribe = bus.subscribe(
+          {
+            write(chunk) {
+              controller.enqueue(enc.encode(chunk));
+            },
+            close() {
+              controller.close();
+            },
           },
-          close() {
-            controller.close();
-          },
-        });
+          replayFrom,
+        );
         c.req.raw.signal.addEventListener("abort", () => {
           unsubscribe();
           try {
@@ -256,6 +279,9 @@ export function buildApp(options: BuildAppOptions): Hono {
         ...(parsed.data.model !== undefined ? { model: parsed.data.model } : {}),
         ...(parsed.data.tier !== undefined ? { tier: parsed.data.tier } : {}),
       });
+      // 第一版人格：没有它，"改过一次之后就找不回最初的设定"了。
+      // 空人格不记：回滚到它等于清空，用户要清空直接删字就行，不需要一条历史。
+      if (agent.persona.trim() !== "") personaVersions.append(agent.id, agent.persona);
       return c.json({ agent: { ...agent, sessionId: null, lastActiveAt: null } }, 201);
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -282,8 +308,14 @@ export function buildApp(options: BuildAppOptions): Hono {
     }
 
     try {
+      const before = agents.get(id);
+      if (!before) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot。" }), 404);
       const updated = agents.update(id, parsed.data);
       if (!updated) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot。" }), 404);
+      // 只记"人格真的变了"的那一次：改名字不该在人格历史里占一格
+      if (updated.persona !== before.persona) {
+        personaVersions.append(id, updated.persona);
+      }
       const summary = summarizeAgents(agents.list()).find((a) => a.id === id);
       return c.json({ agent: summary ?? { ...updated, sessionId: null, lastActiveAt: null } });
     } catch (error) {
@@ -292,6 +324,45 @@ export function buildApp(options: BuildAppOptions): Hono {
       }
       throw error;
     }
+  });
+
+  /**
+   * 人格历史。
+   *
+   * 改人格是改"这个同事是谁"：用户会想"上周它明明说话更直接"。
+   * 只留最近 20 版——不是无限历史，界面上也不需要翻到三个月前。
+   */
+  app.get(`${API_PREFIX}/agents/:id/persona/versions`, (c) => {
+    const id = c.req.param("id");
+    if (!agents.get(id)) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot。" }), 404);
+    return c.json({ versions: personaVersions.list(id) });
+  });
+
+  /**
+   * 回滚人格到某一版。
+   *
+   * 回滚不新增版本：历史记的是"用户保存过的设定"，回滚只是重新选中其中一版；
+   * 再记一条会让历史里出现两个一模一样的条目。
+   * versionId 必须属于这个 Bot——否则就是拿 A 的人格去覆盖 B。
+   */
+  app.post(`${API_PREFIX}/agents/:id/persona/rollback`, async (c) => {
+    const id = c.req.param("id");
+    const parsed = RollbackPersonaInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "要给出要回滚到的版本号。" }), 400);
+    }
+    const personaVersion = personaVersions.get(id, parsed.data.versionId);
+    if (!personaVersion) {
+      return c.json(
+        makeProblem("NOT_FOUND", { detail: "找不到这个人格版本，或者它不属于这个 Bot。" }),
+        404,
+      );
+    }
+    const updated = agents.update(id, { persona: personaVersion.persona });
+    if (!updated) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot。" }), 404);
+    logger.info("人格已回滚", { agentId: id, versionId: personaVersion.id });
+    const summary = summarizeAgents(agents.list()).find((a) => a.id === id);
+    return c.json({ agent: summary ?? { ...updated, sessionId: null, lastActiveAt: null } });
   });
 
   /**

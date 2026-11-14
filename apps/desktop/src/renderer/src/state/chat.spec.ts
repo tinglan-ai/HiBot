@@ -6,10 +6,11 @@ let seq = 0;
 function ev<T extends DomainEvent["type"]>(
   type: T,
   payload: Omit<Extract<DomainEvent, { type: T }>, "type" | "seq" | "at">,
+  seqAt: number = (seq += 1),
 ): DomainEvent {
-  seq += 1;
   // 测试 helper：按 type 拼装完整事件。断言收敛在这里，业务测试不写 as。
-  return { type, seq, at: Date.now(), ...payload } as unknown as DomainEvent;
+  // seq 默认自增；测 seq 闸门时要自己编号，才造得出"比水位更旧的帧"。
+  return { type, seq: seqAt, at: Date.now(), ...payload } as unknown as DomainEvent;
 }
 
 const created = (id: string, role: "user" | "assistant", parts: Array<{ id: string; kind: "text" | "reasoning"; content: string }> = []) =>
@@ -17,6 +18,15 @@ const created = (id: string, role: "user" | "assistant", parts: Array<{ id: stri
     sessionId: "s1",
     message: { id, sessionId: "s1", role, createdAt: 1, parts },
   });
+
+const assistant = (id: string): DomainEvent => created(id, "assistant");
+
+const deltaAt = (id: string, seqAt: number, text: string): DomainEvent =>
+  ev(
+    "message.part.delta",
+    { sessionId: "s1", messageId: id, partId: `p-${id}`, kind: "text", delta: text },
+    seqAt,
+  );
 
 describe("会话事件折叠", () => {
   it("创建用户消息时带上初始片段（否则气泡是空的）", () => {
@@ -44,12 +54,13 @@ describe("会话事件折叠", () => {
   });
 
   it("同一事件重复到达不会重复追加（断线重放的幂等性）", () => {
+    // 顺序要像真流：seq 单调，message.created 一定先于它的 delta。
+    // 反过来的话第二条会被 seq 闸门挡掉，验不到"重放不会多建片段"这件事。
+    let state = chatReducer(initialChatState, { type: "event", event: created("m3", "assistant") });
     const delta = ev("message.part.delta", {
       sessionId: "s1", messageId: "m3", partId: "p3", kind: "text", delta: "x",
     });
-    let state = chatReducer(initialChatState, { type: "event", event: created("m3", "assistant") });
     state = chatReducer(state, { type: "event", event: delta });
-    // 注意：领域事件本身去重依赖 seq；这里验证的是"同一个 part 不会被重复建片段"
     state = chatReducer(state, { type: "event", event: delta });
     expect(state.messages[0]!.parts).toHaveLength(1);
   });
@@ -103,6 +114,74 @@ describe("会话事件折叠", () => {
     });
     expect(messageText(state.messages[0]!)).toBe("答案");
     expect(state.messages[0]!.parts.find((p) => p.kind === "reasoning")?.content).toBe("思考");
+  });
+});
+
+describe("事件 seq 去重（断线重放）", () => {
+  it("同一帧重复到达，正文不翻倍", () => {
+    const base = assistant("m20");
+    const frame = deltaAt("m20", base.seq + 1, "你");
+    let state = chatReducer(initialChatState, { type: "event", event: base });
+    state = chatReducer(state, { type: "event", event: frame });
+    // 重连后宿主把同一条事件又推一次：seq 没涨，就该整条丢掉
+    state = chatReducer(state, { type: "event", event: frame });
+    expect(messageText(state.messages[0]!)).toBe("你");
+    expect(state.lastSeq).toBe(frame.seq);
+  });
+
+  it("比水位更旧的 seq 被丢弃，新 seq 正常应用", () => {
+    const base = assistant("m21");
+    const fresh = deltaAt("m21", base.seq + 2, "新");
+    const stale = deltaAt("m21", base.seq + 1, "旧");
+    let state = chatReducer(initialChatState, { type: "event", event: base });
+    expect(state.lastSeq).toBe(base.seq);
+
+    state = chatReducer(state, { type: "event", event: fresh });
+    expect(messageText(state.messages[0]!)).toBe("新");
+    expect(state.lastSeq).toBe(fresh.seq);
+
+    // 乱序到达的旧帧：水位不动，正文也不动
+    state = chatReducer(state, { type: "event", event: stale });
+    expect(messageText(state.messages[0]!)).toBe("新");
+    expect(state.lastSeq).toBe(fresh.seq);
+  });
+
+  it("reset 不清水位：切会话后重放的历史帧仍被丢弃", () => {
+    const base = assistant("m22");
+    const frame = deltaAt("m22", base.seq + 1, "x");
+    let state = chatReducer(initialChatState, { type: "event", event: base });
+    state = chatReducer(state, { type: "event", event: frame });
+    const watermark = state.lastSeq;
+
+    state = chatReducer(state, { type: "reset", messages: [] });
+    expect(state.lastSeq).toBe(watermark);
+
+    // 归零的话这条会把 "x" 重新叠上去；不清水位才是安全的
+    state = chatReducer(state, { type: "event", event: frame });
+    expect(state.lastSeq).toBe(watermark);
+    expect(state.messages).toHaveLength(0);
+  });
+
+  it("宿主重启（seq 从头计数）时靠 seqReset 归零，否则新纪元的事件全被当成重放", () => {
+    const base = assistant("m23");
+    const old = deltaAt("m23", base.seq + 100, "旧");
+    let state = chatReducer(initialChatState, { type: "event", event: base });
+    state = chatReducer(state, { type: "event", event: old });
+    expect(state.lastSeq).toBe(base.seq + 100);
+
+    // App 收到 onOpen({ restarted: true }) 后就会带 seqReset 重拉会话
+    state = chatReducer(state, { type: "reset", messages: [], seqReset: true });
+    expect(state.lastSeq).toBe(0);
+
+    // 新宿主从 seq=1 重新开始，这条必须真的进来
+    const fresh = ev(
+      "message.created",
+      { sessionId: "s1", message: { id: "m24", sessionId: "s1", role: "assistant", createdAt: 1, parts: [] } },
+      1,
+    );
+    state = chatReducer(state, { type: "event", event: fresh });
+    expect(state.messages).toHaveLength(1);
+    expect(state.lastSeq).toBe(1);
   });
 });
 

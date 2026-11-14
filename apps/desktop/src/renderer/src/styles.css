@@ -108,16 +108,44 @@ body {
   min-width: 0;
 }
 
-/* 当前 Bot 做成面包屑的后半截：左边一道分隔线，和产品名分开 */
+/*
+ * 当前 Bot 做成面包屑的后半截：左边一道分隔线，和产品名分开。
+ * 它同时是「Bot 设置」的入口，所以按按钮重置外观；顶栏整条是拖拽区，
+ * 按钮必须自己开 no-drag，否则点下去只会拖窗口。
+ */
 .topbar__bot {
+  display: inline-flex;
+  align-items: center;
+  max-width: 240px;
   min-width: 0;
+  height: 24px;
+  padding: 0 0 0 var(--space-3);
   overflow: hidden;
-  padding-left: var(--space-3);
+  border: none;
   border-left: 1px solid var(--color-border);
-  font-size: var(--text-sm);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: transparent;
   color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: color var(--dur-fast) var(--ease-out-quint);
+}
+
+.topbar__bot > span {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.topbar__bot:hover:not(:disabled) { color: var(--color-text-primary); }
+.topbar__bot:disabled { cursor: default; }
+
+.topbar__bot:focus-visible {
+  outline: 2px solid var(--brand-400);
+  outline-offset: -2px;
 }
 
 .pill {
@@ -807,6 +835,17 @@ body {
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-2);
+  /*
+   * 按钮固定在面板底部：Bot 设置比一屏高（名字/头像/档位/人格/历史），
+   * 保存按钮跟着内容滚到底意味着"改完找不到保存"。
+   * 负 margin + 等量 padding 让它盖住面板底边，滚动内容不会从下面透出来。
+   */
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-bottom: var(--space-5);
+  margin-bottom: calc(-1 * var(--space-5));
+  background: var(--color-surface);
 }
 
 /* ---------- 归档确认层与「已归档」弹层 ---------- */
@@ -852,7 +891,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- 新建 Bot 弹层（复用 .settings 的遮罩与面板） ---------- */
+/* ---------- Bot 表单弹层（新建 / 设置，复用 .settings 的遮罩与面板） ---------- */
 /* 人格 textarea 加四排模板按钮，420px 会挤成两行一个字，宽一点读得下去 */
 .settings__panel--wide {
   max-width: 520px;
@@ -908,6 +947,119 @@ body {
   padding: var(--space-2) var(--space-3);
   line-height: 20px;
   resize: vertical;
+}
+
+/*
+ * 权限档位三选一。
+ * 选中态复用左栏那套"品牌浅染 + 同色描边"而不是整块实色：暗色下 --brand-600 偏亮，
+ * 白字压在实色底上反而更难读；浅染 + 描边在两种主题下都只是换明度。
+ */
+.bot-tier {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.bot-tier__option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint);
+}
+
+.bot-tier__option:hover {
+  background: var(--color-hover);
+}
+
+.bot-tier__option:focus-visible {
+  outline: 2px solid var(--brand-400);
+  outline-offset: 2px;
+}
+
+.bot-tier__option--active {
+  border-color: var(--color-brand-solid);
+  background: color-mix(in srgb, var(--brand-500) 14%, transparent);
+}
+
+.bot-tier__label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.bot-tier__option--active .bot-tier__label {
+  color: var(--color-brand-solid);
+  font-weight: 600;
+}
+
+/* 取决于档位的后果必须读得见：这一行是用户唯一能看到的"它会动我什么" */
+.bot-tier__hint {
+  font-size: var(--text-xs);
+  line-height: 18px;
+  color: var(--color-text-tertiary);
+}
+
+/* ---------- 人格历史 ---------- */
+/* 20 版全展开会把保存按钮顶出可视区，面板本来就滚，这一段自己再限个高更好找 */
+.persona-history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 176px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.persona-version {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.persona-version__time {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 摘要吃掉剩余宽度并省略：一版人格几千字，列表里只留一行的辨认位 */
+.persona-version__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.persona-version__current {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--brand-500) 16%, transparent);
+  color: var(--color-brand-solid);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+.persona-version .btn--sm {
+  flex: 0 0 auto;
 }
 
 
@@ -1170,3 +1322,24 @@ body {
 .history-status--ok { background: var(--color-ok-bg); color: var(--color-ok-fg); }
 .history-status--bad { background: var(--color-bad-bg); color: var(--color-bad-fg); }
 .history-status--warn { background: var(--color-warn-bg); color: var(--color-warn-fg); }
+
+
+/* 编辑弹层里的"会丢掉未保存修改"确认条：用警示底色，和普通状态行区分开 */
+.bot-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+  font-size: var(--text-sm);
+}
+
+.bot-confirm__actions {
+  display: flex;
+  gap: var(--space-2);
+}

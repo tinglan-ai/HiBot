@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClient } from "./client.js";
 
 /**
- * 事件流的两条边界：
+ * 事件流的边界：
  * 1. 对端把流关了，必须报断线——否则界面一直显示"已连接"；
- * 2. 我们自己取消订阅（组件卸载）时不能报——那不是故障。
+ * 2. 报完要自己重连，并带 last-event-id 续传，否则断线期间的事件永久丢失；
+ * 3. 重试期间不重复弹错，连上之后要靠 onOpen 把界面切回在线；
+ * 4. 宿主重启（实例 id 变了）时 onOpen 要报 restarted，并把旧实例的续传位置清掉；
+ * 5. 我们自己取消订阅（组件卸载）时不能报、也不能再重试。
  */
 function sseResponse(chunks: readonly string[]): Response {
   const encoder = new TextEncoder();
@@ -22,47 +25,131 @@ function sseResponse(chunks: readonly string[]): Response {
 
 const eventFrame = (event: Record<string, unknown>): string => `data: ${JSON.stringify(event)}\n\n`;
 
+/** 宿主连接后发的注释帧：实例 id 换了就说明宿主重启过 */
+const connectedFrame = (instanceId: string): string => `: connected ${instanceId}\n\n`;
+
+const completedFrame = (seqAt: number): string =>
+  eventFrame({ type: "message.completed", seq: seqAt, at: 1, sessionId: "s1", messageId: "m1", usage: null });
+
+/**
+ * fetch 桩：按调用序号给响应（每次都得新建 Response，body 只能读一次），
+ * 顺手记下每个请求的 last-event-id 头——续传位置就是这么验的。
+ */
+function stubFetch(response: (call: number) => Response): Array<string | null> {
+  const lastEventIds: Array<string | null> = [];
+  vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
+    lastEventIds.push(new Headers(init?.headers).get("last-event-id"));
+    return Promise.resolve(response(lastEventIds.length));
+  });
+  return lastEventIds;
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe("事件流断线", () => {
   it("对端关掉流时要报断线，不能让界面一直显示已连接", async () => {
-    vi.stubGlobal("fetch", () => Promise.resolve(sseResponse([])));
-    const onError = vi.fn<(message: string) => void>();
-
-    createClient("http://127.0.0.1:1", "t").subscribe(() => {}, onError);
-
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
-    expect(onError.mock.calls[0]?.[0]).toContain("连接已断开");
-  });
-
-  it("主动取消订阅（组件卸载）不算断线，不弹错", async () => {
-    vi.stubGlobal("fetch", () => Promise.resolve(sseResponse([])));
+    stubFetch(() => sseResponse([]));
     const onError = vi.fn<(message: string) => void>();
 
     const unsubscribe = createClient("http://127.0.0.1:1", "t").subscribe(() => {}, onError);
+
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError.mock.calls[0]?.[0]).toContain("连接已断开");
+    unsubscribe();
+  });
+
+  it("主动取消订阅（组件卸载）不算断线：不弹错、也不重连", async () => {
+    const lastEventIds = stubFetch(() => sseResponse([connectedFrame("host-a")]));
+    const onError = vi.fn<(message: string) => void>();
+    const onOpen = vi.fn<(info: { restarted: boolean }) => void>();
+
+    const unsubscribe = createClient("http://127.0.0.1:1", "t").subscribe(() => {}, onError, onOpen);
     unsubscribe();
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // 退避第一拍是 1s：等过它，确认没有第二次请求
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    expect(lastEventIds).toHaveLength(1);
     expect(onError).not.toHaveBeenCalled();
+    // 退订后不该再对外宣布"连上了"，否则界面会莫名其妙回到在线
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it("流里的正常帧仍然解析并派发", async () => {
-    const frame = eventFrame({
-      type: "message.completed",
-      seq: 1,
-      at: 1,
-      sessionId: "s1",
-      messageId: "m1",
-      usage: null,
-    });
-    vi.stubGlobal("fetch", () => Promise.resolve(sseResponse([frame])));
+    stubFetch(() => sseResponse([completedFrame(1)]));
     const onEvent = vi.fn<(event: { type: string; messageId?: string }) => void>();
 
-    createClient("http://127.0.0.1:1", "t").subscribe(onEvent, () => {});
+    const unsubscribe = createClient("http://127.0.0.1:1", "t").subscribe(onEvent, () => {});
 
     await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(1));
     expect(onEvent.mock.calls[0]?.[0]).toMatchObject({ type: "message.completed", messageId: "m1" });
+    unsubscribe();
+  });
+});
+
+describe("断线自动重连", () => {
+  it("重连带 last-event-id 续传，onOpen 让界面恢复在线", async () => {
+    const lastEventIds = stubFetch((call) =>
+      sseResponse(call === 1 ? [connectedFrame("host-a"), completedFrame(7)] : [connectedFrame("host-a")]),
+    );
+    const onEvent = vi.fn<(event: { seq: number }) => void>();
+    const onOpen = vi.fn<(info: { restarted: boolean }) => void>();
+
+    const unsubscribe = createClient("http://127.0.0.1:1", "t").subscribe(onEvent, () => {}, onOpen);
+
+    await vi.waitFor(() => expect(lastEventIds).toHaveLength(2), { timeout: 3000 });
+    expect(lastEventIds[0]).toBeNull(); // 首次连接没有进度可续，不能带 "0"
+    expect(lastEventIds[1]).toBe("7"); // 续传位置 = 已收到事件的 seq
+    await vi.waitFor(() => expect(onOpen).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    // 同一个实例：只是断了根连接，不能让界面把事件水位归零
+    expect(onOpen.mock.calls[0]?.[0]).toEqual({ restarted: false });
+    expect(onOpen.mock.calls[1]?.[0]).toEqual({ restarted: false });
+    expect(onEvent).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+  });
+
+  it("连不上宿主时只报一次断线，重试期间不重复弹错", async () => {
+    let attempts = 0;
+    vi.stubGlobal("fetch", () => {
+      attempts += 1;
+      return Promise.reject(new Error("ECONNREFUSED"));
+    });
+    const onError = vi.fn<(message: string) => void>();
+
+    const unsubscribe = createClient("http://127.0.0.1:1", "t").subscribe(() => {}, onError);
+
+    // 等到第二次重试真发生（退避 1s），才证明"重试了、但没有再报一次"
+    await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(2), { timeout: 3000 });
+    expect(onError).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("宿主重启（实例 id 变了）时 onOpen 报 restarted，并清掉旧实例的续传位置", async () => {
+    const lastEventIds = stubFetch((call) => {
+      if (call === 1) return sseResponse([connectedFrame("host-a"), completedFrame(9)]);
+      if (call === 2) return sseResponse([connectedFrame("host-b")]);
+      return sseResponse([connectedFrame("host-b"), completedFrame(1)]);
+    });
+    const onEvent = vi.fn<(event: { seq: number }) => void>();
+    const onOpen = vi.fn<(info: { restarted: boolean }) => void>();
+
+    const unsubscribe = createClient("http://127.0.0.1:1", "t").subscribe(onEvent, () => {}, onOpen);
+
+    // 第二次连接才拿到新实例的 id：这时才知道宿主重启了
+    await vi.waitFor(() => expect(onOpen).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    expect(onOpen.mock.calls[0]?.[0]).toEqual({ restarted: false });
+    expect(onOpen.mock.calls[1]?.[0]).toEqual({ restarted: true });
+    expect(lastEventIds[1]).toBe("9"); // 重启前还在用旧实例的进度
+
+    // 新实例的 seq 从 1 重新计数：旧进度 9 必须被清掉，否则下一次续传会把新事件全跳过
+    await vi.waitFor(() => expect(lastEventIds).toHaveLength(3), { timeout: 3000 });
+    expect(lastEventIds[2]).toBeNull();
+    // 新纪元的小 seq 事件照常派发（客户端不做丢弃，水位归零交给 chatReducer）
+    await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    expect(onEvent.mock.calls[1]?.[0]).toMatchObject({ seq: 1 });
+
+    unsubscribe();
   });
 });

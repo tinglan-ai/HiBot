@@ -9,6 +9,7 @@ import {
   type HealthResponse,
   type ModelSettings,
   type ModelTestResult,
+  type PersonaVersion,
   type SaveModelSettingsInput,
   type SessionSummary,
   type UpdateAgentInput,
@@ -33,6 +34,10 @@ export interface HibotClient {
   listArchivedAgents(): Promise<AgentSummary[]>;
   /** 取消归档；返回恢复后的 Bot（可能带新的 sessionId/lastActiveAt） */
   restoreAgent(agentId: string): Promise<AgentSummary>;
+  /** 人格历史。每保存一次人格留一版，最近 20 版 */
+  listPersonaVersions(agentId: string): Promise<PersonaVersion[]>;
+  /** 回滚到某一版；回滚本身也记一版，所以滚错了还能滚回来 */
+  rollbackPersona(agentId: string, versionId: number): Promise<AgentSummary>;
   listSessions(): Promise<SessionSummary[]>;
   createSession(agentId: string, title?: string): Promise<SessionSummary>;
   listMessages(sessionId: string): Promise<MessageView[]>;
@@ -64,8 +69,20 @@ export interface HibotClient {
   saveModelSettings(input: SaveModelSettingsInput): Promise<ModelSettings>;
   /** 用宿主里"已保存"的配置真打一次请求，结果拿人话回来 */
   testModel(): Promise<ModelTestResult>;
-  /** 订阅事件流；返回取消函数 */
-  subscribe(onEvent: (event: DomainEvent) => void, onError: (message: string) => void): () => void;
+  /**
+   * 订阅事件流；返回取消函数。
+   *
+   * 断线不会停：自动退避重连（1/2/4/8/15s），并用 last-event-id 让宿主补发断线期间的事件。
+   * onOpen 在每次连接建立时调用（含重连成功），界面靠它把"离线"切回"在线"。
+   *
+   * restarted = 宿主换了实例（重启过）。它的 seq 从 1 重新计数，界面必须把事件水位
+   * （ChatState.lastSeq）归零，否则新事件全被当成重放丢掉，界面看着完全不动。
+   */
+  subscribe(
+    onEvent: (event: DomainEvent) => void,
+    onError: (message: string) => void,
+    onOpen?: (info: { restarted: boolean }) => void,
+  ): () => void;
 }
 
 export interface PartView {
@@ -90,6 +107,36 @@ export interface MessageView {
   role: "user" | "assistant" | "system";
   createdAt: number;
   parts: PartView[];
+}
+
+/**
+ * 重连退避：0.5/1/2/4/8 秒指数增长，第 6 次起封顶 10 秒（《20-前端/03》§3.3）。
+ * 首次 0.5 秒是为了本地宿主重启那种"几十毫秒就好"的情况：等 1 秒纯属白等。
+ */
+function reconnectDelayMs(attempt: number): number {
+  return attempt >= 5 ? 10_000 : 500 * 2 ** attempt;
+}
+
+/**
+ * 读超时：宿主每 15 秒发一次心跳注释，30 秒没收到任何字节就当作半开连接。
+ * 没有它，TCP 半开时 read() 会永久挂起——既不报错也不重连，界面显示"已连接"却什么都收不到。
+ */
+const HEARTBEAT_TIMEOUT_MS = 30_000;
+const HEARTBEAT_CHECK_MS = 5_000;
+
+/**
+ * 从 SSE 帧里取宿主的实例 id：宿主连接后先发一帧注释 `: connected <instanceId>`。
+ * 不是这种帧（或没带 id）返回 null——老宿主没有这一帧，不能因此挡住正常事件。
+ */
+function instanceIdOf(frame: string): string | null {
+  for (const line of frame.split(/\r?\n/)) {
+    if (!line.startsWith(":")) continue;
+    const text = line.slice(1).trim();
+    if (!text.startsWith("connected")) continue;
+    const id = text.slice("connected".length).trim();
+    return id.length > 0 ? id : null;
+  }
+  return null;
 }
 
 /** JSON.parse 的静默版：坏帧返回 undefined，由调用方决定丢弃还是上报。 */
@@ -173,6 +220,21 @@ export function createClient(origin: string, token: string): HibotClient {
       return body.agent;
     },
 
+    async listPersonaVersions(agentId) {
+      const body = await json<{ versions: PersonaVersion[] }>(
+        `/v1/agents/${encodeURIComponent(agentId)}/persona/versions`,
+      );
+      return body.versions;
+    },
+
+    async rollbackPersona(agentId, versionId) {
+      const body = await json<{ agent: AgentSummary }>(
+        `/v1/agents/${encodeURIComponent(agentId)}/persona/rollback`,
+        { method: "POST", body: JSON.stringify({ versionId }) },
+      );
+      return body.agent;
+    },
+
     async listSessions() {
       const r = await json<{ sessions: SessionSummary[] }>("/v1/sessions");
       return r.sessions;
@@ -245,63 +307,147 @@ export function createClient(origin: string, token: string): HibotClient {
 
     testModel: () => json<ModelTestResult>("/v1/settings/model/test", { method: "POST" }),
 
-    subscribe(onEvent, onError) {
+    subscribe(onEvent, onError, onOpen) {
       const controller = new AbortController();
-      // 组件卸载时会主动 abort；那种情况不是"断线"，不能弹错。
+      // 组件卸载时会主动 abort；那种情况不是"断线"，不能弹错、也不能再重连。
       // 光看 signal.aborted 不够：对端先关流、我们后 abort 时两者难以区分，所以单记一个标志位。
       let closedByUs = false;
+      /** 已解析成功事件的最高 seq，重连时当 last-event-id 用；没收到过就是 null（不带这个头） */
+      let lastEventId: number | null = null;
+      /** 上一个连接的宿主实例 id，用来判断"重启没重启"；null = 还没见过 */
+      let lastInstanceId: string | null = null;
+      /**
+       * 本次断开已经报过错了。重试期间每失败一次就调一次 onError，用户会以为断了 N 次，
+       * 所以按"一次断开"报一次；连接重新建立（onOpen）之后才允许报下一次。
+       */
+      let downReported = false;
+      /** 连续重连次数（连上即归零），只用来算退避 */
+      let attempt = 0;
+
+      /** 退避等待，但能被 unsubscribe 立即打断：卸载后不该再空等最多 15 秒才退场 */
+      function sleep(ms: number): Promise<void> {
+        return new Promise((resolve) => {
+          const timer = setTimeout(finish, ms);
+          function finish(): void {
+            clearTimeout(timer);
+            controller.signal.removeEventListener("abort", finish);
+            resolve();
+          }
+          controller.signal.addEventListener("abort", finish, { once: true });
+        });
+      }
 
       void (async () => {
-        try {
-          const res = await fetch(`${origin}/v1/events`, {
-            headers: { authorization: `Bearer ${token}` },
-            signal: controller.signal,
-          });
-          if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+        /** 本次连接的空闲检查定时器；断开/结束时必须清掉，否则会攒一堆 */
+        let idleCheck: ReturnType<typeof setInterval> | undefined;
 
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = "";
+        // 用 for + 循环内判退：订阅一旦结束就该立刻退出，
+        // 而 closedByUs 只在 return 之前被改，写成 while 条件 lint 会以为它是死循环
+        for (;;) {
+          if (closedByUs) return;
+          let failure: string | null = null;
 
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
+          try {
+            const res = await fetch(`${origin}/v1/events`, {
+              headers: {
+                authorization: `Bearer ${token}`,
+                // 没收到过事件就不带：带 "0" 会被宿主当成"客户端已经知道 0"，从头回放一遍
+                ...(lastEventId === null ? {} : { "last-event-id": String(lastEventId) }),
+              },
+              signal: controller.signal,
+            });
+            if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+            // 真 fetch 因 abort 会直接 reject；桩和竞态下可能先返回，这里再兜一次"已经退订了"
+            if (closedByUs) return;
 
-            let boundary = buffer.search(/\r?\n\r?\n/);
-            while (boundary !== -1) {
-              const raw = buffer.slice(0, boundary);
-              buffer = buffer.slice(boundary + 2);
+            // 连上了：退避归零、这一次的断开重新有资格报错。
+            // 稳定连接之后的一次抖动仍从 1s 起算（同 EventSource）。
+            attempt = 0;
+            downReported = false;
+            // onOpen 必须等首帧：实例 id 在那一帧里，不知道它就判断不了"宿主重启没重启"
+            let openNotified = false;
 
-              const data = raw
-                .split(/\r?\n/)
-                .filter((l) => l.startsWith("data:"))
-                .map((l) => l.slice(5).trimStart())
-                .join("\n");
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
 
-              if (data) {
-                // 入口数据必须过同一个 schema：旧宿主 + 新 UI 的字段错位要在这里被挡住，
-                // 而不是让 undefined 一路流到渲染器里。
-                const parsed = DomainEventSchema.safeParse(safeJson(data));
-                if (parsed.success) onEvent(parsed.data);
-                else if (import.meta.env.DEV) {
-                  console.warn("[hibot] 丢弃不合契约的事件帧", parsed.error.issues, data.slice(0, 200));
+            // 半开连接看门狗：cancel() 会让 read() 以 done 结束，走正常的断开重连分支
+            let lastChunkAt = Date.now();
+            idleCheck = setInterval(() => {
+              if (Date.now() - lastChunkAt > HEARTBEAT_TIMEOUT_MS) void reader.cancel("heartbeat timeout");
+            }, HEARTBEAT_CHECK_MS);
+
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              lastChunkAt = Date.now();
+              buffer += decoder.decode(value, { stream: true });
+
+              let boundary = /\r?\n\r?\n/.exec(buffer);
+              while (boundary !== null) {
+                const raw = buffer.slice(0, boundary.index);
+                // 按实际命中长度切：CRLF 帧的分隔符是两个字节的 \r\n，写死 +2 会留下残片
+                buffer = buffer.slice(boundary.index + boundary[0].length);
+
+                // 首帧决定这次连接是不是"宿主重启过"：实例 id 变了，seq 会从 1 重新计数。
+                // 必须在这里把续传位置清掉——留着旧实例的进度，重连时等于告诉新宿主
+                // "我已经看到第 9 条了"，它会跳过自己第 1 条起的全部事件。
+                if (!openNotified) {
+                  openNotified = true;
+                  const instanceId = instanceIdOf(raw);
+                  const restarted =
+                    instanceId !== null && lastInstanceId !== null && instanceId !== lastInstanceId;
+                  if (instanceId !== null) lastInstanceId = instanceId;
+                  if (restarted) lastEventId = null;
+                  onOpen?.({ restarted });
                 }
+
+                const data = raw
+                  .split(/\r?\n/)
+                  .filter((l) => l.startsWith("data:"))
+                  .map((l) => l.slice(5).trimStart())
+                  .join("\n");
+
+                if (data) {
+                  // 入口数据必须过同一个 schema：旧宿主 + 新 UI 的字段错位要在这里被挡住，
+                  // 而不是让 undefined 一路流到渲染器里。
+                  const parsed = DomainEventSchema.safeParse(safeJson(data));
+                  if (parsed.success) {
+                    // 只记解析成功事件的 seq：坏帧的 seq 不可信，拿它续传会跳过真事件
+                    lastEventId = parsed.data.seq;
+                    onEvent(parsed.data);
+                  } else if (import.meta.env.DEV) {
+                    console.warn("[hibot] 丢弃不合契约的事件帧", parsed.error.issues, data.slice(0, 200));
+                  }
+                }
+                boundary = /\r?\n\r?\n/.exec(buffer);
               }
-              boundary = buffer.search(/\r?\n\r?\n/);
+            }
+          } catch (error) {
+            // 主动退订时 fetch/reader 会以 AbortError 结束，那不是断线
+            if (closedByUs) return;
+            failure = error instanceof Error ? error.message : String(error);
+          } finally {
+            if (idleCheck !== undefined) {
+              clearInterval(idleCheck);
+              idleCheck = undefined;
             }
           }
 
-          // 读到流尾：对端把连接关了（宿主重启、代理空闲超时）。
-          // 以前这里直接 break，界面就一直显示"已连接"、半截回复挂着常驻光标——
-          // 用户看到的"在线"是假的。本轮不做自动重连，但必须让状态变回离线并说清楚。
-          if (!closedByUs) {
-            onError("连接已断开，回复可能不完整。重启应用可以恢复连接。");
+          // 走到这里 = 本次连接结束（读到流尾，或 fetch 抛错）。以前这里只报一句"已断开"就把
+          // 界面留在离线态，用户得重启应用才能恢复；现在重连，但状态仍要先如实变回离线。
+          if (closedByUs) return;
+
+          if (!downReported) {
+            downReported = true;
+            // 具体原因（ECONNREFUSED / HTTP 502）给开发控制台：气泡里的红字只给结论，
+            // 把 "Failed to fetch" 糊上去等于没说。
+            if (import.meta.env.DEV) console.warn("[hibot] 事件流断开，准备重连", failure ?? "对端关闭了连接");
+            onError("连接已断开，正在自动重连…");
           }
-        } catch (error) {
-          if (!controller.signal.aborted) {
-            onError(error instanceof Error ? error.message : String(error));
-          }
+
+          await sleep(reconnectDelayMs(attempt));
+          attempt += 1;
         }
       })();
 
