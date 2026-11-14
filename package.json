@@ -1,0 +1,34 @@
+{
+  "name": "hibot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A team of AI coworkers that runs on your own computer.",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "pnpm -r --filter \"./packages/**\" build && pnpm --filter @hibot/desktop dev",
+    "dev:host": "pnpm --filter @hibot/host build && node packages/host/dist/cli.mjs",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "oxlint --deny-warnings .",
+    "test": "pnpm -r test",
+    "package:win": "pnpm -r build && pnpm --filter @hibot/desktop package:win",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "oxlint": "1.93.0",
+    "typescript": "7.0.2",
+    "@playwright/test": "1.65.1"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "electron-winstaller",
+      "esbuild"
+    ]
+  }
+}
