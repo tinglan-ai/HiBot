@@ -1,12 +1,15 @@
 import {
   // 同一个 schema 既是值（校验入口数据）也是类型（契约类型）。
   DomainEvent as DomainEventSchema,
+  type AgentSummary,
+  type CreateAgentInput,
   type DomainEvent,
   type HealthResponse,
   type ModelSettings,
   type ModelTestResult,
   type SaveModelSettingsInput,
   type SessionSummary,
+  type UpdateAgentInput,
 } from "@hibot/protocol";
 
 /**
@@ -15,6 +18,10 @@ import {
  */
 export interface HibotClient {
   health(): Promise<HealthResponse>;
+  /** 左栏的 Bot 列表。带 sessionId / lastActiveAt，切换时不用再问一次会话 */
+  listAgents(): Promise<AgentSummary[]>;
+  createAgent(input: CreateAgentInput): Promise<AgentSummary>;
+  updateAgent(agentId: string, input: UpdateAgentInput): Promise<AgentSummary>;
   listSessions(): Promise<SessionSummary[]>;
   createSession(agentId: string, title?: string): Promise<SessionSummary>;
   listMessages(sessionId: string): Promise<MessageView[]>;
@@ -99,6 +106,27 @@ export function createClient(origin: string, token: string): HibotClient {
 
   return {
     health: () => json<HealthResponse>("/v1/health"),
+
+    async listAgents() {
+      const r = await json<{ agents: AgentSummary[] }>("/v1/agents");
+      return r.agents;
+    },
+
+    async createAgent(input) {
+      const r = await json<{ agent: AgentSummary }>("/v1/agents", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      return r.agent;
+    },
+
+    async updateAgent(agentId, input) {
+      const r = await json<{ agent: AgentSummary }>(`/v1/agents/${agentId}`, {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      });
+      return r.agent;
+    },
 
     async listSessions() {
       const r = await json<{ sessions: SessionSummary[] }>("/v1/sessions");

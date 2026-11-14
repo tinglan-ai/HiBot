@@ -2,11 +2,13 @@ import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import {
   API_PREFIX,
+  CreateAgentInput,
   DecideApprovalInput,
   HealthResponse,
   PROTOCOL_VERSION,
   SaveModelSettingsInput,
   SendMessageInput,
+  UpdateAgentInput,
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
@@ -15,7 +17,7 @@ import type { EventBus } from "./events.js";
 import type { ModelRuntime } from "./model-runtime.js";
 import type { Logger } from "./logger.js";
 import { runTurn } from "./turn.js";
-import type { ApprovalsRepo, AuditRepo, GrantsRepo, MessagesRepo, SessionsRepo } from "./ports.js";
+import type { AgentsRepo, ApprovalsRepo, AuditRepo, GrantsRepo, MessagesRepo, SessionsRepo } from "./ports.js";
 
 export interface BuildAppOptions {
   token: string;
@@ -37,6 +39,7 @@ export interface BuildAppOptions {
   logger: Logger;
   /** 后台命令服务。run_command 超过 5 秒会把命令交给它 */
   jobs: JobService;
+  agents: AgentsRepo;
   /** 默认系统提示。真实产品里由 Agent 人格提供 */
   systemPrompt?: string;
   /** 工具能碰的文件边界与权限档位 */
@@ -46,6 +49,11 @@ export interface BuildAppOptions {
 
 /** 审批等不到决定时的兜底（与 turn.ts 的 TTL 一致） */
 const APPROVAL_WAIT_MS = 60 * 60 * 1000;
+
+/** 重名靠数据库唯一索引兜住——先查一遍再插会在并发下漏掉（"两个都查了都没有"） */
+function isUniqueViolation(error: unknown): boolean {
+  return error instanceof Error && /UNIQUE constraint failed/.test(error.message);
+}
 
 /**
  * 只构造 Hono 应用，不监听。
@@ -66,7 +74,27 @@ export function buildApp(options: BuildAppOptions): Hono {
     model,
     logger,
     jobs,
+    agents,
   } = options;
+
+  /**
+   * 人格为空时的保底设定。
+   *
+   * 有它和没它差很多：没有系统提示时模型会滑向"通用助手"的口吻，
+   * 而这个产品的全部调性是"一个同事"，不是"一个更聪明的搜索框"。
+   */
+  const DEFAULT_PERSONA =
+    "你是一个跑在用户自己电脑上的 AI 同事。说话直接、具体，少说客套话；不确定的事先说清楚不确定在哪。";
+
+  /**
+   * 系统提示 = Bot 人格 + 全局规则。
+   * 人格在前：模型对开头的身份设定更敏感；规则在后，作为底线覆盖人格里的小任性。
+   */
+  function composeSystemPrompt(agent: { name: string; persona: string } | null, base?: string): string {
+    const persona = agent?.persona.trim() ?? "";
+    const identity = persona === "" ? DEFAULT_PERSONA : `你叫「${agent?.name ?? "HiBot"}」。${persona}`;
+    return base ? `${identity}\n\n${base}` : identity;
+  }
 
   /**
    * 这一次请求该用哪个 provider。
@@ -156,9 +184,87 @@ export function buildApp(options: BuildAppOptions): Hono {
     });
   });
 
+  // ── Bot ────────────────────────────────────────────────────
+  // 列表要带上"最近一个会话"，否则界面没法做到"点一下就进去"
+
+  function summarizeAgents(): Array<ReturnType<AgentsRepo["create"]> & { sessionId: string | null; lastActiveAt: number | null }> {
+    const recent = new Map<string, { id: string; updatedAt: number }>();
+    // sessions.list() 已按 updated_at DESC 排好，第一个就是每个 Bot 最近的会话
+    for (const session of sessions.list()) {
+      if (!recent.has(session.agentId)) recent.set(session.agentId, session);
+    }
+    return agents.list().map((agent) => {
+      const last = recent.get(agent.id);
+      return { ...agent, sessionId: last?.id ?? null, lastActiveAt: last?.updatedAt ?? null };
+    });
+  }
+
+  app.get(`${API_PREFIX}/agents`, (c) => c.json({ agents: summarizeAgents() }));
+
+  app.post(`${API_PREFIX}/agents`, async (c) => {
+    const parsed = CreateAgentInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json(
+        makeProblem("VALIDATION_FAILED", {
+          detail: "名字要 1-40 个字，人格最多 4000 字。",
+          context: { issues: parsed.error.issues },
+        }),
+        400,
+      );
+    }
+
+    try {
+      const agent = agents.create({
+        name: parsed.data.name.trim(),
+        ...(parsed.data.emoji !== undefined ? { emoji: parsed.data.emoji } : {}),
+        ...(parsed.data.persona !== undefined ? { persona: parsed.data.persona } : {}),
+        ...(parsed.data.model !== undefined ? { model: parsed.data.model } : {}),
+        ...(parsed.data.tier !== undefined ? { tier: parsed.data.tier } : {}),
+      });
+      return c.json({ agent: { ...agent, sessionId: null, lastActiveAt: null } }, 201);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        return c.json(
+          makeProblem("CONFLICT", { detail: `已经有一个叫「${parsed.data.name.trim()}」的 Bot 了，换个名字。` }),
+          409,
+        );
+      }
+      throw error;
+    }
+  });
+
+  app.patch(`${API_PREFIX}/agents/:id`, async (c) => {
+    const id = c.req.param("id");
+    const parsed = UpdateAgentInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json(
+        makeProblem("VALIDATION_FAILED", {
+          detail: "名字要 1-40 个字，人格最多 4000 字。",
+          context: { issues: parsed.error.issues },
+        }),
+        400,
+      );
+    }
+
+    try {
+      const updated = agents.update(id, parsed.data);
+      if (!updated) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot。" }), 404);
+      const summary = summarizeAgents().find((a) => a.id === id);
+      return c.json({ agent: summary ?? { ...updated, sessionId: null, lastActiveAt: null } });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        return c.json(makeProblem("CONFLICT", { detail: "这个名字已经被别的 Bot 用了。" }), 409);
+      }
+      throw error;
+    }
+  });
+
   app.post(`${API_PREFIX}/sessions`, async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { agentId?: string; title?: string };
     const agentId = body.agentId?.trim() || "default";
+    if (!agents.get(agentId)) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot，它可能已经被删除了。" }), 404);
+    }
     const session = sessions.create({ agentId, title: body.title ?? null });
     return c.json({ session }, 201);
   });
@@ -215,6 +321,13 @@ export function buildApp(options: BuildAppOptions): Hono {
     const startedTurnAt = Date.now();
     logger.info("回合开始", { sessionId, model: chosen.model, historyLimit: undefined });
 
+    const session = sessions.get(sessionId);
+    if (!session) return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
+    const agent = agents.get(session.agentId);
+    const systemPrompt = composeSystemPrompt(agent, options.systemPrompt);
+    // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
+    const modelName = agent?.model ?? chosen.model;
+
     const controller = new AbortController();
     running.set(sessionId, controller);
     try {
@@ -237,9 +350,9 @@ export function buildApp(options: BuildAppOptions): Hono {
           userText: parsed.data.text,
           clientMessageId: parsed.data.clientMessageId,
           provider: chosen.provider,
-          model: chosen.model,
+          model: modelName,
           signal: controller.signal,
-          ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
+          systemPrompt,
         },
       );
 

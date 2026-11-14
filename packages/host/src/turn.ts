@@ -100,6 +100,10 @@ export async function runTurn(
     });
   }
 
+  // 会话的 updated_at 必须跟着消息走：会话列表按它排序，Bot 列表的"最后活跃"也读它。
+  // 漏掉这一行，聊过的会话永远排在后面，界面上看起来像"没动静"。
+  deps.sessions.touch(input.sessionId);
+
   const assistant = messages.append({ sessionId: input.sessionId, role: "assistant" }).message;
   bus.emit({
     type: "message.created",

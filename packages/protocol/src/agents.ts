@@ -1,0 +1,45 @@
+import { z } from "zod";
+
+/**
+ * Bot（Agent）。产品上叫"同事"，数据上就是一个有人格、有模型、有权限的身份。
+ *
+ * 会话挂在 Bot 下面：同一句话问同一个 Bot，比"一个没有名字的对话框"有意义得多。
+ */
+export const AgentSummary = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** 头像就是一个 emoji。真做 SVG 头像集是 M2 的事（HIB-050a） */
+  emoji: z.string(),
+  /** 人格描述，会拼进系统提示。空字符串表示"就按默认的来" */
+  persona: z.string(),
+  /** 覆盖全局配置的模型名；null = 用设置里那个 */
+  model: z.string().nullable(),
+  tier: z.enum(["readonly", "workspace", "full"]),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+  /** 这个 Bot 最近一个会话；没有会话为 null */
+  sessionId: z.string().nullable(),
+  /** 最近活跃时间（最近会话的 updatedAt）；没有会话为 null */
+  lastActiveAt: z.number().int().nullable(),
+});
+export type AgentSummary = z.infer<typeof AgentSummary>;
+
+export const CreateAgentInput = z.object({
+  // 先 trim 再判长度：全是空格的名字等于没名字，但它能通过 min(1)
+  name: z.string().trim().min(1).max(40),
+  emoji: z.string().min(1).max(8).optional(),
+  persona: z.string().max(4000).optional(),
+  model: z.string().max(200).optional(),
+  tier: z.enum(["readonly", "workspace", "full"]).optional(),
+});
+export type CreateAgentInput = z.infer<typeof CreateAgentInput>;
+
+/** 局部更新：只改传了的字段。改名时旧的改名不生效（unique index 会拒绝重名）。 */
+export const UpdateAgentInput = z.object({
+  name: z.string().trim().min(1).max(40).optional(),
+  emoji: z.string().min(1).max(8).optional(),
+  persona: z.string().max(4000).optional(),
+  model: z.string().max(200).nullable().optional(),
+  tier: z.enum(["readonly", "workspace", "full"]).optional(),
+});
+export type UpdateAgentInput = z.infer<typeof UpdateAgentInput>;

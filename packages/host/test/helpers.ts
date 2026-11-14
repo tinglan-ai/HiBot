@@ -2,6 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  createAgentsRepo,
   createApprovalsRepo,
   createAuditRepo,
   createGrantsRepo,
@@ -38,6 +39,8 @@ export function makeHost(options: HostOptions = {}) {
   const db = openDb(":memory:");
   migrate(db, defaultMigrationsDir());
   const sessions = createSessionsRepo(db);
+  const agents = createAgentsRepo(db);
+  agents.ensureDefault();
   const messages = createMessagesRepo(db);
   const approvals = createApprovalsRepo(db);
   const grants = createGrantsRepo(db);
@@ -58,6 +61,7 @@ export function makeHost(options: HostOptions = {}) {
     version: "0.1.0",
     bus,
     sessions,
+    agents,
     messages,
     approvals,
     grants,
@@ -75,6 +79,7 @@ export function makeHost(options: HostOptions = {}) {
     app,
     bus,
     sessions,
+    agents,
     messages,
     approvals,
     grants,
@@ -129,11 +134,14 @@ export const textEvents = (text: string): LlmEvent[] => [
   { type: "done", finishReason: "stop" },
 ];
 
-export async function createSession(app: ReturnType<typeof makeHost>["app"]): Promise<string> {
+export async function createSession(
+  app: ReturnType<typeof makeHost>["app"],
+  agentId = "default",
+): Promise<string> {
   const res = await app.request("/v1/sessions", {
     method: "POST",
     headers: auth,
-    body: JSON.stringify({ agentId: "a" }),
+    body: JSON.stringify({ agentId }),
   });
   const { session } = (await res.json()) as { session: { id: string } };
   return session.id;

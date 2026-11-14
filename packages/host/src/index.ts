@@ -2,6 +2,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import {
+  createAgentsRepo,
   createApprovalsRepo,
   createAuditRepo,
   createGrantsRepo,
@@ -95,6 +96,9 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   if (existsSync(dir)) migrate(db, dir);
 
   const sessions = createSessionsRepo(db);
+  const agents = createAgentsRepo(db);
+  // 迁移已经种过默认 Bot；这里再兜一次，用户把库搞坏了应用也能起来
+  agents.ensureDefault();
   const messages = createMessagesRepo(db);
   const approvals = createApprovalsRepo(db);
   const grants = createGrantsRepo(db);
@@ -121,6 +125,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     version,
     bus,
     sessions,
+    agents,
     messages,
     approvals,
     grants,

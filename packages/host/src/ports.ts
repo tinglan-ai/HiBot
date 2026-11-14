@@ -1,4 +1,5 @@
 import type {
+  createAgentsRepo,
   createApprovalsRepo,
   createAuditRepo,
   createGrantsRepo,
@@ -7,6 +8,7 @@ import type {
 } from "@hibot/store";
 
 export type SessionsRepo = ReturnType<typeof createSessionsRepo>;
+export type AgentsRepo = ReturnType<typeof createAgentsRepo>;
 export type MessagesRepo = ReturnType<typeof createMessagesRepo>;
 export type ApprovalsRepo = ReturnType<typeof createApprovalsRepo>;
 export type GrantsRepo = ReturnType<typeof createGrantsRepo>;

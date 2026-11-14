@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import type { AgentSummary } from "@hibot/protocol";
+import { BOT_EMOJIS, PERSONA_TEMPLATES, validateBotForm, type BotFormValues } from "./lib/agents.js";
 import { createClient, type ApprovalView, type HibotClient, type MessageView } from "./lib/client.js";
 import { keyLabel, validateModelForm, type ModelFormErrors, type ModelFormValues } from "./lib/settings.js";
+import { formatLastActive } from "./lib/time.js";
 import {
   chatReducer,
   humanArgs,
@@ -19,9 +22,11 @@ function errorText(error: unknown): string {
 }
 
 /** Tab 不该摸到遮罩后面的输入框（设计系统 §4 Dialog：焦点陷阱） */
-function keepFocusInside(event: React.KeyboardEvent<HTMLDivElement>): void {
+function keepFocusInside(event: React.KeyboardEvent<HTMLElement>): void {
   if (event.key !== "Tab") return;
-  const focusables = [...event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)")];
+  const focusables = [
+    ...event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), textarea:not(:disabled)"),
+  ];
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
   if (!first || !last) return;
@@ -37,38 +42,73 @@ function keepFocusInside(event: React.KeyboardEvent<HTMLDivElement>): void {
 export function App(): React.JSX.Element {
   const client = useMemo(() => createClient(window.hibot.origin, window.hibot.token), []);
   const [conn, setConn] = useState<Conn>("connecting");
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [currentAgentId, setCurrentAgentId] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [state, dispatch] = useReducer(chatReducer, initialChatState);
   const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
+  // 发送状态绑在会话上：切到别的 Bot 时按钮不能还挂着"停止"，那是上一个 Bot 的回合
+  const [sendingFor, setSendingFor] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [botFormOpen, setBotFormOpen] = useState(false);
   // null = 还没问过宿主。未配置时首屏要给引导，否则用户对着一个"能打字但发不出去"的框发愣
   const [modelReady, setModelReady] = useState<boolean | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // 事件流只订阅一次，当前会话靠 ref 取：切 Bot 时重建订阅会把正在流式的连接掐掉
+  const activeSessionRef = useRef<string | null>(null);
+  // 连点两个 Bot 会并发载入两次，只有最后一次允许写进界面
+  const loadSeqRef = useRef(0);
 
-  // 1) 健康探测 + 建会话 + 拉历史 + 恢复待决审批
+  /**
+   * 选中一个 Bot：有会话就直接用，没有就现场建一个，然后载入历史。
+   * 会话在"选中时"建而不是启动时批量建——新建的 Bot 用户可能永远不聊，省一堆空会话。
+   */
+  const selectAgent = useCallback(
+    async (agent: AgentSummary) => {
+      const seq = (loadSeqRef.current += 1);
+      setCurrentAgentId(agent.id);
+      try {
+        const sid = agent.sessionId ?? (await client.createSession(agent.id, "新对话")).id;
+        // 记下刚建的会话：再点回这个 Bot 不该又建一个新的。
+        // 活跃时间也一起记上：宿主那份只在建会话时更新，刚聊完却写"还没聊过"是假话
+        if (agent.sessionId === null) {
+          setAgents((list) =>
+            list.map((a) => (a.id === agent.id ? { ...a, sessionId: sid, lastActiveAt: Date.now() } : a)),
+          );
+        }
+        if (seq !== loadSeqRef.current) return;
+        activeSessionRef.current = sid;
+        setSessionId(sid);
+        const [messages, approvals] = await Promise.all([
+          client.listMessages(sid),
+          // 应用重启后审批记录还在库里，切回来要让用户看到"还等你点头"
+          client.listApprovals(sid).catch(() => [] as ApprovalView[]),
+        ]);
+        if (seq !== loadSeqRef.current) return;
+        dispatch({ type: "reset", messages, approvals });
+      } catch (error) {
+        if (seq === loadSeqRef.current) dispatch({ type: "error", message: errorText(error) });
+      }
+    },
+    [client],
+  );
+
+  // 1) 健康探测 + 拉 Bot 列表 + 载入第一个 Bot 的会话
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
         await client.health();
-        const sessions = await client.listSessions();
-        const session = sessions[0] ?? (await client.createSession("default", "新对话"));
+        const list = await client.listAgents();
         if (cancelled) return;
-        setSessionId(session.id);
-        const [messages, approvals, modelSettings] = await Promise.all([
-          client.listMessages(session.id),
-          // 应用重启后审批记录还在库里，回合却没了；这里拉出来让用户看到"有一条待确认"
-          client.listApprovals(session.id).catch(() => [] as ApprovalView[]),
-          // 拉不到就当未知（不显示引导），不要让一个次要请求拖垮首屏
-          client.getModelSettings().catch(() => null),
-        ]);
-        if (!cancelled) {
-          dispatch({ type: "reset", messages, approvals });
-          setModelReady(modelSettings?.configured ?? null);
-          setConn("online");
-        }
+        setAgents(list);
+        setConn("online");
+        const first = list[0];
+        if (first) await selectAgent(first);
+        // 拉不到就当未知（不显示引导），不要让一个次要请求拖垮首屏
+        const modelSettings = await client.getModelSettings().catch(() => null);
+        if (!cancelled) setModelReady(modelSettings?.configured ?? null);
       } catch (error) {
         if (!cancelled) {
           setConn("offline");
@@ -79,14 +119,13 @@ export function App(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [client]);
+  }, [client, selectAgent]);
 
-  // 2) 订阅事件流
+  // 2) 事件流：只订阅一次，按当前会话过滤。切换 Bot 时不断流，别的 Bot 的 token 只是不进来
   useEffect(() => {
-    if (!sessionId) return;
     const unsubscribe = client.subscribe(
       (event) => {
-        if ("sessionId" in event && event.sessionId !== sessionId) return;
+        if ("sessionId" in event && event.sessionId !== activeSessionRef.current) return;
         dispatch({ type: "event", event });
       },
       (message) => {
@@ -95,7 +134,7 @@ export function App(): React.JSX.Element {
       },
     );
     return unsubscribe;
-  }, [client, sessionId]);
+  }, [client]);
 
   // 3) 贴底才自动滚动（避免打断用户向上翻）
   useEffect(() => {
@@ -105,20 +144,26 @@ export function App(): React.JSX.Element {
     if (nearBottom) el.scrollTop = el.scrollHeight;
   }, [state.messages]);
 
+  const sending = sessionId !== null && sendingFor === sessionId;
+
   const send = useCallback(async () => {
     const text = draft.trim();
-    if (!text || !sessionId || sending) return;
-    setSending(true);
+    if (!text || sessionId === null || sendingFor === sessionId) return;
+    const sid = sessionId;
+    setSendingFor(sid);
     setDraft("");
+    // 左栏的"最后活跃"跟着这一次发送走，别等下一次启动才发现它已经聊天了
+    setAgents((list) => list.map((a) => (a.sessionId === sid ? { ...a, lastActiveAt: Date.now() } : a)));
     try {
-      await client.sendMessage(sessionId, text, crypto.randomUUID());
+      await client.sendMessage(sid, text, crypto.randomUUID());
     } catch (error) {
       dispatch({ type: "error", message: errorText(error) });
     } finally {
-      setSending(false);
+      // 等待期间可能切到别的 Bot 又发了消息，别把别人的"发送中"清掉
+      setSendingFor((cur) => (cur === sid ? null : cur));
       inputRef.current?.focus();
     }
-  }, [client, draft, sending, sessionId]);
+  }, [client, draft, sendingFor, sessionId]);
 
   // 中断不等于回滚：已经出现的字和已经执行的工具都留着，这就是真实发生的事情
   const stop = useCallback(async () => {
@@ -132,6 +177,7 @@ export function App(): React.JSX.Element {
 
   // 引用稳定：面板靠它挂 Esc 监听，App 每来一个 token 都重渲染，重挂监听没有意义
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const closeBotForm = useCallback(() => setBotFormOpen(false), []);
 
   const decide = useCallback(
     async (approvalId: string, decision: "once" | "always" | "deny") => {
@@ -146,10 +192,18 @@ export function App(): React.JSX.Element {
     [client],
   );
 
+  const currentAgent = agents.find((a) => a.id === currentAgentId) ?? null;
+
   return (
     <div className="shell">
       <header className="topbar">
-        <span className="brand">HiBot</span>
+        <div className="topbar__left">
+          <span className="brand">HiBot</span>
+          {/* 当前在跟谁说话，右上角状态旁边一眼能看到；切 Bot 时不靠猜 */}
+          <span className="topbar__bot" data-testid="current-bot">
+            {currentAgent ? `${currentAgent.emoji} ${currentAgent.name}` : ""}
+          </span>
+        </div>
         <div className="topbar__actions">
           <span className={`pill pill--${conn === "online" ? "ok" : conn === "offline" ? "bad" : "idle"}`}>
             <span className="pill__dot" aria-hidden="true" />
@@ -165,61 +219,111 @@ export function App(): React.JSX.Element {
         </div>
       </header>
 
-      <div className="chat" ref={scrollRef}>
-        {state.messages.length === 0 ? (
-          <div className="empty">
-            <p className="empty__title">{modelReady === false ? "先接上你自己的模型" : "说点什么试试"}</p>
-            <p className="empty__hint">
-              {modelReady === false
-                ? "点右上角「设置」，填上网关地址、模型名和 API Key。密钥只存在这台机器上。"
-                : "我可以读写文件、执行命令，动你电脑上的东西前会先问你"}
-            </p>
-          </div>
-        ) : (
-          <ul className="thread">
-            {state.messages.map((m) => (
-              <MessageRow key={m.id} message={m} streaming={state.streamingId === m.id} />
-            ))}
+      <div className="workspace">
+        <aside className="sidebar" aria-label="Bot 列表">
+          <div className="sidebar__title">Bot</div>
+          <ul className="bot-list" data-testid="bot-list">
+            {agents.map((agent) => {
+              const active = agent.id === currentAgentId;
+              return (
+                <li key={agent.id}>
+                  <button
+                    type="button"
+                    className={`bot-item${active ? " bot-item--active" : ""}`}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => void selectAgent(agent)}
+                    data-testid="bot-item"
+                  >
+                    <span className="bot-item__emoji" aria-hidden="true">
+                      {agent.emoji}
+                    </span>
+                    <span className="bot-item__name">{agent.name}</span>
+                    <span className="bot-item__meta">{formatLastActive(agent.lastActiveAt, Date.now())}</span>
+                  </button>
+                </li>
+              );
+            })}
+            {agents.length === 0 ? <li className="bot-list__empty">还没有 Bot</li> : null}
           </ul>
-        )}
+          <button
+            className="btn btn--ghost btn--sm sidebar__new"
+            onClick={() => setBotFormOpen(true)}
+            data-testid="bot-new"
+          >
+            + 新建 Bot
+          </button>
+        </aside>
 
-        {state.error ? <div className="error">{state.error}</div> : null}
+        <main className="main">
+          <div className="chat" ref={scrollRef}>
+            {state.messages.length === 0 ? (
+              <div className="empty">
+                <p className="empty__title">
+                  {modelReady === false ? "先接上你自己的模型" : `跟「${currentAgent?.name ?? "HiBot"}」说点什么`}
+                </p>
+                <p className="empty__hint">
+                  {modelReady === false
+                    ? "点右上角「设置」，填上网关地址、模型名和 API Key。密钥只存在这台机器上。"
+                    : "我可以读写文件、执行命令，动你电脑上的东西前会先问你"}
+                </p>
+              </div>
+            ) : (
+              <ul className="thread">
+                {state.messages.map((m) => (
+                  <MessageRow
+                    key={m.id}
+                    message={m}
+                    streaming={state.streamingId === m.id}
+                    botName={currentAgent?.name ?? "HiBot"}
+                  />
+                ))}
+              </ul>
+            )}
+
+            {state.error ? <div className="error">{state.error}</div> : null}
+          </div>
+
+          {state.approvals.length > 0 ? (
+            <div className="approvals" data-testid="approvals">
+              {state.approvals.map((a) => (
+                <ApprovalCard key={a.id} approval={a} onDecide={decide} />
+              ))}
+            </div>
+          ) : null}
+
+          <footer className="composer">
+            <textarea
+              ref={inputRef}
+              className="composer__input"
+              value={draft}
+              placeholder="发消息…（Enter 发送，Shift+Enter 换行）"
+              rows={1}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+              data-testid="composer"
+            />
+            {sending ? (
+              <button className="btn btn--ghost" onClick={() => void stop()} data-testid="stop">
+                停止
+              </button>
+            ) : (
+              <button
+                className="btn"
+                onClick={() => void send()}
+                disabled={!draft.trim() || sessionId === null}
+                data-testid="send"
+              >
+                发送
+              </button>
+            )}
+          </footer>
+        </main>
       </div>
-
-      {state.approvals.length > 0 ? (
-        <div className="approvals" data-testid="approvals">
-          {state.approvals.map((a) => (
-            <ApprovalCard key={a.id} approval={a} onDecide={decide} />
-          ))}
-        </div>
-      ) : null}
-
-      <footer className="composer">
-        <textarea
-          ref={inputRef}
-          className="composer__input"
-          value={draft}
-          placeholder="发消息…（Enter 发送，Shift+Enter 换行）"
-          rows={1}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void send();
-            }
-          }}
-          data-testid="composer"
-        />
-        {sending ? (
-          <button className="btn btn--ghost" onClick={() => void stop()} data-testid="stop">
-            停止
-          </button>
-        ) : (
-          <button className="btn" onClick={() => void send()} disabled={!draft.trim()} data-testid="send">
-            发送
-          </button>
-        )}
-      </footer>
 
       {settingsOpen ? (
         <SettingsPanel
@@ -233,18 +337,40 @@ export function App(): React.JSX.Element {
           }}
         />
       ) : null}
+
+      {botFormOpen ? (
+        <NewBotModal
+          client={client}
+          onClose={closeBotForm}
+          onCreated={(agent) => {
+            // 先关弹层再选中：新 Bot 拉到历史之前，左栏就应该出现并高亮它
+            setAgents((list) => [...list, agent]);
+            setBotFormOpen(false);
+            void selectAgent(agent);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
 
-function MessageRow({ message, streaming }: { message: MessageView; streaming: boolean }): React.JSX.Element {
+function MessageRow({
+  message,
+  streaming,
+  botName,
+}: {
+  message: MessageView;
+  streaming: boolean;
+  /** 消息归属的 Bot 名字：跟文案张聊却署名 HiBot，人和 Bot 就串了 */
+  botName: string;
+}): React.JSX.Element {
   const isUser = message.role === "user";
   const text = messageText(message);
   const reasoning = messageReasoning(message);
 
   return (
     <li className={`msg msg--${isUser ? "user" : "bot"}`}>
-      <div className="msg__role">{isUser ? "你" : "HiBot"}</div>
+      <div className="msg__role">{isUser ? "你" : botName}</div>
       {reasoning ? <div className="msg__reasoning">{reasoning}</div> : null}
 
       {/* 按片段顺序渲染：文本、工具卡交替出现时顺序才对 */}
@@ -525,6 +651,169 @@ function SettingsPanel({
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * 新建 Bot。
+ *
+ * 只做"名字 + 头像 + 人格"三件事：12 个 SVG 头像、上传裁剪、三走向导是 HIB-050a~e 的事。
+ * 遮罩 + 面板 + Esc + 点遮罩关这套照搬设置面板——两个弹层长得像两个产品，用户要多想一遍。
+ */
+function NewBotModal({
+  client,
+  onClose,
+  onCreated,
+}: {
+  client: HibotClient;
+  onClose: () => void;
+  /** 建好后把新 Bot 交给主界面：追加到左栏并选中，弹层自己不再管列表 */
+  onCreated: (agent: AgentSummary) => void;
+}): React.JSX.Element {
+  const [form, setForm] = useState<BotFormValues>({ name: "", emoji: BOT_EMOJIS[0], persona: "" });
+  // 一打开就满屏红字太凶：动过手才显示校验
+  const [dirty, setDirty] = useState(false);
+  const [status, setStatus] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Esc 关闭：模态层不给键盘出口，用户就只能去够鼠标
+  useEffect(() => {
+    function onKey(event: KeyboardEvent): void {
+      if (event.key === "Escape") onClose();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const check = validateBotForm(form);
+  const errors = check.ok ? {} : check.errors;
+
+  async function save(): Promise<void> {
+    // 再校验一次拿载荷：按钮的 disabled 只是提示，不该是唯一防线
+    const result = validateBotForm(form);
+    if (!result.ok) {
+      setDirty(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      onCreated(await client.createAgent(result.payload));
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="settings" data-testid="bot-backdrop" onClick={onClose}>
+      <form
+        className="settings__panel settings__panel--wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="bot-title"
+        data-testid="bot-form"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={keepFocusInside}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <h2 className="settings__title" id="bot-title">
+          新建 Bot
+        </h2>
+        <p className="settings__intro">给它一个名字和一句人格。人格会拼进系统提示，决定它怎么说话、负责什么。</p>
+
+        <label className="settings__field">
+          <span className="settings__label">名字</span>
+          <input
+            className="settings__input"
+            autoFocus
+            maxLength={40}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="例如 小助、文案张、老周"
+            value={form.name}
+            onChange={(event) => {
+              setDirty(true);
+              setForm((f) => ({ ...f, name: event.target.value }));
+            }}
+            data-testid="bot-name"
+          />
+          {dirty && errors.name ? <span className="settings__error">{errors.name}</span> : null}
+        </label>
+
+        <div className="settings__field">
+          <span className="settings__label" id="bot-emoji-label">
+            头像
+          </span>
+          <div className="bot-emoji" role="group" aria-labelledby="bot-emoji-label" data-testid="bot-emoji">
+            {BOT_EMOJIS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                className={`bot-emoji__option${form.emoji === emoji ? " bot-emoji__option--active" : ""}`}
+                aria-pressed={form.emoji === emoji}
+                aria-label={`头像 ${emoji}`}
+                onClick={() => setForm((f) => ({ ...f, emoji }))}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="settings__field">
+          <label className="settings__label" htmlFor="bot-persona">
+            人格
+          </label>
+          <div className="bot-templates">
+            {PERSONA_TEMPLATES.map((t) => (
+              <button
+                key={t.label}
+                type="button"
+                className="btn btn--ghost btn--sm"
+                // 模板只是起点：填进去之后还能接着改，所以直接覆盖 textarea 的值
+                onClick={() => setForm((f) => ({ ...f, persona: t.text }))}
+                data-testid="bot-template"
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <textarea
+            id="bot-persona"
+            className="settings__input settings__textarea"
+            rows={4}
+            placeholder="它该怎么说话、负责什么。例如：先给结论再给理由；改代码前先读现有实现；查不到就直说不知道。"
+            value={form.persona}
+            onChange={(event) => {
+              setDirty(true);
+              setForm((f) => ({ ...f, persona: event.target.value }));
+            }}
+            data-testid="bot-persona"
+          />
+          {dirty && errors.persona ? <span className="settings__error">{errors.persona}</span> : null}
+        </div>
+
+        <div
+          className={`settings__status settings__status--${status === null ? "idle" : status.tone}`}
+          role="status"
+        >
+          {status?.text ?? ""}
+        </div>
+
+        <div className="settings__actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose} data-testid="bot-cancel">
+            取消
+          </button>
+          <button type="submit" className="btn" disabled={!check.ok || busy} data-testid="bot-save">
+            {busy ? "创建中…" : "创建"}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

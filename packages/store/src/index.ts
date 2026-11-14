@@ -16,6 +16,7 @@ export {
   type AuditRow,
   type AuditVerdict,
 } from "./audit.js";
+export { createAgentsRepo, type AgentRow, type AgentTier } from "./agents.js";
 export { newId } from "./ids.js";
 export { createSessionsRepo, type SessionRow } from "./sessions.js";
 export { createMessagesRepo, type MessageRow, type PartRow, type Role, type PartKind } from "./messages.js";
