@@ -1,4 +1,10 @@
-import type { DomainEvent, HealthResponse, SessionSummary } from "@hibot/protocol";
+import {
+  // 同一个 schema 既是值（校验入口数据）也是类型（契约类型）。
+  DomainEvent as DomainEventSchema,
+  type DomainEvent,
+  type HealthResponse,
+  type SessionSummary,
+} from "@hibot/protocol";
 
 /**
  * 宿主客户端。唯一职责：把 HTTP 命令与 SSE 流包成类型安全的方法。
@@ -28,6 +34,15 @@ export interface MessageView {
   parts: PartView[];
 }
 
+/** JSON.parse 的静默版：坏帧返回 undefined，由调用方决定丢弃还是上报。 */
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
 export function createClient(origin: string, token: string): HibotClient {
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
 
@@ -37,16 +52,18 @@ export function createClient(origin: string, token: string): HibotClient {
       const body = await res.text();
       let detail = body;
       try {
+        // as: 只读一个可选字段，读不到就退回原文；不属于形状检查逃逸
         detail = (JSON.parse(body) as { detail?: string }).detail ?? body;
       } catch {
         /* keep raw */
       }
       throw new Error(detail || `HTTP ${res.status}`);
     }
+    // as: 响应形状由 @hibot/protocol 的 schema 定义，这里的 T 是调用方按契约给的
     return (await res.json()) as T;
   }
 
-  // 渲染器侧的行内映射：协议里的 snake_case → 视图的 camelCase
+  // 协议消息形状（与 DomainEvent.message.created 保持一致，只用于历史接口的收窄）
   interface RawMessage {
     id: string;
     sessionId: string;
@@ -115,10 +132,12 @@ export function createClient(origin: string, token: string): HibotClient {
                 .join("\n");
 
               if (data) {
-                try {
-                  onEvent(JSON.parse(data) as DomainEvent);
-                } catch {
-                  /* 忽略坏帧，不要让一条脏数据打断整条流 */
+                // 入口数据必须过同一个 schema：旧宿主 + 新 UI 的字段错位要在这里被挡住，
+                // 而不是让 undefined 一路流到渲染器里。
+                const parsed = DomainEventSchema.safeParse(safeJson(data));
+                if (parsed.success) onEvent(parsed.data);
+                else if (import.meta.env.DEV) {
+                  console.warn("[hibot] 丢弃不合契约的事件帧", parsed.error.issues, data.slice(0, 200));
                 }
               }
               boundary = buffer.search(/\r?\n\r?\n/);
