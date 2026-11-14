@@ -233,7 +233,7 @@ providers:
 pnpm install
 pnpm dev          # 启动开发环境
 pnpm test         # 单元 + 集成测试
-pnpm e2e          # Playwright 端到端
+pnpm test:e2e     # Playwright 端到端（真 Electron）
 pnpm build        # 生产构建
 pnpm package:win  # 打 Windows 安装包
 ```
