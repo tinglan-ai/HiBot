@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { createClient, type ApprovalView, type MessageView } from "./lib/client.js";
 import {
   chatReducer,
+  humanArgs,
   initialChatState,
   messageReasoning,
   messageText,
@@ -225,7 +226,7 @@ function ToolCardView({ card }: { card: ToolCard }): React.JSX.Element {
         <code className="tool__name">{card.toolName}</code>
         <span className="tool__status">{STATUS_LABEL[card.status]}</span>
       </div>
-      {card.argsPreview ? <pre className="tool__args">{card.argsPreview}</pre> : null}
+      {card.argsPreview ? <pre className="tool__args">{humanArgs(card.argsPreview)}</pre> : null}
       {card.summary ? <div className="tool__summary">{card.summary}</div> : null}
     </div>
   );

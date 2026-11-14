@@ -211,6 +211,32 @@ export interface ToolCard {
   summary?: string;
 }
 
+/**
+ * 工具卡里给用户看的参数。
+ *
+ * 模型传的是 JSON，直接摊在界面上是 `{"command":"rmdir /s /q build"}`——用户要读的是
+ * 中间那截命令。命令/路径这类最常见的参数直接摊开，其余按键值对显示；
+ * 解析失败（预览被截断过）就原样返回，不猜。
+ */
+export function humanArgs(argsPreview: string): string {
+  const text = argsPreview.trim();
+  if (!text.startsWith("{")) return argsPreview;
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return argsPreview;
+  }
+  for (const key of ["command", "path", "cwd"]) {
+    const value = parsed[key];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  const pairs = Object.entries(parsed).map(
+    ([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`,
+  );
+  return pairs.length > 0 ? pairs.join("  ") : argsPreview;
+}
+
 export function parseToolCard(content: string): ToolCard | null {
   try {
     const parsed = JSON.parse(content) as Partial<ToolCard>;

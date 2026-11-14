@@ -355,13 +355,18 @@ body {
 .approvals {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--color-border);
   background: var(--color-surface);
 }
 
+/* 与消息流同宽：审批卡是对话的一部分，不该横跨整个窗口 */
 .approval {
+  width: 100%;
+  max-width: 760px;
+  box-sizing: border-box;
   border: 1px solid var(--color-warn-line);
   background: var(--color-warn-bg);
   border-radius: var(--radius-lg);
@@ -424,9 +429,27 @@ body {
   justify-content: flex-end;
 }
 
+/*
+ * 次要按钮。.btn 的基础样式是 border: none，所以这里必须把 border 整个写出来——
+ * 只改 border-color 不会产生边框，按钮会看起来像一段纯文字（这条已经踩过一次）。
+ */
 .btn--ghost {
   background: transparent;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+.btn--ghost:hover:not(:disabled) {
+  background: var(--n-200);
+}
+
+/* 审批卡里的次要按钮用警示色，和卡片本身同一个语义 */
+.approval .btn--ghost {
   border-color: var(--color-warn-line);
   color: var(--color-warn-fg);
+}
+
+.approval .btn--ghost:hover:not(:disabled) {
+  background: rgb(232 185 107 / 0.18);
 }
 

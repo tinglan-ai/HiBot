@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DomainEvent } from "@hibot/protocol";
-import { chatReducer, initialChatState, messageText, parseToolCard } from "./chat.js";
+import { chatReducer, humanArgs, initialChatState, messageText, parseToolCard } from "./chat.js";
 
 let seq = 0;
 function ev<T extends DomainEvent["type"]>(
@@ -165,5 +165,22 @@ describe("审批与工具卡", () => {
     expect(card?.status).toBe("denied");
     expect(card?.summary).toBe("用户拒绝了");
     expect(card?.argsPreview).toContain("echo hi");
+  });
+});
+describe("工具卡参数给人看", () => {
+  it("命令直接摊开，不显示 JSON 外壳", () => {
+    expect(humanArgs('{"command":"rmdir /s /q build"}')).toBe("rmdir /s /q build");
+  });
+
+  it("路径参数同样摊开", () => {
+    expect(humanArgs('{"path":"notes/a.md","limit":50}')).toBe("notes/a.md");
+  });
+
+  it("其它参数按键值对显示", () => {
+    expect(humanArgs('{"depth":2,"limit":10}')).toBe("depth=2  limit=10");
+  });
+
+  it("预览被截断成非法 JSON 时原样返回，不猜", () => {
+    expect(humanArgs('{"command":"rm -rf bu')).toBe('{"command":"rm -rf bu');
   });
 });
