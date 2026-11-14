@@ -2,15 +2,17 @@ import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import {
   API_PREFIX,
+  DecideApprovalInput,
   HealthResponse,
   PROTOCOL_VERSION,
   SendMessageInput,
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
+import type { PermissionTier } from "@hibot/tools";
 import type { EventBus } from "./events.js";
 import { runTurn } from "./turn.js";
-import type { MessagesRepo, SessionsRepo } from "./ports.js";
+import type { ApprovalsRepo, AuditRepo, GrantsRepo, MessagesRepo, SessionsRepo } from "./ports.js";
 
 export interface BuildAppOptions {
   token: string;
@@ -19,20 +21,55 @@ export interface BuildAppOptions {
   bus: EventBus;
   sessions: SessionsRepo;
   messages: MessagesRepo;
+  approvals: ApprovalsRepo;
+  grants: GrantsRepo;
+  /** 每次工具调用都写一行，只追加不修改（《10-架构/04》§7 红线 3） */
+  audit: AuditRepo;
   /** 默认 provider；测试注入 mock，生产注入 OpenAI 兼容适配器 */
   provider: LlmProvider;
   defaultModel: string;
   /** 默认系统提示。真实产品里由 Agent 人格提供 */
   systemPrompt?: string;
+  /** 工具能碰的文件边界与权限档位 */
+  workspaceRoot: string;
+  tier: PermissionTier;
 }
+
+/** 审批等不到决定时的兜底（与 turn.ts 的 TTL 一致） */
+const APPROVAL_WAIT_MS = 60 * 60 * 1000;
 
 /**
  * 只构造 Hono 应用，不监听。
  * 拆出来的理由：单元测试可以直接 `app.request(...)`，不需要真的开端口。
  */
 export function buildApp(options: BuildAppOptions): Hono {
-  const { token, startedAt, version, bus, sessions, messages, provider, defaultModel } = options;
+  const { token, startedAt, version, bus, sessions, messages, approvals, grants, audit, provider, defaultModel } =
+    options;
   const app = new Hono();
+
+  /** 正在等用户决定的审批：id → resolve 函数。决定后由 decide 路由唤醒。 */
+  const waiters = new Map<string, (v: "once" | "always" | "deny") => void>();
+
+  /** 正在跑的回合：会话 id → 取消器。用户点"停止"时中断，信号会一路传到命令执行。 */
+  const running = new Map<string, AbortController>();
+
+  function awaitApproval(approvalId: string, signal: AbortSignal): Promise<"once" | "always" | "deny"> {
+    return new Promise((resolve) => {
+      const settle = (v: "once" | "always" | "deny"): void => {
+        if (!waiters.has(approvalId)) return;
+        waiters.delete(approvalId);
+        clearTimeout(timer);
+        resolve(v);
+      };
+      const timer = setTimeout(() => {
+        approvals.expireStale();
+        settle("deny");
+      }, APPROVAL_WAIT_MS);
+      waiters.set(approvalId, settle);
+      if (signal.aborted) settle("deny");
+      else signal.addEventListener("abort", () => settle("deny"), { once: true });
+    });
+  }
 
   app.use(`${API_PREFIX}/*`, async (c, next) => {
     if (c.req.path === `${API_PREFIX}/health`) return next();
@@ -133,19 +170,88 @@ export function buildApp(options: BuildAppOptions): Hono {
       );
     }
 
-    const { assistantMessageId } = await runTurn(
-      { sessions, messages, bus },
-      {
-        sessionId,
-        userText: parsed.data.text,
-        clientMessageId: parsed.data.clientMessageId,
-        provider,
-        model: defaultModel,
-        ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
-      },
-    );
+    const controller = new AbortController();
+    running.set(sessionId, controller);
+    try {
+      const { assistantMessageId } = await runTurn(
+        {
+          sessions,
+          messages,
+          approvals,
+          grants,
+          audit,
+          bus,
+          workspaceRoot: options.workspaceRoot,
+          tier: options.tier,
+          awaitApproval,
+        },
+        {
+          sessionId,
+          userText: parsed.data.text,
+          clientMessageId: parsed.data.clientMessageId,
+          provider,
+          model: defaultModel,
+          signal: controller.signal,
+          ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
+        },
+      );
 
-    return c.json({ messageId: assistantMessageId });
+      return c.json({ messageId: assistantMessageId });
+    } finally {
+      running.delete(sessionId);
+    }
+  });
+
+  /**
+   * 中断当前回合。幂等：没有回合在跑时返回 aborted=false。
+   * 中断不等于回滚——已经写进库的消息片段留着，用户看到的部分就是真实发生的部分。
+   */
+  app.post(`${API_PREFIX}/sessions/:id/interrupt`, (c) => {
+    const controller = running.get(c.req.param("id"));
+    controller?.abort();
+    return c.json({ aborted: controller !== undefined });
+  });
+
+  /** 待决审批列表。UI 启动或重连时用来恢复审批卡。 */
+  app.get(`${API_PREFIX}/approvals`, (c) => {
+    approvals.expireStale();
+    const sessionId = c.req.query("sessionId");
+    if (!sessionId) return c.json({ approvals: [] });
+    return c.json({ approvals: approvals.listPending(sessionId) });
+  });
+
+  /**
+   * 审批决定。这是唯一能放行工具的入口，所以幂等与状态校验都在这里做。
+   */
+  app.post(`${API_PREFIX}/approvals/:id/decide`, async (c) => {
+    const id = c.req.param("id");
+    const parsed = DecideApprovalInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "决定只能是 once / always / deny。" }), 400);
+    }
+
+    const approval = approvals.get(id);
+    if (!approval) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这条审批。" }), 404);
+    if (approval.status !== "pending") {
+      return c.json(makeProblem("APPROVAL_ALREADY_DECIDED", { detail: "这条审批已经处理过了。" }), 409);
+    }
+    if (Date.now() > approval.expiresAt) {
+      approvals.expireStale();
+      return c.json(makeProblem("APPROVAL_EXPIRED", { detail: "这条审批已超时，请重新发起操作。" }), 409);
+    }
+
+    const waiter = waiters.get(id);
+    if (!waiter) {
+      // 应用重启后审批记录还在，但等待它的回合没了。标记过期而不是假装答应。
+      approvals.expireStale();
+      return c.json(
+        makeProblem("APPROVAL_EXPIRED", { detail: "这条审批对应的操作已经不在运行了。" }),
+        409,
+      );
+    }
+
+    waiter(parsed.data.decision);
+    return c.json({ approvalId: id, decision: parsed.data.decision });
   });
 
   return app;

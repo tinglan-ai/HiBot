@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
 import { createEventBus } from "../src/events.js";
+import { makeHost, TOKEN } from "./helpers.js";
 
 function makeApp() {
-  const token = "test-token";
-  const bus = createEventBus({ heartbeatMs: 60_000 });
-  const app = buildApp({ token, startedAt: Date.now() - 1000, version: "0.1.0", bus });
-  return { app, token, bus };
+  const { app, bus } = makeHost();
+  return { app, token: TOKEN, bus };
 }
 
 describe("GET /v1/health", () => {

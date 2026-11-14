@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -23,18 +23,23 @@ afterEach(() => {
 });
 
 describe("迁移", () => {
+  // 不硬编码版本号：每加一个迁移就要改测试，等于测试在阻止演进
+  const migrationFiles = readdirSync(MIGRATIONS)
+    .filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f))
+    .toSorted();
+
   it("从空库迁到最新版本", () => {
     const result = migrate(db, MIGRATIONS);
     expect(result.from).toBe(0);
-    expect(result.to).toBe(1);
-    expect(result.applied).toEqual(["0001_init.sql"]);
+    expect(result.to).toBe(migrationFiles.length);
+    expect(result.applied).toEqual(migrationFiles);
   });
 
   it("重复执行是幂等的", () => {
     migrate(db, MIGRATIONS);
     const again = migrate(db, MIGRATIONS);
     expect(again.applied).toEqual([]);
-    expect(again.to).toBe(1);
+    expect(again.to).toBe(again.from);
   });
 });
 

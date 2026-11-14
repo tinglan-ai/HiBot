@@ -294,3 +294,139 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------- 工具卡与审批卡 ---------- */
+:root {
+  /* "需要你"语义色：琥珀。与 danger（H=25）相距 40°，与 brand（H=310）相距 50°，不会看混 */
+  --color-warn-bg: #fdf3e3;
+  --color-warn-fg: #8a5a12;
+  --color-warn-line: #e8b96b;
+}
+
+[data-theme="dark"] {
+  --color-warn-bg: #33260f;
+  --color-warn-fg: #f0c078;
+  --color-warn-line: #6b4c1d;
+}
+
+.tool {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--n-200);
+  padding: var(--space-2) var(--space-3);
+  margin: var(--space-2) 0;
+  font-size: var(--text-xs);
+}
+
+.tool__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.tool__name {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  color: var(--color-text-primary);
+}
+
+.tool__status {
+  color: var(--color-text-tertiary);
+}
+
+.tool--ok .tool__status { color: var(--color-ok-fg); }
+.tool--error .tool__status { color: var(--color-bad-fg); }
+.tool--denied .tool__status { color: var(--color-warn-fg); }
+.tool--running .tool__status { color: var(--color-brand-solid); }
+
+.tool__args {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+
+.tool__summary {
+  margin-top: var(--space-1);
+  color: var(--color-text-tertiary);
+}
+
+.approvals {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.approval {
+  border: 1px solid var(--color-warn-line);
+  background: var(--color-warn-bg);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3) var(--space-4);
+}
+
+.approval__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 600;
+  color: var(--color-warn-fg);
+  margin-bottom: var(--space-1);
+}
+
+.approval__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-warn-fg);
+  animation: approval-blink 1.6s var(--ease-out-quint) infinite;
+}
+
+@keyframes approval-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.approval__desc {
+  color: var(--color-text-primary);
+  word-break: break-all;
+}
+
+.approval__reason {
+  margin-top: var(--space-1);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.approval__args {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.approval__args pre {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2);
+  background: var(--code-bg, var(--n-200));
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.approval__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  justify-content: flex-end;
+}
+
+.btn--ghost {
+  background: transparent;
+  border-color: var(--color-warn-line);
+  color: var(--color-warn-fg);
+}
+

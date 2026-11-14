@@ -1,0 +1,161 @@
+import { allRows, getRow, runStatement, type Db } from "./db.js";
+import { newId } from "./ids.js";
+
+export type ApprovalStatus = "pending" | "approved_once" | "approved_always" | "denied" | "expired";
+export type GrantScope = "exact_args" | "command_text" | "path" | "host";
+
+export interface ApprovalRow {
+  id: string;
+  sessionId: string;
+  toolName: string;
+  description: string;
+  reason: string;
+  argsPreview: string;
+  argsRaw: string;
+  fingerprint: string;
+  grantScope: GrantScope | null;
+  status: ApprovalStatus;
+  createdAt: number;
+  expiresAt: number;
+  decidedAt: number | null;
+}
+
+interface RawApproval {
+  id: string;
+  session_id: string;
+  tool_name: string;
+  description: string;
+  reason: string;
+  args_preview: string;
+  args_raw: string;
+  fingerprint: string;
+  grant_scope: GrantScope | null;
+  status: ApprovalStatus;
+  created_at: number;
+  expires_at: number;
+  decided_at: number | null;
+}
+
+const toRow = (r: RawApproval): ApprovalRow => ({
+  id: r.id,
+  sessionId: r.session_id,
+  toolName: r.tool_name,
+  description: r.description,
+  reason: r.reason,
+  argsPreview: r.args_preview,
+  argsRaw: r.args_raw,
+  fingerprint: r.fingerprint,
+  grantScope: r.grant_scope,
+  status: r.status,
+  createdAt: r.created_at,
+  expiresAt: r.expires_at,
+  decidedAt: r.decided_at,
+});
+
+export function createApprovalsRepo(db: Db) {
+  return {
+    create(input: {
+      sessionId: string;
+      toolName: string;
+      description: string;
+      reason: string;
+      argsPreview: string;
+      argsRaw: string;
+      fingerprint: string;
+      grantScope: GrantScope | null;
+      ttlMs: number;
+    }): ApprovalRow {
+      const now = Date.now();
+      const id = newId();
+      db.prepare(
+        `INSERT INTO approvals (id, session_id, tool_name, description, reason, args_preview, args_raw, fingerprint, grant_scope, status, created_at, expires_at, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL)`,
+      ).run(
+        id,
+        input.sessionId,
+        input.toolName,
+        input.description,
+        input.reason,
+        input.argsPreview,
+        input.argsRaw,
+        input.fingerprint,
+        input.grantScope,
+        now,
+        now + input.ttlMs,
+      );
+      return this.get(id) as ApprovalRow;
+    },
+
+    get(id: string): ApprovalRow | undefined {
+      const raw = getRow<RawApproval>(db, "SELECT * FROM approvals WHERE id = ?", id);
+      return raw ? toRow(raw) : undefined;
+    },
+
+    /** 幂等：已经是终态的审批再决定一次直接返回现状（《10-架构/04》§4.5）。 */
+    decide(id: string, decision: "once" | "always" | "deny"): ApprovalRow | undefined {
+      const current = this.get(id);
+      if (!current) return undefined;
+      if (current.status !== "pending") return current;
+
+      const status: ApprovalStatus =
+        decision === "once" ? "approved_once" : decision === "always" ? "approved_always" : "denied";
+      runStatement(
+        db,
+        "UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
+        status,
+        Date.now(),
+        id,
+      );
+      return this.get(id);
+    },
+
+    /** 过期的待决审批转 expired。启动时与每次查询前各跑一次。 */
+    expireStale(now = Date.now()): number {
+      const result = db
+        .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE status = 'pending' AND expires_at <= ?")
+        .run(now, now);
+      return Number(result.changes ?? 0);
+    },
+
+    listPending(sessionId: string): ApprovalRow[] {
+      return allRows<RawApproval>(
+        db,
+        "SELECT * FROM approvals WHERE session_id = ? AND status = 'pending' ORDER BY created_at ASC",
+        sessionId,
+      ).map(toRow);
+    },
+
+    listBySession(sessionId: string, limit = 50): ApprovalRow[] {
+      return allRows<RawApproval>(
+        db,
+        "SELECT * FROM approvals WHERE session_id = ? ORDER BY created_at DESC LIMIT ?",
+        sessionId,
+        limit,
+      ).map(toRow);
+    },
+  };
+}
+
+export function createGrantsRepo(db: Db) {
+  return {
+    add(input: { fingerprint: string; toolName: string; grantScope: GrantScope; ttlMs: number }): void {
+      const now = Date.now();
+      db.prepare(
+        `INSERT INTO grants (fingerprint, tool_name, grant_scope, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(fingerprint) DO UPDATE SET expires_at = excluded.expires_at, created_at = excluded.created_at`,
+      ).run(input.fingerprint, input.toolName, input.grantScope, now, now + input.ttlMs);
+    },
+
+    /** 返回当前有效的指纹集合，供 decide() 直接判定。 */
+    activeFingerprints(now = Date.now()): string[] {
+      return allRows<{ fingerprint: string }>(db, "SELECT fingerprint FROM grants WHERE expires_at > ?", now).map(
+        (r) => r.fingerprint,
+      );
+    },
+
+    purgeExpired(now = Date.now()): void {
+      runStatement(db, "DELETE FROM grants WHERE expires_at <= ?", now);
+    },
+  };
+}

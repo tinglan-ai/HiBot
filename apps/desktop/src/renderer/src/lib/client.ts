@@ -16,6 +16,12 @@ export interface HibotClient {
   createSession(agentId: string, title?: string): Promise<SessionSummary>;
   listMessages(sessionId: string): Promise<MessageView[]>;
   sendMessage(sessionId: string, text: string, clientMessageId: string): Promise<void>;
+  /** 中断当前回合；没有回合在跑时返回 false（幂等） */
+  interrupt(sessionId: string): Promise<boolean>;
+  /** 审批决定。once = 只这一次，always = 批准并记住（需要 grantScope），deny = 拒绝 */
+  decideApproval(approvalId: string, decision: "once" | "always" | "deny"): Promise<void>;
+  /** 恢复待决审批（应用重连时用） */
+  listApprovals(sessionId: string): Promise<ApprovalView[]>;
   /** 订阅事件流；返回取消函数 */
   subscribe(onEvent: (event: DomainEvent) => void, onError: (message: string) => void): () => void;
 }
@@ -24,6 +30,16 @@ export interface PartView {
   id: string;
   kind: "text" | "reasoning" | "tool_call" | "attachment";
   content: string;
+}
+
+export interface ApprovalView {
+  id: string;
+  toolName: string;
+  description: string;
+  reason: string;
+  argsPreview: string;
+  grantScope: "exact_args" | "command_text" | "path" | "host" | null;
+  expiresAt: number;
 }
 
 export interface MessageView {
@@ -98,6 +114,23 @@ export function createClient(origin: string, token: string): HibotClient {
         method: "POST",
         body: JSON.stringify({ text, clientMessageId }),
       });
+    },
+
+    async interrupt(sessionId) {
+      const r = await json<{ aborted: boolean }>(`/v1/sessions/${sessionId}/interrupt`, { method: "POST" });
+      return r.aborted;
+    },
+
+    async decideApproval(approvalId, decision) {
+      await json(`/v1/approvals/${approvalId}/decide`, {
+        method: "POST",
+        body: JSON.stringify({ decision }),
+      });
+    },
+
+    async listApprovals(sessionId) {
+      const body = await json<{ approvals: ApprovalView[] }>(`/v1/approvals?sessionId=${sessionId}`);
+      return body.approvals;
     },
 
     subscribe(onEvent, onError) {

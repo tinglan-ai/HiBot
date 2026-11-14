@@ -1,0 +1,174 @@
+import { hitsDenyDir, isInside, isSystemDir, looksLikeSecret, resolveInWorkspace } from "./sandbox.js";
+import { TIER_CAPS, tierRank, type PermissionTier, type ToolDefinition } from "./types.js";
+
+export type Verdict = "allow" | "ask" | "deny";
+
+/** "记住这个决定"的粒度（《10-架构/04》§4.3）。 */
+export type GrantScope = "exact_args" | "command_text" | "path" | "host";
+
+export interface Decision {
+  verdict: Verdict;
+  /** 给用户看的中文原因 */
+  reason: string;
+  /** 规则标识，写进审计，便于回答"为什么拦了" */
+  ruleId: string;
+  /** verdict 为 ask 时，允许"记住"的粒度；null 表示不提供记住 */
+  grantScope?: GrantScope | null;
+}
+
+export interface DecideInput {
+  tool: ToolDefinition;
+  args: unknown;
+  tier: PermissionTier;
+  workspaceRoot: string;
+  /** 本次调用的参数指纹。没给就永远不命中历史授权 */
+  fingerprint?: string;
+  /** 已记住的授权指纹集合（不是"有任意授权"） */
+  grants?: readonly string[];
+}
+
+const allow = (reason: string, ruleId: string): Decision => ({ verdict: "allow", reason, ruleId });
+const ask = (reason: string, ruleId: string, grantScope: GrantScope | null = "exact_args"): Decision => ({
+  verdict: "ask",
+  reason,
+  ruleId,
+  grantScope,
+});
+const deny = (reason: string, ruleId: string): Decision => ({ verdict: "deny", reason, ruleId });
+
+/** 命令里的递归删除。Windows 的 del/rmdir、PowerShell 的 Remove-Item、POSIX 的 rm 都要覆盖。 */
+const RECURSIVE_DELETE = [
+  /\brm\s+(-[a-z]*[rf][a-z]*\s+)+/i,
+  /\brmdir\s+[^|]*\/s/i,
+  /\brd\s+[^|]*\/s/i,
+  /\bdel\s+[^|]*\/s/i,
+  /\bRemove-Item\b[^|]*-Recurse/i,
+  /\brm\s+-[a-z]*r/i,
+];
+
+/** 破坏性但合法（可能确实要清理构建产物）——问，不拒。 */
+const DESTRUCTIVE = [
+  /\bgit\s+push\b[^|]*--force/i,
+  /\bgit\s+reset\s+--hard/i,
+  /\bgit\s+clean\s+-[a-z]*f/i,
+  /\bgit\s+branch\s+-D\b/i,
+  /\btruncate\b/i,
+  /\bmv\s+[^|]*\s+\/dev\/null/i,
+];
+
+/** 明确禁止：直接拒，不给审批机会（《10-架构/04》§3.5）。 */
+const FORBIDDEN: Array<[RegExp, string]> = [
+  [/\bformat\s+[a-z]:/i, "格式化磁盘"],
+  [/\bmkfs\b/i, "格式化分区"],
+  [/\bdiskpart\b/i, "磁盘分区操作"],
+  [/\bbcdedit\b/i, "修改启动配置"],
+  [/\breg\s+delete\s+HKLM/i, "删除系统注册表"],
+  [/\bshutdown\b/i, "关机/重启"],
+  [/\bnet\s+user\b[^|]*\/add/i, "创建系统账号"],
+  [/\bpowershell\b[^|]*-enc(code|odedcommand)?\b/i, "混淆执行 PowerShell"],
+  [/\bcurl\b[^|]*\|\s*(ba)?sh\b/i, "管道执行远程脚本"],
+  [/\bwget\b[^|]*\|\s*sh\b/i, "管道执行远程脚本"],
+  [/:()\s*\{\s*:\|:&\s*\}\s*;:/, "fork bomb"],
+  [/\bcertutil\b[^|]*-urlcache/i, "用 certutil 下载"],
+];
+
+function shellCommand(args: unknown): string | null {
+  if (typeof args !== "object" || args === null) return null;
+  const cmd = (args as Record<string, unknown>)["command"];
+  return typeof cmd === "string" ? cmd : null;
+}
+
+/**
+ * 参数里的路径类字段。
+ *
+ * `cwd` 必须和 `path` 同等对待：run_command 的 cwd 决定了命令在哪里跑，
+ * 只查 path 的话，传 `cwd: "C:/Windows"` 就能完全绕过路径检查。
+ */
+function pathArgs(args: unknown): string[] {
+  if (typeof args !== "object" || args === null) return [];
+  const obj = args as Record<string, unknown>;
+  const out: string[] = [];
+  for (const key of ["path", "cwd"]) {
+    const v = obj[key];
+    if (typeof v === "string" && v.length > 0) out.push(v);
+  }
+  return out;
+}
+
+/**
+ * 审批判定：给定工具、参数、档位、工作区，输出 allow / ask / deny。
+ * **全程确定性，不调模型**——同一条命令今天问明天也问，行为可复现、可测。
+ */
+export function decide(input: DecideInput): Decision {
+  const { tool, args, tier, workspaceRoot } = input;
+  const grants = input.grants ?? [];
+
+  // ① 档位粗筛：先做粗粒度拒绝，避免为一个注定被拒的调用弹审批卡
+  if (tierRank(tier) < tierRank(tool.minTier)) {
+    return deny(`这个操作需要「${tierLabel(tool.minTier)}」档权限，当前是「${tierLabel(tier)}」`, "tier.too_low");
+  }
+  const caps = TIER_CAPS[tier];
+  const missing = tool.capabilities.filter((c) => !caps.has(c));
+  if (missing.length > 0) {
+    return deny(`当前档位不允许「${missing.join("、")}」能力`, "tier.capability");
+  }
+
+  // ② 路径与命令的参数级检查：先算出"要不要问"，deny 立即返回。
+  //    提问候选不能直接返回——否则下面 ④ 的历史授权永远走不到（早期版本就是这个 bug，
+  //    导致"批准并记住"对任何需要审批的操作都不生效）。
+  let candidate: Decision | null = null;
+
+  for (const rawPath of pathArgs(args)) {
+    const abs = resolveInWorkspace(workspaceRoot, rawPath);
+    if (hitsDenyDir(abs)) return deny(`这个目录不允许访问：${abs}`, "path.deny_dir");
+    if (!isInside(workspaceRoot, abs)) {
+      if (isSystemDir(abs)) return deny(`系统目录不允许访问：${abs}`, "path.system");
+      if (tier !== "full") return deny(`路径越出工作区，需要「完全」档：${abs}`, "path.outside");
+      candidate ??= ask(`要访问工作区外的路径：${abs}`, "path.outside.full");
+    } else if (looksLikeSecret(abs)) {
+      // 密钥文件：可以读，但每次都问，且不提供"记住"
+      candidate = { verdict: "ask", reason: `这看起来是密钥文件：${abs}`, ruleId: "path.secret", grantScope: null };
+    }
+  }
+
+  // ③ 命令检查（只在带 command 参数的工具上）
+  const cmd = shellCommand(args);
+  if (cmd !== null) {
+    for (const [re, label] of FORBIDDEN) {
+      if (re.test(cmd)) return deny(`这个命令被禁止：${label}`, "cmd.forbidden");
+    }
+    for (const re of RECURSIVE_DELETE) {
+      if (re.test(cmd)) {
+        // 递归删除是"一条命令毁掉一天工作"的操作，按 §4.3 永不提供"记住"
+        candidate = ask(`这条命令会递归删除，必须确认：${cmd}`, "cmd.recursive_delete", null);
+        break;
+      }
+    }
+    if (candidate === null) {
+      for (const re of DESTRUCTIVE) {
+        if (re.test(cmd)) {
+          candidate = ask(`这是破坏性操作：${cmd}`, "cmd.destructive", "command_text");
+          break;
+        }
+      }
+    }
+  }
+
+  if (candidate !== null) {
+    // ④ 历史授权：只有本次调用的指纹精确命中才放行。
+    //    早期实现是"只要有任意一条授权就放行"——那等于用户批准过一次读文件，
+    //    之后所有工具调用都免审批。指纹比对是这条规则的全部意义所在。
+    //    grantScope 为 null 的规则（递归删除/密钥/系统目录）永远不查授权，双保险。
+    const rememberable = candidate.grantScope !== null;
+    if (rememberable && input.fingerprint !== undefined && grants.includes(input.fingerprint)) {
+      return allow("命中已记住的授权", "grant.hit");
+    }
+    return candidate;
+  }
+
+  return allow("按当前档位放行", "default");
+}
+
+function tierLabel(t: PermissionTier): string {
+  return t === "readonly" ? "只读" : t === "workspace" ? "工作区" : "完全";
+}

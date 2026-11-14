@@ -9,27 +9,55 @@ import type { MessageView } from "../lib/client.js";
  * - reducer 必须是纯函数，便于用录制的 fixture 回放测试
  * - 同一 partId 的 delta 会重复到达（重连重放），必须幂等
  */
+
+/** 待用户决定的审批。存 reducer 里而不是组件 state，重连后能恢复。 */
+export interface ApprovalView {
+  id: string;
+  toolName: string;
+  description: string;
+  reason: string;
+  argsPreview: string;
+  grantScope: "exact_args" | "command_text" | "path" | "host" | null;
+  expiresAt: number;
+}
+
 export interface ChatState {
   messages: MessageView[];
   /** 正在流式输出的消息 id */
   streamingId: string | null;
+  /** 等着用户点按钮的审批（可能多条：一轮里模型连调几个工具） */
+  approvals: ApprovalView[];
   error: string | null;
 }
 
-export const initialChatState: ChatState = { messages: [], streamingId: null, error: null };
+export const initialChatState: ChatState = {
+  messages: [],
+  streamingId: null,
+  approvals: [],
+  error: null,
+};
 
 export type ChatAction =
-  | { type: "reset"; messages: MessageView[] }
+  | { type: "reset"; messages: MessageView[]; approvals?: ApprovalView[] }
   | { type: "event"; event: DomainEvent }
+  | { type: "approval_decided"; approvalId: string }
   | { type: "error"; message: string };
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "reset":
-      return { messages: action.messages, streamingId: null, error: null };
+      return {
+        messages: action.messages,
+        streamingId: null,
+        approvals: action.approvals ?? [],
+        error: null,
+      };
 
     case "error":
       return { ...state, error: action.message };
+
+    case "approval_decided":
+      return { ...state, approvals: state.approvals.filter((a) => a.id !== action.approvalId) };
 
     case "event": {
       const e = action.event;
@@ -72,6 +100,62 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         };
       }
 
+      // 工具卡：开始时插入一个"运行中"的片段，结束时把内容覆盖成终态
+      if (e.type === "tool.call.started") {
+        const payload = JSON.stringify({
+          toolName: e.toolName,
+          argsPreview: e.argsPreview,
+          status: "running",
+        });
+        return {
+          ...state,
+          streamingId: e.messageId,
+          messages: state.messages.map((m) =>
+            m.id === e.messageId ? { ...m, parts: [...m.parts, { id: e.partId, kind: "tool_call", content: payload }] } : m,
+          ),
+        };
+      }
+
+      if (e.type === "tool.call.finished") {
+        const payload = JSON.stringify({
+          toolName: e.toolName,
+          argsPreview: findToolArgsPreview(state, e.partId),
+          status: e.status,
+          summary: e.summary,
+        });
+        return {
+          ...state,
+          messages: state.messages.map((m) =>
+            m.id === e.messageId
+              ? { ...m, parts: m.parts.map((p) => (p.id === e.partId ? { ...p, content: payload } : p)) }
+              : m,
+          ),
+        };
+      }
+
+      if (e.type === "approval.requested") {
+        if (state.approvals.some((a) => a.id === e.approvalId)) return state;
+        return {
+          ...state,
+          approvals: [
+            ...state.approvals,
+            {
+              id: e.approvalId,
+              toolName: e.toolName,
+              description: e.description,
+              reason: e.reason,
+              argsPreview: e.argsPreview,
+              grantScope: e.grantScope,
+              expiresAt: e.expiresAt,
+            },
+          ],
+        };
+      }
+
+      if (e.type === "approval.resolved") {
+        return { ...state, approvals: state.approvals.filter((a) => a.id !== e.approvalId) };
+      }
+
       if (e.type === "message.completed") {
         return { ...state, streamingId: state.streamingId === e.messageId ? null : state.streamingId };
       }
@@ -88,7 +172,22 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   }
 }
 
-/** 一条消息里可展示的文本（把 text 片段拼起来，忽略 reasoning） */
+/** 从已有片段里取出参数预览（finished 事件不带它，免得重复传大字符串） */
+function findToolArgsPreview(state: ChatState, partId: string): string {
+  for (const m of state.messages) {
+    const p = m.parts.find((x) => x.id === partId);
+    if (!p) continue;
+    try {
+      const parsed = JSON.parse(p.content) as { argsPreview?: string };
+      return parsed.argsPreview ?? "";
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+/** 一条消息里可展示的文本（把 text 片段拼起来，忽略 reasoning 与工具卡） */
 export function messageText(message: MessageView): string {
   return message.parts
     .filter((p) => p.kind === "text")
@@ -102,4 +201,27 @@ export function messageReasoning(message: MessageView): string {
     .filter((p) => p.kind === "reasoning")
     .map((p) => p.content)
     .join("");
+}
+
+/** 工具卡内容。历史消息里存的是 JSON，解析失败就当作纯文本（老数据宽容） */
+export interface ToolCard {
+  toolName: string;
+  argsPreview: string;
+  status: "running" | "ok" | "error" | "denied";
+  summary?: string;
+}
+
+export function parseToolCard(content: string): ToolCard | null {
+  try {
+    const parsed = JSON.parse(content) as Partial<ToolCard>;
+    if (typeof parsed.toolName !== "string") return null;
+    return {
+      toolName: parsed.toolName,
+      argsPreview: parsed.argsPreview ?? "",
+      status: parsed.status ?? "ok",
+      ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
+    };
+  } catch {
+    return null;
+  }
 }

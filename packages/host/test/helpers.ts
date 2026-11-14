@@ -1,0 +1,122 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createApprovalsRepo,
+  createAuditRepo,
+  createGrantsRepo,
+  createMessagesRepo,
+  createSessionsRepo,
+  defaultMigrationsDir,
+  migrate,
+  openDb,
+} from "@hibot/store";
+import { createMockProvider, type LlmEvent, type LlmProvider } from "@hibot/llm";
+import type { PermissionTier } from "@hibot/tools";
+import { buildApp } from "../src/app.js";
+import { createEventBus } from "../src/events.js";
+
+export const TOKEN = "test-token";
+export const auth = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
+
+export interface HostOptions {
+  provider?: LlmProvider;
+  tier?: PermissionTier;
+  workspaceRoot?: string;
+}
+
+/** 一套完整装配，测试只关心自己那部分。 */
+export function makeHost(options: HostOptions = {}) {
+  const db = openDb(":memory:");
+  migrate(db, defaultMigrationsDir());
+  const sessions = createSessionsRepo(db);
+  const messages = createMessagesRepo(db);
+  const approvals = createApprovalsRepo(db);
+  const grants = createGrantsRepo(db);
+  const audit = createAuditRepo(db);
+  const bus = createEventBus({ heartbeatMs: 60_000 });
+  const workspaceRoot = options.workspaceRoot ?? mkdtempSync(join(tmpdir(), "hibot-ws-"));
+
+  const app = buildApp({
+    token: TOKEN,
+    startedAt: Date.now() - 1000,
+    version: "0.1.0",
+    bus,
+    sessions,
+    messages,
+    approvals,
+    grants,
+    audit,
+    provider: options.provider ?? createMockProvider(),
+    defaultModel: "mock-model",
+    workspaceRoot,
+    tier: options.tier ?? "workspace",
+  });
+
+  return { app, bus, sessions, messages, approvals, grants, audit, db, workspaceRoot };
+}
+
+/** 按轮次返回固定事件序列的 provider：第 n 次 chat() 用 rounds[n]。 */
+export function scriptedProvider(rounds: LlmEvent[][]): LlmProvider {
+  let call = 0;
+  return createMockProvider(() => {
+    const script = rounds[Math.min(call, rounds.length - 1)] ?? [];
+    call += 1;
+    return script;
+  });
+}
+
+/** 构造一次工具调用的事件序列（模型说要调某个工具）。 */
+export function toolCallEvents(id: string, name: string, args: unknown): LlmEvent[] {
+  return [
+    { type: "tool_call_start", index: 0, id, name },
+    { type: "tool_call_delta", index: 0, argumentsDelta: JSON.stringify(args) },
+    { type: "tool_call_end", index: 0 },
+    { type: "done", finishReason: "tool_calls" },
+  ];
+}
+
+/** 每 20ms 吐一个 token 的慢模型：用来验证"停止"是真的停了，而不是等它自己跑完。 */
+export function slowProvider(tokens = 100): LlmProvider {
+  return {
+    id: "slow",
+    async *chat() {
+      for (let i = 0; i < tokens; i += 1) {
+        await new Promise((r) => setTimeout(r, 20));
+        yield { type: "text_delta", text: "t" };
+      }
+      yield { type: "done", finishReason: "stop" };
+    },
+  };
+}
+
+export const textEvents = (text: string): LlmEvent[] => [
+  { type: "text_delta", text },
+  { type: "usage", inputTokens: 10, outputTokens: 5 },
+  { type: "done", finishReason: "stop" },
+];
+
+export async function createSession(app: ReturnType<typeof makeHost>["app"]): Promise<string> {
+  const res = await app.request("/v1/sessions", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ agentId: "a" }),
+  });
+  const { session } = (await res.json()) as { session: { id: string } };
+  return session.id;
+}
+
+/** 等到某个事件出现（事件是 SSE 文本，按行找）。 */
+export async function waitForEvent(
+  events: string[],
+  predicate: (all: string) => boolean,
+  timeoutMs = 5000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const all = events.join("");
+    if (predicate(all)) return all;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error(`等待事件超时。已收到：${events.join("").slice(-800)}`);
+}

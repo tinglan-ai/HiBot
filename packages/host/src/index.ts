@@ -1,8 +1,18 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
-import { createMessagesRepo, createSessionsRepo, defaultMigrationsDir, migrate, openDb } from "@hibot/store";
-import { createMockProvider, type LlmProvider } from "@hibot/llm";
+import {
+  createApprovalsRepo,
+  createAuditRepo,
+  createGrantsRepo,
+  createMessagesRepo,
+  createSessionsRepo,
+  defaultMigrationsDir,
+  migrate,
+  openDb,
+} from "@hibot/store";
+import type { PermissionTier } from "@hibot/tools";
+import { createMockProvider, createScriptedToolProvider, type LlmProvider } from "@hibot/llm";
 import { buildApp, newToken } from "./app.js";
 import { createEventBus } from "./events.js";
 
@@ -29,6 +39,10 @@ export interface StartHostOptions {
   provider?: LlmProvider;
   defaultModel?: string;
   systemPrompt?: string;
+  /** 工具的文件边界。默认 <dataDir>/workspace */
+  workspaceRoot?: string;
+  /** 权限档位快照。默认工作区档（可读可写工作区，越界要审批） */
+  tier?: PermissionTier;
 }
 
 /** 迁移文件位置：由 store 包自己解析，宿主不猜路径 */
@@ -57,7 +71,15 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
 
   const sessions = createSessionsRepo(db);
   const messages = createMessagesRepo(db);
+  const approvals = createApprovalsRepo(db);
+  const grants = createGrantsRepo(db);
+  const audit = createAuditRepo(db);
+  approvals.expireStale();
+  grants.purgeExpired();
   const bus = createEventBus();
+
+  const workspaceRoot = options.workspaceRoot ?? join(dataDir, "workspace");
+  mkdirSync(workspaceRoot, { recursive: true });
 
   const app = buildApp({
     token,
@@ -66,9 +88,14 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     bus,
     sessions,
     messages,
-    provider: options.provider ?? createMockProvider(),
+    approvals,
+    grants,
+    audit,
+    provider: options.provider ?? providerFromEnv(),
     defaultModel: options.defaultModel ?? "mock-model",
     ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
+    workspaceRoot,
+    tier: options.tier ?? "workspace",
   });
 
   const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: options.port ?? 0 });
@@ -93,6 +120,18 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
       db.close();
     },
   };
+}
+
+/**
+ * 模型来源。
+ *
+ * 默认是回显 mock（生产行为不变）；E2E 通过 HIBOT_MOCK_SCRIPT 让模型发起一次
+ * 工具调用，才能把"审批 → 执行 → 收尾"整条链路跑出来。只支持这一种脚本，
+ * 够用就行——不为测试长出一套配置系统。
+ */
+function providerFromEnv(): LlmProvider {
+  const script = process.env.HIBOT_MOCK_SCRIPT;
+  return script ? createScriptedToolProvider(script) : createMockProvider();
 }
 
 function defaultHome(): string {

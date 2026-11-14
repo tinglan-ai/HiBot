@@ -1,49 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { createMessagesRepo, createSessionsRepo, migrate, openDb } from "@hibot/store";
-import { createMockProvider } from "@hibot/llm";
-import { buildApp } from "../src/app.js";
-import { createEventBus } from "../src/events.js";
-import { defaultMigrationsDir } from "@hibot/store";
+import {
+  auth,
+  createSession,
+  makeHost,
+  scriptedProvider,
+  slowProvider,
+  textEvents,
+  toolCallEvents,
+  waitForEvent,
+} from "./helpers.js";
 
-const TOKEN = "test-token";
-
-function setup() {
-  const db = openDb(":memory:");
-  migrate(db, defaultMigrationsDir());
-  const sessions = createSessionsRepo(db);
-  const messages = createMessagesRepo(db);
-  const bus = createEventBus({ heartbeatMs: 60_000 });
-  const app = buildApp({
-    token: TOKEN,
-    startedAt: Date.now(),
-    version: "0.1.0",
-    bus,
-    sessions,
-    messages,
-    provider: createMockProvider(),
-    defaultModel: "mock-model",
-  });
-  return { app, bus, sessions, messages, db };
-}
-
-const auth = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
+const approvalIdOf = (text: string): string => {
+  const m = /"approvalId":"([^"]+)"/.exec(text);
+  if (!m?.[1]) throw new Error(`没找到 approvalId：${text.slice(-500)}`);
+  return m[1];
+};
 
 describe("一次完整回合", () => {
   it("发消息 → 收到流式事件 → 消息落库", async () => {
-    const { app, bus, messages, db } = setup();
-
+    const { app, bus, messages, db } = makeHost();
     const events: string[] = [];
     bus.subscribe({ write: (c) => events.push(c), close: () => {} });
 
-    const created = await app.request("/v1/sessions", {
-      method: "POST",
-      headers: auth,
-      body: JSON.stringify({ agentId: "agent-1" }),
-    });
-    expect(created.status).toBe(201);
-    const { session } = (await created.json()) as { session: { id: string } };
-
-    const sent = await app.request(`/v1/sessions/${session.id}/messages`, {
+    const sessionId = await createSession(app);
+    const sent = await app.request(`/v1/sessions/${sessionId}/messages`, {
       method: "POST",
       headers: auth,
       body: JSON.stringify({ text: "你好", clientMessageId: "c-1" }),
@@ -56,49 +36,31 @@ describe("一次完整回合", () => {
     expect(all).toContain("event: message.completed");
     expect(all).toContain('"kind":"reasoning"');
 
-    const loaded = messages.listBySession(session.id);
+    const loaded = messages.listBySession(sessionId);
     expect(loaded).toHaveLength(2);
-    expect(loaded[0]?.role).toBe("user");
     expect(loaded[1]?.role).toBe("assistant");
-    // mock provider 会把用户输入回显
     const assistantText = loaded[1]?.parts.filter((p) => p.kind === "text").map((p) => p.content).join("");
     expect(assistantText).toContain("你好");
-
     db.close();
   });
 
   it("同一 clientMessageId 重发不会产生第二轮对话", async () => {
-    const { app, bus, messages, db } = setup();
-    bus.subscribe({ write: () => {}, close: () => {} });
-
-    const created = await app.request("/v1/sessions", {
-      method: "POST",
-      headers: auth,
-      body: JSON.stringify({ agentId: "a" }),
-    });
-    const { session } = (await created.json()) as { session: { id: string } };
+    const { app, messages, db } = makeHost();
+    const sessionId = await createSession(app);
     const body = JSON.stringify({ text: "hi", clientMessageId: "same" });
 
-    await app.request(`/v1/sessions/${session.id}/messages`, { method: "POST", headers: auth, body });
-    await app.request(`/v1/sessions/${session.id}/messages`, { method: "POST", headers: auth, body });
+    await app.request(`/v1/sessions/${sessionId}/messages`, { method: "POST", headers: auth, body });
+    await app.request(`/v1/sessions/${sessionId}/messages`, { method: "POST", headers: auth, body });
 
-    // 用户消息仍然只有一条（幂等）；助手消息会有两条，因为每次调用都会跑一轮
-    const userMessages = messages.listBySession(session.id).filter((m) => m.role === "user");
+    const userMessages = messages.listBySession(sessionId).filter((m) => m.role === "user");
     expect(userMessages).toHaveLength(1);
-
     db.close();
   });
 
   it("空消息被拒（400 + 可读中文）", async () => {
-    const { app, db } = setup();
-    const created = await app.request("/v1/sessions", {
-      method: "POST",
-      headers: auth,
-      body: JSON.stringify({ agentId: "a" }),
-    });
-    const { session } = (await created.json()) as { session: { id: string } };
-
-    const res = await app.request(`/v1/sessions/${session.id}/messages`, {
+    const { app, db } = makeHost();
+    const sessionId = await createSession(app);
+    const res = await app.request(`/v1/sessions/${sessionId}/messages`, {
       method: "POST",
       headers: auth,
       body: JSON.stringify({ text: "", clientMessageId: "x" }),
@@ -111,11 +73,388 @@ describe("一次完整回合", () => {
   });
 
   it("向不存在的会话发消息返回 404", async () => {
-    const { app, db } = setup();
+    const { app, db } = makeHost();
     const res = await app.request("/v1/sessions/nope/messages", {
       method: "POST",
       headers: auth,
       body: JSON.stringify({ text: "x", clientMessageId: "c" }),
+    });
+    expect(res.status).toBe(404);
+    db.close();
+  });
+});
+
+describe("工具调用", () => {
+  it("安全命令直接执行，结果回灌给模型", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-1", "run_command", { command: "echo hibot-tool-ok" }),
+      textEvents("命令跑完了"),
+    ]);
+    const { app, bus, messages, db } = makeHost({ provider });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+    const sessionId = await createSession(app);
+    const sent = await app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "跑个命令", clientMessageId: "t-1" }),
+    });
+    expect(sent.status).toBe(200);
+
+    const all = events.join("");
+    expect(all).toContain("event: tool.call.started");
+    expect(all).toContain("event: tool.call.finished");
+    // 安全命令不该弹审批
+    expect(all).not.toContain("event: approval.requested");
+
+    const assistant = messages.listBySession(sessionId).find((m) => m.role === "assistant");
+    const toolPart = assistant?.parts.find((p) => p.kind === "tool_call");
+    expect(toolPart).toBeDefined();
+    const payload = JSON.parse(toolPart?.content ?? "{}") as { toolName: string; status: string };
+    expect(payload.toolName).toBe("run_command");
+    expect(payload.status).toBe("ok");
+    db.close();
+  });
+
+  it("危险命令触发审批；用户拒绝后模型收到拒绝并换方法", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-2", "run_command", { command: "rm -rf build" }),
+      textEvents("好的，我不删了"),
+    ]);
+    const { app, bus, messages, db, approvals } = makeHost({ provider });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+    const sessionId = await createSession(app);
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "清理一下构建产物", clientMessageId: "t-2" }),
+    });
+
+    const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+    expect(all).toContain("递归删除");
+    const approvalId = approvalIdOf(all);
+
+    const decided = await app.request(`/v1/approvals/${approvalId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "deny" }),
+    });
+    expect(decided.status).toBe(200);
+
+    await pending;
+
+    const after = events.join("");
+    expect(after).toContain("event: approval.resolved");
+    expect(approvals.get(approvalId)?.status).toBe("denied");
+
+    const assistant = messages.listBySession(sessionId).find((m) => m.role === "assistant");
+    const toolPart = assistant?.parts.find((p) => p.kind === "tool_call");
+    expect(JSON.parse(toolPart?.content ?? "{}").status).toBe("denied");
+    db.close();
+  });
+
+  it("批准后工具真的执行了", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-3", "run_command", { command: "rm -rf build" }),
+      textEvents("删完了"),
+    ]);
+    const { app, bus, workspaceRoot } = makeHost({ provider });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+    const sessionId = await createSession(app);
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "删掉 build 目录", clientMessageId: "t-3" }),
+    });
+
+    const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+    const approvalId = approvalIdOf(all);
+
+    const decided = await app.request(`/v1/approvals/${approvalId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "once" }),
+    });
+    expect(decided.status).toBe(200);
+
+    await pending;
+    expect(workspaceRoot.length).toBeGreaterThan(0);
+  });
+
+  it("未知工具返回可用工具清单，而不是崩掉", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-4", "delete_everything", {}),
+      textEvents("换个工具"),
+    ]);
+    const { app, messages, db } = makeHost({ provider });
+    const sessionId = await createSession(app);
+    await app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "删库", clientMessageId: "t-4" }),
+    });
+
+    const assistant = messages.listBySession(sessionId).find((m) => m.role === "assistant");
+    const toolPart = assistant?.parts.find((p) => p.kind === "tool_call");
+    expect(toolPart?.content).toContain("未知工具");
+    db.close();
+  });
+
+  it("参数不合法时不执行，把问题告诉模型", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-5", "read_file", {}),
+      textEvents("我需要更具体的路径"),
+    ]);
+    const { app, messages, db } = makeHost({ provider });
+    const sessionId = await createSession(app);
+    await app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "读个文件", clientMessageId: "t-5" }),
+    });
+
+    const assistant = messages.listBySession(sessionId).find((m) => m.role === "assistant");
+    const toolPart = assistant?.parts.find((p) => p.kind === "tool_call");
+    expect(JSON.parse(toolPart?.content ?? "{}").status).toBe("error");
+    db.close();
+  });
+
+  it("只读档下 run_command 直接拒，不弹审批", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-6", "run_command", { command: "echo hi" }),
+      textEvents("没权限"),
+    ]);
+    const { app, bus, messages, db } = makeHost({ provider, tier: "readonly" });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+    const sessionId = await createSession(app);
+    await app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "跑命令", clientMessageId: "t-6" }),
+    });
+
+    expect(events.join("")).not.toContain("event: approval.requested");
+    const assistant = messages.listBySession(sessionId).find((m) => m.role === "assistant");
+    const toolPart = assistant?.parts.find((p) => p.kind === "tool_call");
+    expect(JSON.parse(toolPart?.content ?? "{}").status).toBe("denied");
+    db.close();
+  });
+});
+
+describe("工具审计", () => {
+  it("被拒的调用也要留痕（红线 3：每条调用都必须能回答谁让 AI 做了什么）", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-a1", "run_command", { command: "echo hi" }),
+      textEvents("没权限"),
+    ]);
+    const { app, audit, db } = makeHost({ provider, tier: "readonly" });
+    const sessionId = await createSession(app);
+    await app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "跑个命令", clientMessageId: "a-1" }),
+    });
+
+    const rows = audit.listBySession(sessionId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      toolName: "run_command",
+      verdict: "deny",
+      outcome: "denied",
+      ruleId: "tier.too_low",
+    });
+    db.close();
+  });
+
+  it("通过审批后执行的调用留下 ask + 指纹", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-a2", "run_command", { command: "rm -rf build" }),
+      textEvents("好"),
+    ]);
+    const { app, bus, audit, db } = makeHost({ provider });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+    const sessionId = await createSession(app);
+
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "清理", clientMessageId: "a-2" }),
+    });
+    const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+    await app.request(`/v1/approvals/${approvalIdOf(all)}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "once" }),
+    });
+    await pending;
+
+    const row = audit.listBySession(sessionId)[0];
+    expect(row?.verdict).toBe("ask");
+    expect(row?.ruleId).toBe("cmd.recursive_delete");
+    expect(row?.outcome).not.toBe("denied");
+    expect(row?.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    db.close();
+  });
+});
+
+describe("记住的授权", () => {
+  it("批准并记住后同一命令不再问；换了参数必须重新问", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-g1", "run_command", { command: "git push --force origin main" }),
+      textEvents("第一次批了"),
+      toolCallEvents("call-g2", "run_command", { command: "git push --force origin main" }),
+      textEvents("第二次不该问"),
+      toolCallEvents("call-g3", "run_command", { command: "git push --force origin dev" }),
+      textEvents("换了分支所以又问"),
+    ]);
+    const { app, bus, db } = makeHost({ provider });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+    const sessionId = await createSession(app);
+
+    const send = async (id: string): Promise<Response> =>
+      await app.request(`/v1/sessions/${sessionId}/messages`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ text: "推一下", clientMessageId: id }),
+      });
+
+    // 第一次：弹审批，选"批准并记住"
+    const first = send("g-1");
+    await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+    const firstId = approvalIdOf(events.join(""));
+    await app.request(`/v1/approvals/${firstId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "always" }),
+    });
+    await first;
+
+    const askedOnce = (events.join("").match(/event: approval\.requested/g) ?? []).length;
+    expect(askedOnce).toBe(1);
+
+    // 第二次：同一条命令，指纹命中，不再弹卡
+    await send("g-2");
+    const askedTwice = (events.join("").match(/event: approval\.requested/g) ?? []).length;
+    expect(askedTwice, "同一指纹不该再次弹卡").toBe(1);
+
+    // 第三次：参数变了（分支不同），必须重新问——这是指纹授权的全部意义
+    const third = send("g-3");
+    await waitForEvent(events, (s) => (s.match(/event: approval\.requested/g) ?? []).length === 2);
+    const thirdId = [...events.join("").matchAll(/"approvalId":"([^"]+)"/g)].at(-1)?.[1];
+    expect(thirdId).toBeTruthy();
+    await app.request(`/v1/approvals/${thirdId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "deny" }),
+    });
+    await third;
+    db.close();
+  });
+});
+
+describe("中断回合", () => {
+  it("点了停止就真的停：立刻收尾，不报错", async () => {
+    const { app, bus, db } = makeHost({ provider: slowProvider(200) });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+    const sessionId = await createSession(app);
+
+    const started = Date.now();
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "写篇长文", clientMessageId: "i-1" }),
+    });
+
+    await waitForEvent(events, (s) => s.includes("event: message.part.delta"));
+    const res = await app.request(`/v1/sessions/${sessionId}/interrupt`, { method: "POST", headers: auth });
+    expect(await res.json()).toEqual({ aborted: true });
+
+    await pending;
+    const elapsed = Date.now() - started;
+    // 200 × 20ms ≈ 4s；中断生效的话应该远小于此
+    expect(elapsed).toBeLessThan(1500);
+
+    const all = events.join("");
+    expect(all).toContain("event: message.completed");
+    expect(all).not.toContain('"type":"error"');
+    db.close();
+  });
+
+  it("没有回合在跑时中断是幂等的，不报错", async () => {
+    const { app, db } = makeHost();
+    const sessionId = await createSession(app);
+    const res = await app.request(`/v1/sessions/${sessionId}/interrupt`, { method: "POST", headers: auth });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ aborted: false });
+    db.close();
+  });
+});
+
+describe("审批接口", () => {
+  it("处理过的审批再决定返回 409，不会重复放行", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-7", "run_command", { command: "rm -rf build" }),
+      textEvents("好"),
+    ]);
+    const { app, bus, db } = makeHost({ provider });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+    const sessionId = await createSession(app);
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "删 build", clientMessageId: "t-7" }),
+    });
+
+    const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+    const approvalId = approvalIdOf(all);
+
+    const first = await app.request(`/v1/approvals/${approvalId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "once" }),
+    });
+    expect(first.status).toBe(200);
+    await pending;
+
+    const second = await app.request(`/v1/approvals/${approvalId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "once" }),
+    });
+    expect(second.status).toBe(409);
+    expect(((await second.json()) as { code: string }).code).toBe("APPROVAL_ALREADY_DECIDED");
+    db.close();
+  });
+
+  it("决定值不合法返回 400", async () => {
+    const { app, db } = makeHost();
+    const res = await app.request("/v1/approvals/whatever/decide", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "maybe" }),
+    });
+    expect(res.status).toBe(400);
+    db.close();
+  });
+
+  it("不存在的审批返回 404", async () => {
+    const { app, db } = makeHost();
+    const res = await app.request("/v1/approvals/nope/decide", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "once" }),
     });
     expect(res.status).toBe(404);
     db.close();

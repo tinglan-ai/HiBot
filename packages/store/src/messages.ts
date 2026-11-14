@@ -135,6 +135,11 @@ export function createMessagesRepo(db: Db) {
       runStatement(db, "UPDATE message_parts SET content = content || ? WHERE id = ?", delta, partId);
     },
 
+    /** 覆盖片段内容。工具卡从"运行中"变成"已完成"用它。 */
+    setPartContent(partId: string, content: string): void {
+      runStatement(db, "UPDATE message_parts SET content = ? WHERE id = ?", content, partId);
+    },
+
     listBySession(sessionId: string, limit = 100): Array<MessageRow & { parts: PartRow[] }> {
       const messages = allRows<RawMessage>(
         db,

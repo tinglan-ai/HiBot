@@ -1,5 +1,32 @@
 import { parseSse } from "./sse.js";
-import type { ChatRequest, LlmEvent, LlmProvider } from "./types.js";
+import type { ChatMessage, ChatRequest, LlmEvent, LlmProvider } from "./types.js";
+
+/**
+ * 内部消息 → 线上格式。
+ *
+ * 两种消息需要特殊处理，漏了会导致工具循环第二轮直接被网关拒：
+ * - assistant 带 tool_calls 时必须原样回传（否则模型不知道上次调了什么）
+ * - tool 消息必须带 tool_call_id（否则网关对不上是哪一次调用）
+ */
+function toWireMessages(messages: ChatMessage[]): unknown[] {
+  return messages.map((m) => {
+    if (m.role === "tool") {
+      return { role: "tool", tool_call_id: m.toolCallId ?? "", content: m.content };
+    }
+    if (m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0) {
+      return {
+        role: "assistant",
+        content: m.content === "" ? null : m.content,
+        tool_calls: m.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: "function",
+          function: { name: tc.name, arguments: tc.arguments },
+        })),
+      };
+    }
+    return { role: m.role, content: m.content };
+  });
+}
 
 export interface OpenAiCompatibleOptions {
   id: string;
@@ -69,8 +96,9 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
           },
           body: JSON.stringify({
             model: request.model,
-            messages: request.messages,
+            messages: toWireMessages(request.messages),
             stream: true,
+            ...(request.tools && request.tools.length > 0 ? { tools: request.tools } : {}),
             ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
             ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
           }),

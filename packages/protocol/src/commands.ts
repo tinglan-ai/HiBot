@@ -34,6 +34,21 @@ export type SendMessageInput = z.infer<typeof SendMessageInput>;
 
 export const SendMessageResult = z.object({
   messageId: z.string(),
-  turnId: z.string(),
 });
 export type SendMessageResult = z.infer<typeof SendMessageResult>;
+
+/**
+ * 中断当前回合（《06-RPC》§2 的 /v1/sessions/:id/interrupt）。
+ * 幂等：没有回合在跑时返回 aborted=false，不报错。
+ */
+export const InterruptResult = z.object({
+  aborted: z.boolean(),
+});
+export type InterruptResult = z.infer<typeof InterruptResult>;
+
+/** 审批决定。决定后宿主恢复挂起的工具调用（《10-架构/04》§4.4）。 */
+export const DecideApprovalInput = z.object({
+  /** once = 只批这一次；always = 批准并记住（按 grantScope）；deny = 拒绝 */
+  decision: z.enum(["once", "always", "deny"]),
+});
+export type DecideApprovalInput = z.infer<typeof DecideApprovalInput>;

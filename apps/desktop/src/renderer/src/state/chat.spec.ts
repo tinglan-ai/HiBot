@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DomainEvent } from "@hibot/protocol";
-import { chatReducer, initialChatState, messageText } from "./chat.js";
+import { chatReducer, initialChatState, messageText, parseToolCard } from "./chat.js";
 
 let seq = 0;
 function ev<T extends DomainEvent["type"]>(
@@ -97,5 +97,73 @@ describe("会话事件折叠", () => {
     });
     expect(messageText(state.messages[0]!)).toBe("答案");
     expect(state.messages[0]!.parts.find((p) => p.kind === "reasoning")?.content).toBe("思考");
+  });
+});
+
+const requested = (): DomainEvent =>
+  ev("approval.requested", {
+    sessionId: "s1",
+    approvalId: "ap1",
+    toolName: "run_command",
+    description: "运行命令：rmdir /s /q build",
+    reason: "这条命令会递归删除，必须确认",
+    argsPreview: '{"command":"rmdir /s /q build"}',
+    grantScope: null,
+    expiresAt: 999,
+  });
+
+describe("审批与工具卡", () => {
+  it("审批请求进 state，重复到达不会重复插入", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: requested() });
+    state = chatReducer(state, { type: "event", event: requested() });
+    expect(state.approvals).toHaveLength(1);
+    expect(state.approvals[0]?.description).toContain("rmdir");
+  });
+
+  it("审批有结果后卡片消失", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: requested() });
+    state = chatReducer(state, {
+      type: "event",
+      event: ev("approval.resolved", { sessionId: "s1", approvalId: "ap1", decision: "deny" }),
+    });
+    expect(state.approvals).toHaveLength(0);
+  });
+
+  it("点击后乐观移除，赶在服务端回应之前", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: requested() });
+    state = chatReducer(state, { type: "approval_decided", approvalId: "ap1" });
+    expect(state.approvals).toHaveLength(0);
+  });
+
+  it("工具卡先运行时后终态，参数预览不丢", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: created("m7", "assistant") });
+    state = chatReducer(state, {
+      type: "event",
+      event: ev("tool.call.started", {
+        sessionId: "s1",
+        messageId: "m7",
+        partId: "tc1",
+        toolName: "run_command",
+        argsPreview: '{"command":"echo hi"}',
+      }),
+    });
+    expect(parseToolCard(state.messages[0]!.parts[0]!.content)?.status).toBe("running");
+
+    state = chatReducer(state, {
+      type: "event",
+      event: ev("tool.call.finished", {
+        sessionId: "s1",
+        messageId: "m7",
+        partId: "tc1",
+        toolName: "run_command",
+        status: "denied",
+        summary: "用户拒绝了",
+        truncated: false,
+      }),
+    });
+    const card = parseToolCard(state.messages[0]!.parts[0]!.content);
+    expect(card?.status).toBe("denied");
+    expect(card?.summary).toBe("用户拒绝了");
+    expect(card?.argsPreview).toContain("echo hi");
   });
 });

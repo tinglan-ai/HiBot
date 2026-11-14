@@ -87,11 +87,71 @@ export const StreamError = z.object({
   retryable: z.boolean(),
 });
 
+/** 工具调用开始。partId 指向承载这次调用的 tool_call 片段。 */
+export const ToolCallStarted = z.object({
+  ...envelope,
+  type: z.literal("tool.call.started"),
+  sessionId: z.string(),
+  messageId: z.string(),
+  partId: z.string(),
+  toolName: z.string(),
+  /** 给人看的一句话摘要，不含完整参数 */
+  argsPreview: z.string().max(500),
+});
+
+/** 工具调用结束（含被拒、超时、失败）。 */
+export const ToolCallFinished = z.object({
+  ...envelope,
+  type: z.literal("tool.call.finished"),
+  sessionId: z.string(),
+  messageId: z.string(),
+  partId: z.string(),
+  toolName: z.string(),
+  /** 三态而不是布尔：用户拒绝 ≠ 执行失败，UI 要说清楚是哪一种 */
+  status: z.enum(["ok", "error", "denied"]),
+  /** 结果摘要，给 UI 展示；模型拿到的是完整内容，不在这里 */
+  summary: z.string().max(500),
+  truncated: z.boolean(),
+});
+
+/**
+ * 需要用户批准。这是整个产品最关键的一条事件：
+ * 没有它，工具就等于把用户的电脑交出去（《10-架构/04》§4）。
+ */
+export const ApprovalRequested = z.object({
+  ...envelope,
+  type: z.literal("approval.requested"),
+  sessionId: z.string(),
+  approvalId: z.string(),
+  toolName: z.string(),
+  /** 人类可读的操作描述："运行命令：rm -rf build" */
+  description: z.string().max(500),
+  /** 为什么触发审批："这条命令会递归删除" */
+  reason: z.string().max(200),
+  argsPreview: z.string().max(1000),
+  /** 允许"记住"的粒度；null = 不提供记住按钮（密钥/递归删除/系统目录） */
+  grantScope: z.enum(["exact_args", "command_text", "path", "host"]).nullable(),
+  expiresAt: z.number().int(),
+});
+
+/** 审批有了结果。 */
+export const ApprovalResolved = z.object({
+  ...envelope,
+  type: z.literal("approval.resolved"),
+  sessionId: z.string(),
+  approvalId: z.string(),
+  decision: z.enum(["once", "always", "deny"]),
+});
+
 export const DomainEvent = z.discriminatedUnion("type", [
   MessageCreated,
   MessagePartDelta,
   MessagePartCompleted,
   MessageCompleted,
+  ToolCallStarted,
+  ToolCallFinished,
+  ApprovalRequested,
+  ApprovalResolved,
   HealthWarn,
   StreamError,
 ]);
