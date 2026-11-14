@@ -3,11 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { listDirTool, readFileTool, runCommandTool } from "../src/builtin.js";
+import { createJobService } from "../src/jobs.js";
 import { ToolError } from "../src/types.js";
 
 const root = mkdtempSync(join(tmpdir(), "hibot-tools-"));
 // Windows 上刚退出的子进程可能还持有句柄，删除会 EPERM；重试几次，失败也不该让测试红
-afterAll(() => {
+afterAll(async () => {
+  jobs.stopAll();
   try {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch {
@@ -15,7 +17,14 @@ afterAll(() => {
   }
 });
 
-const ctx = () => ({ workspaceRoot: root, tier: "workspace" as const, signal: new AbortController().signal });
+// 一个共享的后台服务：run_command 现在是"起 job 再等 5 秒"，没有它就跑不了
+const jobs = createJobService();
+const ctx = () => ({
+  workspaceRoot: root,
+  tier: "workspace" as const,
+  signal: new AbortController().signal,
+  jobs,
+});
 
 describe("read_file", () => {
   it("读文本并带行号", async () => {

@@ -12,7 +12,7 @@ import {
   openDb,
 } from "@hibot/store";
 import { createMockProvider, type LlmEvent, type LlmProvider } from "@hibot/llm";
-import type { PermissionTier } from "@hibot/tools";
+import { createJobService, type PermissionTier } from "@hibot/tools";
 import { buildApp } from "../src/app.js";
 import { createEventBus } from "../src/events.js";
 import { createLogger } from "../src/logger.js";
@@ -50,6 +50,7 @@ export function makeHost(options: HostOptions = {}) {
   // 用真实 logger 但静音：接线本身出错（比如字段序列化抛异常）测试会炸出来，
   // 又不会给每次跑测试攒一堆日志文件
   const logger = createLogger({ dir: join(dataDir, "logs"), level: "silent" });
+  const jobs = createJobService();
 
   const app = buildApp({
     token: TOKEN,
@@ -65,11 +66,27 @@ export function makeHost(options: HostOptions = {}) {
     defaultModel: "mock-model",
     model,
     logger,
+    jobs,
     workspaceRoot,
     tier: options.tier ?? "workspace",
   });
 
-  return { app, bus, sessions, messages, approvals, grants, audit, model, secrets, logger, db, workspaceRoot, dataDir };
+  return {
+    app,
+    bus,
+    sessions,
+    messages,
+    approvals,
+    grants,
+    audit,
+    model,
+    secrets,
+    logger,
+    jobs,
+    db,
+    workspaceRoot,
+    dataDir,
+  };
 }
 
 /** 按轮次返回固定事件序列的 provider：第 n 次 chat() 用 rounds[n]。 */

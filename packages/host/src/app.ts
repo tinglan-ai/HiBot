@@ -10,7 +10,7 @@ import {
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
-import type { PermissionTier } from "@hibot/tools";
+import type { JobService, PermissionTier } from "@hibot/tools";
 import type { EventBus } from "./events.js";
 import type { ModelRuntime } from "./model-runtime.js";
 import type { Logger } from "./logger.js";
@@ -35,6 +35,8 @@ export interface BuildAppOptions {
   model: ModelRuntime;
   /** 已脱敏、已轮转的宿主日志 */
   logger: Logger;
+  /** 后台命令服务。run_command 超过 5 秒会把命令交给它 */
+  jobs: JobService;
   /** 默认系统提示。真实产品里由 Agent 人格提供 */
   systemPrompt?: string;
   /** 工具能碰的文件边界与权限档位 */
@@ -50,8 +52,21 @@ const APPROVAL_WAIT_MS = 60 * 60 * 1000;
  * 拆出来的理由：单元测试可以直接 `app.request(...)`，不需要真的开端口。
  */
 export function buildApp(options: BuildAppOptions): Hono {
-  const { token, startedAt, version, bus, sessions, messages, approvals, grants, audit, defaultModel, model, logger } =
-    options;
+  const {
+    token,
+    startedAt,
+    version,
+    bus,
+    sessions,
+    messages,
+    approvals,
+    grants,
+    audit,
+    defaultModel,
+    model,
+    logger,
+    jobs,
+  } = options;
 
   /**
    * 这一次请求该用哪个 provider。
@@ -211,6 +226,7 @@ export function buildApp(options: BuildAppOptions): Hono {
           grants,
           audit,
           logger,
+          jobs,
           bus,
           workspaceRoot: options.workspaceRoot,
           tier: options.tier,

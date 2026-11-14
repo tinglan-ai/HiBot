@@ -11,7 +11,7 @@ import {
   migrate,
   openDb,
 } from "@hibot/store";
-import type { PermissionTier } from "@hibot/tools";
+import { createJobService, type PermissionTier } from "@hibot/tools";
 import { createMockProvider, createScriptedToolProvider, type LlmProvider } from "@hibot/llm";
 import { buildApp, newToken } from "./app.js";
 import { createEventBus } from "./events.js";
@@ -110,6 +110,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const secretBox = options.secretBox ?? createMemorySecretBox();
   const secrets = createSecretStore({ dataDir, box: secretBox });
   const model = createModelRuntime({ dataDir, secrets });
+  const jobs = createJobService();
 
   // 显式注入 > 环境变量脚本 > 用户在设置里配的模型
   const injected = options.provider ?? providerFromEnv();
@@ -125,6 +126,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     grants,
     audit,
     logger,
+    jobs,
     ...(injected ? { provider: injected } : {}),
     defaultModel: options.defaultModel ?? "mock-model",
     model,
@@ -162,6 +164,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     logger,
     async close() {
       logger.info("宿主正在关闭");
+      // 先把还在跑的命令杀掉：应用都退了，后台不该还有东西在改用户的文件
+      jobs.stopAll();
       bus.closeAll();
       await new Promise<void>((done) => server.close(() => done()));
       db.close();

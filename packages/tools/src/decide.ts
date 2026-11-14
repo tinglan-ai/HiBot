@@ -72,6 +72,14 @@ const FORBIDDEN: Array<[RegExp, string]> = [
   [/\bcertutil\b[^|]*-urlcache/i, "用 certutil 下载"],
 ];
 
+/**
+ * 每次都要人点头的工具。
+ *
+ * 删东西没有"顺手"这一说：即使在工作区内、即使参数一模一样，
+ * 也不该因为之前批准过一次就永远放行（《10-架构/04》§4.3「永不可记住」）。
+ */
+const REQUIRE_ALWAYS = new Set(["delete_path"]);
+
 function shellCommand(args: unknown): string | null {
   if (typeof args !== "object" || args === null) return null;
   const cmd = (args as Record<string, unknown>)["command"];
@@ -152,6 +160,10 @@ export function decide(input: DecideInput): Decision {
         }
       }
     }
+  }
+
+  if (REQUIRE_ALWAYS.has(tool.name)) {
+    candidate ??= ask(`${tool.name} 会删掉东西，需要你确认`, "tool.always_ask", null);
   }
 
   if (candidate !== null) {

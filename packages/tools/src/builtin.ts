@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { open, readdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
@@ -133,109 +132,82 @@ const RunCommandInput = z.object({
   timeoutMs: z.number().int().positive().max(600_000).optional().describe("超时毫秒，默认 60s"),
 });
 
-const MAX_CAPTURE_CHARS = 512_000;
+/**
+ * 5 秒窗口：绝大多数命令在这个时间内结束，同步返回的体验明显更好。
+ * 低于 3 秒会把正常的安装/构建误转后台，高于 10 秒用户会明显觉得"卡住了不能插话"（《10-架构/04》§2.14）。
+ */
+const AUTO_BACKGROUND_MS = 5_000;
+/** 轮询间隔：命令结束时多久能返回，取决于它 */
+const JOB_POLL_MS = 40;
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const runCommandTool: ToolDefinition<z.infer<typeof RunCommandInput>> = {
   name: "run_command",
-  description: "在本机执行一条 shell 命令并拿到输出。用于构建、查看状态、跑脚本；删除或破坏性操作需要用户确认。",
+  description:
+    "在本机执行一条 shell 命令并拿到输出。用于构建、查看状态、跑脚本；删除或破坏性操作需要用户确认。跑超过 5 秒的命令会自动转到后台。",
   inputSchema: RunCommandInput,
   capabilities: ["proc.exec"],
   minTier: "workspace",
   timeoutMs: 600_000,
   outputBudgetChars: 24_000,
   async execute(input, ctx): Promise<ToolResult> {
+    const jobs = ctx.jobs;
+    if (!jobs) throw new ToolError("BAD_ARGS", "宿主没有提供后台命令服务，无法执行命令");
+
     const cwd = resolveInWorkspace(ctx.workspaceRoot, input.cwd ?? ".");
-    const budget = this.outputBudgetChars;
-    const hardTimeout = this.timeoutMs;
-    const timeoutMs = input.timeoutMs ?? 60_000;
+    const timeoutMs = Math.min(input.timeoutMs ?? 60_000, this.timeoutMs);
     const startedAt = Date.now();
+    const job = jobs.start({ command: input.command, cwd, timeoutMs });
 
-    return await new Promise<ToolResult>((resolve) => {
-      const stdout: string[] = [];
-      const stderr: string[] = [];
-      let captured = 0;
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
+    let snapshot = job;
+    while (Date.now() - startedAt < AUTO_BACKGROUND_MS) {
+      await delay(JOB_POLL_MS);
+      if (ctx.signal.aborted) {
+        jobs.kill(job.id);
+        return { content: "（已被用户中断）", isError: true, meta: { durationMs: Date.now() - startedAt } };
+      }
+      snapshot = jobs.get(job.id) ?? snapshot;
+      if (snapshot.status !== "running") break;
+    }
+    snapshot = jobs.get(job.id) ?? snapshot;
 
-      const child = spawn(input.command, {
-        shell: true,
-        cwd,
-        windowsHide: true,
-        // Windows 没有进程组，靠 taskkill /T 收子进程；其它平台用 detached 建新组
-        detached: process.platform !== "win32",
-      });
-
-      const finish = (result: ToolResult): void => {
-        if (settled) return;
-        settled = true;
-        if (timer !== undefined) clearTimeout(timer);
-        resolve(result);
+    // 还在跑就交给调用方：回合不能为一个不知道要跑多久的命令停住
+    if (snapshot.status === "running") {
+      return {
+        content:
+          `命令 5 秒内没跑完，已转到后台（jobId=${job.id}）。\n` +
+          "用 read_process_output 读输出（带上次返回的 nextOffset 继续往后读）；不需要结果了就用 kill_process 停掉。",
+        meta: { durationMs: Date.now() - startedAt },
       };
+    }
 
-      const collect = (bucket: string[]) => (chunk: Buffer) => {
-        if (captured >= MAX_CAPTURE_CHARS) return;
-        const text = chunk.toString("utf8");
-        captured += text.length;
-        bucket.push(text);
-      };
+    const read = jobs.read(job.id, 0);
+    const raw = (read?.chunk ?? "").trim();
+    const body = raw === "" ? `（命令执行完毕，无输出，退出码 ${snapshot.exitCode ?? "null"}）` : raw;
+    const t = truncateOutput(body, this.outputBudgetChars);
 
-      child.stdout?.on("data", collect(stdout));
-      child.stderr?.on("data", collect(stderr));
+    const timedOut = snapshot.status === "timedOut";
+    const killed = snapshot.status === "killed";
+    const failed = snapshot.exitCode !== null && snapshot.exitCode !== 0;
+    const note = timedOut
+      ? `\n\n（超时 ${timeoutMs}ms，已终止。输出可能不完整）`
+      : killed
+        ? "\n\n（已被停止）"
+        : "";
 
-      const killTree = (): void => {
-        if (child.pid === undefined) return;
-        if (process.platform === "win32") {
-          spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
-        } else {
-          try {
-            process.kill(-child.pid, "SIGKILL");
-          } catch {
-            child.kill("SIGKILL");
-          }
-        }
-      };
-
-      timer = setTimeout(() => {
-        killTree();
-        const partial = renderOutput(stdout, stderr);
-        finish({
-          content: `${partial}\n\n（超时 ${timeoutMs}ms，已终止。输出可能不完整）`,
-          isError: true,
-          retryable: false,
-          meta: { durationMs: Date.now() - startedAt },
-        });
-      }, Math.min(timeoutMs, hardTimeout));
-
-      ctx.signal.addEventListener("abort", () => {
-        killTree();
-        finish({ content: "（已被用户中断）", isError: true, meta: { durationMs: Date.now() - startedAt } });
-      });
-
-      child.on("error", (err) => {
-        finish({ content: `命令没跑起来：${err.message}`, isError: true, meta: { durationMs: Date.now() - startedAt } });
-      });
-
-      child.on("close", (code) => {
-        const body = renderOutput(stdout, stderr);
-        const t = truncateOutput(body, budget);
-        finish({
-          content: t.content === "" ? `（命令执行完毕，无输出，退出码 ${code ?? "null"}）` : t.content,
-          isError: code !== 0,
-          truncated: t.truncated,
-          meta: { ...(code !== null ? { exitCode: code } : {}), durationMs: Date.now() - startedAt, totalChars: t.totalChars },
-          retryable: code === null,
-        });
-      });
-    });
+    return {
+      content: `${t.content}${note}`,
+      isError: timedOut || killed || failed,
+      truncated: t.truncated,
+      retryable: false,
+      meta: {
+        ...(snapshot.exitCode !== null ? { exitCode: snapshot.exitCode } : {}),
+        durationMs: Date.now() - startedAt,
+        totalChars: t.totalChars,
+      },
+    };
   },
 };
-
-function renderOutput(stdout: string[], stderr: string[]): string {
-  const out = stdout.join("");
-  const err = stderr.join("");
-  if (err === "") return out.trim();
-  if (out === "") return err.trim();
-  return `${out.trim()}\n\n[stderr]\n${err.trim()}`;
-}
 
 export const BUILTIN_TOOLS: readonly ToolDefinition[] = [readFileTool, listDirTool, runCommandTool];

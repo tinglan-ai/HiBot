@@ -4,6 +4,7 @@ import {
   fingerprint,
   getTool,
   toOpenAiTools,
+  type JobService,
   type PermissionTier,
   type ToolResult,
 } from "@hibot/tools";
@@ -30,6 +31,7 @@ export interface RunTurnDeps {
   grants: GrantsRepo;
   audit: AuditRepo;
   logger: Logger;
+  jobs: JobService;
   bus: EventBus;
   /** 工具的工作区边界与权限档位 */
   workspaceRoot: string;
@@ -426,6 +428,7 @@ async function runOneTool(
       workspaceRoot: deps.workspaceRoot,
       tier: deps.tier,
       signal,
+      jobs: deps.jobs,
     });
     return finish(
       result,
@@ -478,6 +481,10 @@ function summarize(result: ToolResult): string {
     return first.slice(0, 200);
   }
   if (result.meta?.exitCode !== undefined) return `退出码 ${result.meta.exitCode}`;
-  const lines = result.content.split("\n").length;
-  return `${lines} 行输出`;
+
+  // 短结果直接给原文：写文件返回的「已覆盖 notes.md（+2 −1 行）」正是用户想看的那句话，
+  // 一律换成「2 行输出」等于把信息扔了
+  const text = result.content.trim();
+  if (text.length > 0 && text.length <= 200) return text;
+  return `${text.split("\n").length} 行输出`;
 }

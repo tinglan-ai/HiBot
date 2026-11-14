@@ -58,12 +58,49 @@ export interface ToolResult {
   truncated?: boolean;
 }
 
+export type JobStatus = "running" | "exited" | "killed" | "timedOut";
+
+export interface JobSnapshot {
+  id: string;
+  command: string;
+  cwd: string;
+  startedAt: number;
+  status: JobStatus;
+  exitCode: number | null;
+  outputChars: number;
+  truncated: boolean;
+}
+
+export interface JobRead {
+  snapshot: JobSnapshot;
+  /** 从请求的 offset 开始的增量 */
+  chunk: string;
+  nextOffset: number;
+}
+
+/**
+ * 后台命令服务。
+ *
+ * 为什么由宿主注入而不是工具自己 new 一个：进程的生命周期必须和宿主一致——
+ * 宿主关掉时要把还挂着的命令全杀掉，工具层做不到这件事（它不知道应用什么时候关）。
+ */
+export interface JobService {
+  start(input: { command: string; cwd: string; timeoutMs?: number }): JobSnapshot;
+  get(id: string): JobSnapshot | null;
+  read(id: string, offset?: number): JobRead | null;
+  kill(id: string): boolean;
+  list(): JobSnapshot[];
+  stopAll(): void;
+}
+
 export interface ToolContext {
   /** 工作区根。所有相对路径以此为基准，越界要审批 */
   workspaceRoot: string;
   /** 当前生效的档位快照，运行中不变 */
   tier: PermissionTier;
   signal: AbortSignal;
+  /** 后台命令服务。没有它时 run_command 只能同步跑（测试里可以省略） */
+  jobs?: JobService;
 }
 
 export interface ToolDefinition<TInput = unknown> {

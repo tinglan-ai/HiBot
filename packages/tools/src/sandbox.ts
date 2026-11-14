@@ -102,6 +102,24 @@ export function assertReadable(workspaceRoot: string, rawPath: string): string {
   return p;
 }
 
+/**
+ * 写类工具的准入检查。
+ *
+ * 与 assertReadable 的区别不是"多查了什么"，而是**必须查越界**：
+ * 读错位置最多是信息泄漏，写错位置是数据损坏。所以这里先判 realpath 后的归属，
+ * 再判禁读目录（.git 里写一个文件能让仓库处于奇怪状态）。
+ */
+export function assertWritable(workspaceRoot: string, rawPath: string): string {
+  const p = resolveInWorkspace(workspaceRoot, rawPath);
+  if (!isInside(workspaceRoot, p)) {
+    throw new ToolError("PATH_OUTSIDE", `这个路径在工作区外：${p}`);
+  }
+  if (hitsDenyDir(p)) {
+    throw new ToolError("PATH_DENIED", `这个目录不允许写入：${p}`);
+  }
+  return p;
+}
+
 export function isFile(p: string): boolean {
   try {
     return statSync(p).isFile();
