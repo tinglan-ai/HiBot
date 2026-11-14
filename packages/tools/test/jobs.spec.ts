@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readProcessOutputTool } from "../src/builtin-jobs.js";
 import { createJobService } from "../src/jobs.js";
 import type { JobSnapshot, JobService, JobStatus } from "../src/types.js";
 
@@ -203,5 +204,21 @@ describe("后台作业", () => {
       /工作目录不存在/,
     );
     expect(jobs.list()).toEqual([]);
+  });
+
+  it("读输出超过预算就截断：一次 read 不能把整个缓冲塞进上下文", async () => {
+    const manager = makeManager();
+    const job = manager.start({ command: run("process.stdout.write('x'.repeat(30000))"), cwd: dir });
+    await waitFor(() => manager.get(job.id)?.status !== "running", "等命令输出完");
+
+    const result = await readProcessOutputTool.execute(
+      { jobId: job.id, offset: 0 },
+      { workspaceRoot: dir, tier: "workspace", signal: new AbortController().signal, jobs: manager },
+    );
+
+    expect(result.truncated).toBe(true);
+    // 预算 1.6 万 + 省略提示 + 状态前缀与继续读的尾巴，留一点余量
+    expect(result.content.length).toBeLessThan(17_000);
+    expect(result.content).toContain("省略");
   });
 });

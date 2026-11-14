@@ -60,5 +60,16 @@ export function createSessionsRepo(db: Db) {
     touch(id: string): void {
       runStatement(db, "UPDATE sessions SET updated_at = ? WHERE id = ?", Date.now(), id);
     },
+
+    /**
+     * 改标题。只写 title，**不动 updated_at**。
+     *
+     * 列表按 updated_at 排序，而"改了名字"不是"这个会话刚被聊过"。
+     * 连带 touch 的话，把三个月前的旧对话改个名就会把它顶到最前面，
+     * 用户想找的是"最近聊过的"，不是"最近改过名的"。
+     */
+    rename(id: string, title: string): void {
+      runStatement(db, "UPDATE sessions SET title = ? WHERE id = ?", title, id);
+    },
   };
 }

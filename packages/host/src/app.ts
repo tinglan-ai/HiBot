@@ -67,6 +67,27 @@ export interface BuildAppOptions {
 /** 审批等不到决定时的兜底（与 turn.ts 的 TTL 一致） */
 const APPROVAL_WAIT_MS = 60 * 60 * 1000;
 
+/** 自动标题最多取这么多字：够认出话题，又不至于把半条消息塞进列表 */
+const AUTO_TITLE_MAX_CHARS = 30;
+
+/** 会话没有标题时界面上的占位文案。自动标题遇到它就当"还没起名" */
+const UNTITLED_SESSION = "新对话";
+
+/** 任务被清理后的统一说法（列表只留最近 20 个结束的 job） */
+const JOB_NOT_FOUND_DETAIL = "找不到这个后台任务，它可能已经结束并被清理了。";
+
+/**
+ * 用第一条消息当会话标题。
+ *
+ * 空白先归一化再截：列表只显示一行，留着换行等于把后半截塞进看不见的地方；
+ * 反过来先截再归一，截断点上的换行会留成尾巴空格。
+ * 按码点切而不是 slice(0, 30)：emoji 占两个 UTF-16 单元，硬切会切出半个代理对。
+ */
+function autoTitleFrom(text: string): string {
+  const flat = text.trim().replace(/\s+/g, " ");
+  return Array.from(flat).slice(0, AUTO_TITLE_MAX_CHARS).join("").trimEnd();
+}
+
 /** 重名靠数据库唯一索引兜住——先查一遍再插会在并发下漏掉（"两个都查了都没有"） */
 function isUniqueViolation(error: unknown): boolean {
   return error instanceof Error && /UNIQUE constraint failed/.test(error.message);
@@ -137,14 +158,17 @@ export function buildApp(options: BuildAppOptions): Hono {
   const app = new Hono();
 
   /** 正在等用户决定的审批：id → resolve 函数。决定后由 decide 路由唤醒。 */
-  const waiters = new Map<string, (v: "once" | "always" | "deny") => void>();
+  const waiters = new Map<string, (v: "once" | "always" | "deny" | "aborted") => void>();
 
   /** 正在跑的回合：会话 id → 取消器。用户点"停止"时中断，信号会一路传到命令执行。 */
   const running = new Map<string, AbortController>();
 
-  function awaitApproval(approvalId: string, signal: AbortSignal): Promise<"once" | "always" | "deny"> {
+  function awaitApproval(
+    approvalId: string,
+    signal: AbortSignal,
+  ): Promise<"once" | "always" | "deny" | "aborted"> {
     return new Promise((resolve) => {
-      const settle = (v: "once" | "always" | "deny"): void => {
+      const settle = (v: "once" | "always" | "deny" | "aborted"): void => {
         if (!waiters.has(approvalId)) return;
         waiters.delete(approvalId);
         clearTimeout(timer);
@@ -155,8 +179,9 @@ export function buildApp(options: BuildAppOptions): Hono {
         settle("deny");
       }, APPROVAL_WAIT_MS);
       waiters.set(approvalId, settle);
-      if (signal.aborted) settle("deny");
-      else signal.addEventListener("abort", () => settle("deny"), { once: true });
+      // 中断不是"用户拒绝"：交给上层把审批记成超时，而不是伪造一次否决
+      if (signal.aborted) settle("aborted");
+      else signal.addEventListener("abort", () => settle("aborted"), { once: true });
     });
   }
 
@@ -527,6 +552,14 @@ export function buildApp(options: BuildAppOptions): Hono {
       );
     }
 
+    // 第一条消息顺手当标题：列表里一排"新对话"时，用户只能靠逐个点进去认。
+    // 只填空标题——用户自己起过的名字，或上一次已经自动起过的，都不覆盖。
+    if (session.title === null || session.title.trim() === "" || session.title === UNTITLED_SESSION) {
+      const title = autoTitleFrom(parsed.data.text);
+      // 纯空白消息（" "）过得了 min(1)，给它一个空标题还不如不给
+      if (title !== "") sessions.rename(sessionId, title);
+    }
+
     const controller = new AbortController();
     running.set(sessionId, controller);
     try {
@@ -574,6 +607,54 @@ export function buildApp(options: BuildAppOptions): Hono {
       if (running.get(sessionId) === controller) running.delete(sessionId);
     }
   });
+
+  // ── 后台任务 ────────────────────────────────────────────────
+  // run_command 超过 5 秒会转成后台 job。这三个接口回答用户三个问题：
+  // 还在跑吗、输出到哪了、能不能停。
+
+  /**
+   * 任务列表。
+   *
+   * 已结束的也列出来（服务里只保留最近 20 个）：刚退出的那个最需要被看到一次输出，
+   * 列表里立刻消失等于让用户永远失去它的结果。
+   */
+  app.get(`${API_PREFIX}/jobs`, (c) => c.json({ jobs: jobs.list() }));
+
+  /**
+   * 读任务输出（增量）。
+   *
+   * offset 是"上次读到的字符位置"：
+   * - 非法值退 0 而不是 400——客户端把游标弄坏了，返回全量它能自己恢复，报错只会让它卡死；
+   * - 越界钳到当前输出末尾——原样返回的话 nextOffset 会停在越界值，客户端再也拿不到新输出。
+   */
+  app.get(`${API_PREFIX}/jobs/:id`, (c) => {
+    const id = c.req.param("id");
+    const snapshot = jobs.get(id);
+    if (!snapshot) {
+      return c.json(makeProblem("NOT_FOUND", { detail: JOB_NOT_FOUND_DETAIL }), 404);
+    }
+
+    const rawOffset = Number(c.req.query("offset") ?? 0);
+    const offset = Number.isFinite(rawOffset)
+      ? Math.min(Math.max(Math.trunc(rawOffset), 0), snapshot.outputChars)
+      : 0;
+
+    const output = jobs.read(id, offset);
+    // get 与 read 之间任务可能刚好被清理（结束的只留最近 20 个）。这时按不存在处理，
+    // 而不是返回一个 snapshot 都拼不出来的空对象。
+    if (!output) {
+      return c.json(makeProblem("NOT_FOUND", { detail: JOB_NOT_FOUND_DETAIL }), 404);
+    }
+    return c.json(output);
+  });
+
+  /**
+   * 停止任务。
+   *
+   * 幂等：已经结束（或根本没这个 id）返回 killed=false，不当错误。
+   * "停止"按钮被点两下、或者任务恰好在点击前自己退出了，都是常态。
+   */
+  app.post(`${API_PREFIX}/jobs/:id/kill`, (c) => c.json({ killed: jobs.kill(c.req.param("id")) }));
 
   // ── 模型设置 ────────────────────────────────────────────────
   // 三个接口都不返回明文密钥：界面只能看到"配没配"和尾号（《05》§3）。
@@ -708,6 +789,13 @@ export function buildApp(options: BuildAppOptions): Hono {
         makeProblem("APPROVAL_EXPIRED", { detail: "这条审批对应的操作已经不在运行了。" }),
         409,
       );
+    }
+
+    // 先把状态落到终态，再唤醒回合：两个同时到达的 decide 只有一个能过 CAS（WHERE status='pending'），
+    // 否则用户会看到两次"成功"，实际只有一次生效。turn 里那次 decide 变成幂等 no-op。
+    const decided = approvals.decide(id, parsed.data.decision);
+    if (!decided || decided.status === "pending") {
+      return c.json(makeProblem("APPROVAL_ALREADY_DECIDED", { detail: "这条审批已经被处理过了。" }), 409);
     }
 
     waiter(parsed.data.decision);

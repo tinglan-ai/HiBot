@@ -436,6 +436,36 @@ describe("中断回合", () => {
     db.close();
   });
 
+  it("等审批时点停止：审批记成超时，不伪造一次拒绝", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-abort", "delete_path", { path: "keep.txt" }),
+      textEvents("不该走到这里"),
+    ]);
+    const { app, bus, approvals, db } = makeHost({ provider });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+    const sessionId = await createSession(app);
+
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "删掉 keep.txt", clientMessageId: "ab-1" }),
+    });
+    await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+    const approvalId = approvalIdOf(events.join(""));
+
+    const stopped = await app.request(`/v1/sessions/${sessionId}/interrupt`, {
+      method: "POST",
+      headers: auth,
+    });
+    expect(await stopped.json()).toEqual({ aborted: true });
+    await pending;
+
+    // 用户点的是"停止"：历史里是超时，不是"我拒绝过"
+    expect(approvals.get(approvalId)?.status).toBe("expired");
+    db.close();
+  });
+
   it("没有回合在跑时中断是幂等的，不报错", async () => {
     const { app, db } = makeHost();
     const sessionId = await createSession(app);

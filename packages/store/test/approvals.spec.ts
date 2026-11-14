@@ -95,6 +95,23 @@ describe("审批历史", () => {
   });
 });
 
+describe("expire（中断回合）", () => {
+  it("只把 pending 转成 expired，已决定的不会被改写", () => {
+    const { db, session, approvals } = setup();
+    const pending = addApproval(approvals, session.id);
+    const decided = addApproval(approvals, session.id, { toolName: "fs.read" });
+    approvals.decide(decided.id, "deny");
+
+    expect(approvals.expire(pending.id, 999)).toBe(true);
+    expect(approvals.get(pending.id)?.status).toBe("expired");
+    expect(approvals.get(pending.id)?.decidedAt).toBe(999);
+    // 已经是终态的不动：中断不该把一次真正的拒绝改成超时
+    expect(approvals.expire(decided.id)).toBe(false);
+    expect(approvals.get(decided.id)?.status).toBe("denied");
+    db.close();
+  });
+});
+
 describe("expireAllPending（进程启动清理）", () => {
   it("把所有 pending 转成 expired，已经决定的不动", () => {
     const { db, session, approvals } = setup();

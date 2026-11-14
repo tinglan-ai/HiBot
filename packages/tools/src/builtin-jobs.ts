@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { truncateOutput } from "./truncate.js";
 import { ToolError, type ToolDefinition, type ToolResult } from "./types.js";
 
 /**
@@ -45,12 +46,19 @@ export const readProcessOutputTool: ToolDefinition<z.infer<typeof ReadProcessOut
             ? "已被停止"
             : `已结束（退出码 ${snapshot.exitCode ?? "unknown"}）`;
 
-    const body = read.chunk === "" ? "（这段时间没有新输出）" : read.chunk;
+    // 必须在这里截断：jobs 的缓冲上限是 25.6 万字符，一次 read(offset=0)
+    // 就能把整个缓冲塞进上下文、消息表和下一轮请求。声明了 outputBudgetChars 不算数，
+    // 执行器不会替每个工具自动应用它。
+    const t = truncateOutput(
+      read.chunk === "" ? "（这段时间没有新输出）" : read.chunk,
+      this.outputBudgetChars,
+    );
     const tail = snapshot.status === "running" ? `\n\n[仍有可能继续输出。下次带 offset=${read.nextOffset} 继续读]` : "";
     return {
-      content: `[${status}]\n${body}${tail}`,
+      content: `[${status}]\n${t.content}${tail}`,
       isError: snapshot.status === "timedOut",
       meta: { totalChars: snapshot.outputChars },
+      truncated: t.truncated,
     };
   },
 };

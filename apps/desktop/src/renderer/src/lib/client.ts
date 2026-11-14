@@ -7,6 +7,8 @@ import {
   type DomainEvent,
   type GrantSummary,
   type HealthResponse,
+  type JobOutput,
+  type JobSummary,
   type ModelSettings,
   type ModelTestResult,
   type PersonaVersion,
@@ -38,7 +40,14 @@ export interface HibotClient {
   listPersonaVersions(agentId: string): Promise<PersonaVersion[]>;
   /** 回滚到某一版；回滚本身也记一版，所以滚错了还能滚回来 */
   rollbackPersona(agentId: string, versionId: number): Promise<AgentSummary>;
-  listSessions(): Promise<SessionSummary[]>;
+  /** 会话列表。传 agentId 只看这个 Bot 的——「对话」面板要的是当前同事的对话，不是全部 */
+  listSessions(agentId?: string): Promise<SessionSummary[]>;
+  /** 后台任务。面板打开时轮询；关掉面板就不再拉 */
+  listJobs(): Promise<JobSummary[]>;
+  /** 从 offset 开始读增量输出；offset 传上一次的 nextOffset */
+  readJob(jobId: string, offset?: number): Promise<JobOutput>;
+  /** 停止任务。幂等：已经结束的返回 false */
+  killJob(jobId: string): Promise<boolean>;
   createSession(agentId: string, title?: string): Promise<SessionSummary>;
   listMessages(sessionId: string): Promise<MessageView[]>;
   sendMessage(sessionId: string, text: string, clientMessageId: string): Promise<void>;
@@ -235,8 +244,25 @@ export function createClient(origin: string, token: string): HibotClient {
       return body.agent;
     },
 
-    async listSessions() {
-      const r = await json<{ sessions: SessionSummary[] }>("/v1/sessions");
+    async listJobs() {
+      const body = await json<{ jobs: JobSummary[] }>("/v1/jobs");
+      return body.jobs;
+    },
+
+    async readJob(jobId, offset = 0) {
+      return await json<JobOutput>(`/v1/jobs/${encodeURIComponent(jobId)}?offset=${offset}`);
+    },
+
+    async killJob(jobId) {
+      const body = await json<{ killed: boolean }>(`/v1/jobs/${encodeURIComponent(jobId)}/kill`, {
+        method: "POST",
+      });
+      return body.killed;
+    },
+
+    async listSessions(agentId) {
+      const query = agentId === undefined ? "" : `?agentId=${encodeURIComponent(agentId)}`;
+      const r = await json<{ sessions: SessionSummary[] }>(`/v1/sessions${query}`);
       return r.sessions;
     },
 

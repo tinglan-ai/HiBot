@@ -148,6 +148,36 @@ body {
   outline-offset: -2px;
 }
 
+/*
+ * 顶栏的「对话」入口：Bot 名旁边显示当前会话标题。
+ *
+ * 自己限宽 + 省略号，是总宽度不够时唯一能让步的那个：右边的「需要你」「设置」
+ * 是固定文案且必须一直在，标题却是可以截的。
+ */
+/* 两段选择器：.btn--sm 定义在文件靠后处，单写 .topbar__sessions 会被它的 28px 高度覆盖 */
+.btn.topbar__sessions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 200px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 var(--space-2);
+  -webkit-app-region: no-drag;
+}
+
+.topbar__sessions-label {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+}
+
+.topbar__sessions-title {
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pill {
   display: inline-flex;
   align-items: center;
@@ -709,6 +739,8 @@ body {
 
 .topbar__actions {
   display: flex;
+  /* 不参与压缩：左边涨出一个长会话标题时，这里三个按钮不能被挤成半个 */
+  flex: 0 0 auto;
   align-items: center;
   gap: var(--space-2);
   /* 顶栏整条是拖拽区，按钮得自己开口，否则点下去只会拖窗口 */
@@ -885,6 +917,82 @@ body {
 }
 
 .archived__meta {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 「对话」面板（同一个 Bot 的多个会话） ---------- */
+/* 会话行只有标题 + 状态 + 时间，480px 就够；再宽反而让人以为一行里还有别的信息 */
+.settings__panel--sessions {
+  max-width: 480px;
+}
+
+.sessions__head {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--space-3);
+}
+
+/*
+ * 一行一个会话：标题吃掉剩余宽度，时间永远完整——和左栏是同一套口径，
+ * 用户刚在左栏见过「3 分钟前」，这里不该换成另一种写法。
+ */
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out-quint);
+}
+
+/* 当前项不跟着 hover 变成灰底：那样"当前"的高亮会闪掉，和左栏一样用 :not 排掉 */
+.session-row:hover:not(.session-row--current) {
+  background: var(--color-hover);
+}
+
+.session-row:focus-visible {
+  outline: 2px solid var(--brand-400);
+  outline-offset: -2px;
+}
+
+/* 当前这一项靠品牌色的边框和一层淡底，和左栏选中态的"只变底色"区分开：
+   面板里每行都有边框，不给边框上色的话"当前"这两个字是唯一的线索，扫视时太弱 */
+.session-row--current {
+  border-color: var(--color-brand-solid);
+  background: color-mix(in srgb, var(--brand-500) 10%, var(--color-surface));
+  color: var(--color-text-primary);
+}
+
+.session-row__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row__now {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--brand-500) 16%, transparent);
+  color: var(--color-brand-solid);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+.session-row__meta {
   flex: 0 0 auto;
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
@@ -1342,4 +1450,99 @@ body {
 .bot-confirm__actions {
   display: flex;
   gap: var(--space-2);
+}
+
+
+/* ---------- 后台任务面板 ---------- */
+.settings__panel--jobs {
+  max-width: 680px;
+}
+
+.jobs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.job {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+}
+
+.job__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.job__status {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+}
+
+.job__status--running { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+.job__status--killed { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+.job__status--timedOut { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+
+/* 命令可能上千字：一行省略，完整内容放 title，别把列表撑爆 */
+.job__command {
+  display: block;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.job__meta {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.job__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: 2px;
+}
+
+.job__output-wrap {
+  margin-top: var(--space-3);
+}
+
+.job__output-head {
+  margin-bottom: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.job__output {
+  max-height: 220px;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 后台任务的数字徽标和「需要你」同款：按钮自己开定位，徽标才贴得住 */
+.topbar__jobs {
+  position: relative;
 }

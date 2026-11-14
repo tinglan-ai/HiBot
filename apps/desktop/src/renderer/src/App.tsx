@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import type { AgentSummary, ApprovalSummary, GrantSummary, PersonaVersion } from "@hibot/protocol";
+import type {
+  AgentSummary,
+  ApprovalSummary,
+  GrantSummary,
+  JobSummary,
+  PersonaVersion,
+  SessionSummary,
+} from "@hibot/protocol";
 import {
   BOT_EMOJIS,
   BOT_TIER_OPTIONS,
@@ -17,6 +24,7 @@ import {
   isDecided,
 } from "./lib/approvals.js";
 import { keyLabel, validateModelForm, type ModelFormErrors, type ModelFormValues } from "./lib/settings.js";
+import { sessionTitle } from "./lib/sessions.js";
 import { formatArchivedAt, formatGrantExpiry, formatLastActive } from "./lib/time.js";
 import {
   chatReducer,
@@ -110,6 +118,17 @@ export function App(): React.JSX.Element {
   // 发送状态绑在会话上：切到别的 Bot 时按钮不能还挂着"停止"，那是上一个 Bot 的回合
   const [sendingFor, setSendingFor] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // 「对话」面板：同一个 Bot 下的多个会话（一个话题一个），false = 面板关着
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  // 后台任务：面板关着也要 5 秒拉一次，否则用户发现不了"它还在跑"
+  const [jobs, setJobs] = useState<JobSummary[]>([]);
+  const [jobsOpen, setJobsOpen] = useState(false);
+  // 点了停止、进程还没退出的任务：按钮要显示"停止中"，不能让人连点
+  const [stoppingJobs, setStoppingJobs] = useState<ReadonlySet<string>>(() => new Set());
+  // 当前会话对象。顶栏那个按钮要显示标题，而 agent.sessionId 只是一个 id：
+  // 新建和从面板切换时手里有对象，只有按 agent.sessionId 恢复时先是 null（标题兜底「新对话」，
+  // 打开一次面板就会按列表校正）
+  const [currentSession, setCurrentSession] = useState<SessionSummary | null>(null);
   // null = 弹层关着。编辑要带上那一条 Agent，新建不需要目标
   const [botFormTarget, setBotFormTarget] = useState<BotFormTarget | null>(null);
   // 「需要你」面板：跨会话的待审批 + 已记住的授权。放在 App 里而不是面板里，
@@ -146,30 +165,36 @@ export function App(): React.JSX.Element {
    */
   const pendingSendRef = useRef<{ text: string; id: string } | null>(null);
 
+  // 左栏、顶栏、对话面板都读这一条：派生值，不另存一份 state，否则要多处手工同步
+  const currentAgent = agents.find((a) => a.id === currentAgentId) ?? null;
+
   /**
-   * 选中一个 Bot：有会话就直接用，没有就现场建一个，然后载入历史。
-   * 会话在"选中时"建而不是启动时批量建——新建的 Bot 用户可能永远不聊，省一堆空会话。
+   * 载入一个已经存在的会话：切 ref、拉历史与审批、dispatch reset。
+   *
+   * seq 由调用方占用后传进来，不在这里自增：selectAgent 要先建会话才有的可载入，
+   * 而建会话要走一次网络。递增放在这里的话，那段窗口里用户点的下一个 Bot
+   * 会被这次迟到的载入挤掉——最后写进界面的反而是先点的那一个。
    */
-  const selectAgent = useCallback(
-    async (agent: AgentSummary) => {
-      const seq = (loadSeqRef.current += 1);
+  const loadSession = useCallback(
+    async (agent: AgentSummary, sid: string, seq: number, session: SessionSummary | null) => {
+      if (seq !== loadSeqRef.current) return;
       setCurrentAgentId(agent.id);
+      // null 表示只拿到了 id（按 agent.sessionId 恢复），标题先兜底，开关一次面板就校正
+      setCurrentSession(session);
+      // 本地那条 Bot 的"当前会话"跟着走：不跟着走的话，点回左栏同一个 Bot 会跳回上一个会话，
+      // 用户刚做的切换等于没发生（宿主那份只在建会话时更新，指望不上）
+      setAgents((list) => list.map((a) => (a.id === agent.id ? { ...a, sessionId: sid } : a)));
+      activeSessionRef.current = sid;
+      setSessionId(sid);
+      // 先清空再拉：拉取要几百毫秒，这期间界面不能还挂着上一个会话的内容。
+      // 更糟的是拉取失败时旧内容会一直留着，而事件和发送已经指向新会话——
+      // 用户看到"顶栏是新 Bot、正文是旧 Bot"，会以为数据串了。
+      dispatch({ type: "reset", messages: [], approvals: [] });
       try {
-        const sid = agent.sessionId ?? (await client.createSession(agent.id, "新对话")).id;
-        // 记下刚建的会话：再点回这个 Bot 不该又建一个新的。
-        // 活跃时间也一起记上：宿主那份只在建会话时更新，刚聊完却写"还没聊过"是假话
-        if (agent.sessionId === null) {
-          setAgents((list) =>
-            list.map((a) => (a.id === agent.id ? { ...a, sessionId: sid, lastActiveAt: Date.now() } : a)),
-          );
-        }
-        if (seq !== loadSeqRef.current) return;
-        activeSessionRef.current = sid;
-        setSessionId(sid);
         const [messages, approvals] = await Promise.all([
           client.listMessages(sid),
           // 应用重启后审批记录还在库里，切回来要让用户看到"还等你点头"
-          client.listApprovals(sid).catch(() => [] as ApprovalView[]),
+          client.listApprovals(sid).catch((): ApprovalView[] => []),
         ]);
         if (seq !== loadSeqRef.current) return;
         dispatch({ type: "reset", messages, approvals });
@@ -188,6 +213,41 @@ export function App(): React.JSX.Element {
       }
     },
     [client],
+  );
+
+  /**
+   * 选中一个 Bot：有会话就直接载入，没有就现场建一个。
+   * 会话在"选中时"建而不是启动时批量建——新建的 Bot 用户可能永远不聊，省一堆空会话。
+   */
+  const selectAgent = useCallback(
+    async (agent: AgentSummary) => {
+      const seq = (loadSeqRef.current += 1);
+      setCurrentAgentId(agent.id);
+      if (agent.sessionId === null) {
+        // 建会话要等一次网络往返：这段窗口里不能让回车把消息发到上一个 Bot
+        activeSessionRef.current = null;
+        setSessionId(null);
+      }
+      if (agent.sessionId !== null) {
+        await loadSession(agent, agent.sessionId, seq, null);
+        return;
+      }
+      try {
+        const created = await client.createSession(agent.id, "新对话");
+        // 先记下刚建的会话再载入：这次载入可能已经被下一次点击作废，
+        // 但会话确实建出来了，不记的话下次点回这个 Bot 会再建一个空会话。
+        // 活跃时间也一起记上：宿主那份只在建会话时更新，刚聊完却写"还没聊过"是假话
+        setAgents((list) =>
+          list.map((a) =>
+            a.id === agent.id ? { ...a, sessionId: created.id, lastActiveAt: Date.now() } : a,
+          ),
+        );
+        await loadSession(agent, created.id, seq, created);
+      } catch (error) {
+        if (seq === loadSeqRef.current) dispatch({ type: "error", message: errorText(error) });
+      }
+    },
+    [client, loadSession],
   );
 
   // 1) 健康探测 + 拉 Bot 列表 + 载入第一个 Bot 的会话
@@ -267,6 +327,8 @@ export function App(): React.JSX.Element {
       }
       setCurrentAgentId(null);
       setSessionId(null);
+      // 会话对象也要跟着清：否则顶栏那个「对话」按钮还写着刚归档掉那个 Bot 的标题
+      setCurrentSession(null);
       activeSessionRef.current = null;
       dispatch({ type: "reset", messages: [] });
     },
@@ -307,8 +369,8 @@ export function App(): React.JSX.Element {
    */
   const refreshApprovals = useCallback(async () => {
     const [nextPending, nextGrants] = await Promise.all([
-      client.listPendingApprovals().catch(() => [] as ApprovalSummary[]),
-      client.listGrants().catch(() => [] as GrantSummary[]),
+      client.listPendingApprovals().catch((): ApprovalSummary[] => []),
+      client.listGrants().catch((): GrantSummary[] => []),
     ]);
     setPending(nextPending);
     setGrants(nextGrants);
@@ -318,6 +380,35 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     void refreshApprovals();
   }, [refreshApprovals]);
+
+  /**
+   * 后台任务轮询。
+   *
+   * 任务状态没有事件可订阅，只能拉：面板关着 5 秒一次（徽标要能自己亮起来），
+   * 开着 2 秒一次（盯着输出时得像个活的）。只拉列表、不读输出——
+   * 每条任务的输出在用户点开时才按 offset 追，不给一堆已结束的任务做空轮询。
+   */
+  useEffect(() => {
+    let cancelled = false;
+    const tick = async (): Promise<void> => {
+      const list = await client.listJobs().catch(() => null);
+      if (cancelled || list === null) return;
+      setJobs(list);
+      // 已经不在跑的任务从"停止中"里摘掉：按钮状态跟着真实状态走
+      setStoppingJobs((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        for (const job of list) if (job.status !== "running") next.delete(job.id);
+        return next.size === prev.size ? prev : next;
+      });
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), jobsOpen ? 2_000 : 5_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [client, jobsOpen]);
 
   /**
    * 重拉当前会话。
@@ -336,8 +427,10 @@ export function App(): React.JSX.Element {
     try {
       const [messages, approvals] = await Promise.all([
         client.listMessages(sid),
-        client.listApprovals(sid).catch(() => [] as ApprovalView[]),
+        client.listApprovals(sid).catch((): ApprovalView[] => []),
       ]);
+      // 拉取期间用户可能切走了：迟到的旧会话历史不能整屏盖掉新会话
+      if (activeSessionRef.current !== sid) return;
       dispatch({ type: "reset", messages, approvals, seqReset: true });
     } catch (error) {
       dispatch({ type: "error", message: errorText(error) });
@@ -394,6 +487,7 @@ export function App(): React.JSX.Element {
   }, [state.messages]);
 
   const sending = sessionId !== null && sendingFor === sessionId;
+  const runningJobs = jobs.filter((job) => job.status === "running").length;
   // 一个 Bot 都不剩（把最后一个归档掉了）：主区域要说清下一步，别继续吊着"跟 HiBot 说点什么"
   const noBot = agents.length === 0 && conn === "online";
 
@@ -441,6 +535,7 @@ export function App(): React.JSX.Element {
 
   // 引用稳定：面板靠它挂 Esc 监听，App 每来一个 token 都重渲染，重挂监听没有意义
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const closeJobs = useCallback(() => setJobsOpen(false), []);
   const closeApprovals = useCallback(() => setApprovalsOpen(false), []);
 
   /**
@@ -475,6 +570,70 @@ export function App(): React.JSX.Element {
   );
   const closeBotForm = useCallback(() => setBotFormTarget(null), []);
 
+  const closeSessions = useCallback(() => setSessionsOpen(false), []);
+
+  /**
+   * 切到某个已有会话。
+   *
+   * 先关面板再载入：载入失败的红字属于对话区，被面板压着就没人看得到；
+   * 而"点了还没换"那一小段里对话区仍留着上一个会话的内容，和切换 Bot 是同一表现。
+   */
+  const switchSession = useCallback(
+    (session: SessionSummary) => {
+      setSessionsOpen(false);
+      if (currentAgent === null) return;
+      const seq = (loadSeqRef.current += 1);
+      void loadSession(currentAgent, session.id, seq, session);
+    },
+    [currentAgent, loadSession],
+  );
+
+  /**
+   * 在面板里新建对话。
+   *
+   * 成功返回 null（面板据此收起来），失败把人话留在面板里：宿主离线、Bot 刚被归档
+   * 这类原因和对话内容无关，甩到消息区只会让人以为聊天坏了。
+   */
+  const newSession = useCallback(async (): Promise<string | null> => {
+    if (currentAgent === null) return "还没选中 Bot";
+    // 先占 seq：建会话要走网络，这段窗口里用户要是点了别的会话，这次新建就该让位
+    const seq = (loadSeqRef.current += 1);
+    // 建会话要等一次网络往返。这段窗口里如果用户直接回车，消息会发到上一个会话——
+    // 先把手里的会话摘掉（输入框随之禁用），建好之后再由 loadSession 交还。
+    const fallbackSessionId = currentAgent.sessionId;
+    activeSessionRef.current = null;
+    setSessionId(null);
+    try {
+      const created = await client.createSession(currentAgent.id);
+      // 被后来的点击作废了就不再改本地状态：那时用户已经选定别的会话了
+      if (seq !== loadSeqRef.current) return null;
+      setAgents((list) =>
+        list.map((a) =>
+          a.id === currentAgent.id ? { ...a, sessionId: created.id, lastActiveAt: Date.now() } : a,
+        ),
+      );
+      await loadSession(currentAgent, created.id, seq, created);
+      return null;
+    } catch (error) {
+      // 建失败：把会话还回原来的那个，否则界面停在"没有对话"而用户什么也没点错
+      if (seq === loadSeqRef.current && fallbackSessionId !== null) {
+        void loadSession(currentAgent, fallbackSessionId, seq, null);
+      }
+      return errorText(error);
+    }
+  }, [client, currentAgent, loadSession]);
+
+  /**
+   * 面板拉到列表后校正顶栏标题。
+   *
+   * 按 agent.sessionId 恢复出来的会话，本地手里只有 id；标题只有这份列表能拿到。
+   * 不校正的话顶栏会一直显示兜底的「新对话」，跟用户正在聊的那个对不上。
+   */
+  const syncSessionTitle = useCallback((sessions: SessionSummary[]) => {
+    const current = sessions.find((s) => s.id === activeSessionRef.current);
+    if (current !== undefined) setCurrentSession(current);
+  }, []);
+
   /** 换掉左栏里那一条。顶栏和编辑弹层的初值都读这份列表，只改弹层里的表单会对外面说假话 */
   const replaceAgent = useCallback((agent: AgentSummary) => {
     setAgents((list) => list.map((a) => (a.id === agent.id ? agent : a)));
@@ -492,8 +651,6 @@ export function App(): React.JSX.Element {
     },
     [client],
   );
-
-  const currentAgent = agents.find((a) => a.id === currentAgentId) ?? null;
 
   return (
     <div className="shell">
@@ -520,12 +677,41 @@ export function App(): React.JSX.Element {
               {currentAgent ? `${currentAgent.emoji} ${currentAgent.name}` : ""}
             </span>
           </button>
+          {/*
+            「对话」入口放在 Bot 名字旁边：它回答的是"我在跟哪个同事聊哪件事"的后半截。
+            按钮文本就是当前会话标题——不显示标题的话，用户打开面板之前根本不知道自己
+            在哪个话题里，也想不到一个 Bot 可以有好几个对话。
+          */}
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm topbar__sessions"
+            onClick={() => setSessionsOpen(true)}
+            disabled={currentAgent === null}
+            title="切换对话"
+            data-testid="open-sessions"
+          >
+            <span className="topbar__sessions-label">对话</span>
+            <span className="topbar__sessions-title">{sessionTitle(currentSession)}</span>
+          </button>
         </div>
         <div className="topbar__actions">
           <span className={`pill pill--${conn === "online" ? "ok" : conn === "offline" ? "bad" : "idle"}`}>
             <span className="pill__dot" aria-hidden="true" />
             {conn === "online" ? "已连接" : conn === "offline" ? "未连接" : "连接中"}
           </span>
+          <button
+            // 徽标是绝对定位的，按钮自己要开定位，否则它会飘到最近的定位祖先上去
+            className="btn btn--ghost btn--sm topbar__jobs"
+            onClick={() => setJobsOpen(true)}
+            data-testid="open-jobs"
+          >
+            后台任务
+            {runningJobs > 0 ? (
+              <span className="badge" data-testid="jobs-badge">
+                {runningJobs}
+              </span>
+            ) : null}
+          </button>
           <button
             className="btn btn--ghost btn--sm topbar__approvals"
             onClick={() => {
@@ -684,7 +870,9 @@ export function App(): React.JSX.Element {
               ref={inputRef}
               className="composer__input"
               value={draft}
-              placeholder="发消息…（Enter 发送，Shift+Enter 换行）"
+              // 没有会话时禁用：点了"新对话"到会话建好之间，回车不该把消息发到上一个对话
+              disabled={sessionId === null}
+              placeholder={sessionId === null ? "正在准备对话…" : "发消息…（Enter 发送，Shift+Enter 换行）"}
               // placeholder 不算标签：读屏只会念"编辑框"，用户得自己试出来这是发消息的地方
               aria-label="消息内容"
               rows={1}
@@ -729,6 +917,26 @@ export function App(): React.JSX.Element {
         />
       ) : null}
 
+      {jobsOpen ? (
+        <JobsPanel
+          client={client}
+          jobs={jobs}
+          stopping={stoppingJobs}
+          onClose={closeJobs}
+          onStop={(id) => {
+            setStoppingJobs((prev) => new Set(prev).add(id));
+            void client.killJob(id).catch(() => {
+              // 停止失败（任务刚好自己结束了也算）：交给下一轮列表把状态纠正过来
+              setStoppingJobs((prev) => {
+                const next = new Set(prev);
+                next.delete(id);
+                return next;
+              });
+            });
+          }}
+        />
+      ) : null}
+
       {archiveTarget ? (
         <ArchiveConfirm
           agent={archiveTarget}
@@ -741,6 +949,19 @@ export function App(): React.JSX.Element {
 
       {archivedOpen ? (
         <ArchivedPanel agents={archived} onClose={closeArchived} onRestore={restoreBot} />
+      ) : null}
+
+      {/* 没有选中 Bot 时不开：面板列的是"这个 Bot 的对话"，空着会让用户以为一个都没有 */}
+      {sessionsOpen && currentAgent !== null ? (
+        <SessionsPanel
+          client={client}
+          agent={currentAgent}
+          currentSessionId={sessionId}
+          onClose={closeSessions}
+          onSelect={switchSession}
+          onNew={newSession}
+          onLoaded={syncSessionTitle}
+        />
       ) : null}
 
       {settingsOpen ? (
@@ -1623,7 +1844,330 @@ function ArchivedPanel({
   );
 }
 
+/**
+ * 「对话」面板：当前 Bot 的所有会话，新的在上面（宿主已按 updatedAt 倒序返回）。
+ *
+ * 存在的原因：一个 Bot 会有很多话题（写周报、查日志、聊需求）。之前每个 Bot 只能有一个会话，
+ * 想换话题就只能换 Bot，旧话题也找不回来。每次打开都重拉：宿主那边可能刚给会话起了标题，
+ * 缓存一份只会显示旧标题。
+ */
+function SessionsPanel({
+  client,
+  agent,
+  currentSessionId,
+  onClose,
+  onSelect,
+  onNew,
+  onLoaded,
+}: {
+  client: HibotClient;
+  agent: AgentSummary;
+  currentSessionId: string | null;
+  onClose: () => void;
+  onSelect: (session: SessionSummary) => void;
+  /** 新建对话。成功返回 null（面板自己收起来），失败返回给用户看的人话 */
+  onNew: () => Promise<string | null>;
+  /** 列表拉到了：顶栏标题要靠它校正——按 agent.sessionId 恢复的会话本地手里没有对象 */
+  onLoaded: (sessions: SessionSummary[]) => void;
+}): React.JSX.Element {
+  // null = 还没拉到。空数组是"确实一个都没有"，两者不能混：拉到之前说"还没有对话"是在说假话
+  const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const rows = await client.listSessions(agent.id);
+        if (cancelled) return;
+        setSessions(rows);
+        onLoaded(rows);
+      } catch (err) {
+        if (!cancelled) setError(errorText(err));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [agent.id, client, onLoaded]);
+
+  async function create(): Promise<void> {
+    setBusy(true);
+    const failure = await onNew();
+    setBusy(false);
+    // 成功就把面板收掉：对话区已经换了新会话，面板再压在上面只是挡路
+    if (failure === null) onClose();
+    else setError(failure);
+  }
+
+  // 时间只按打开面板这一刻算：列表不会在这里实时走动，没必要每来一个 token 重算一遍
+  const now = Date.now();
+
+  return (
+    <div className="settings" data-testid="sessions-backdrop" onClick={onClose}>
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="settings__panel settings__panel--sessions"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sessions-title"
+        data-testid="sessions-panel"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={keepFocusInside}
+      >
+        <h2 className="settings__title" id="sessions-title">
+          对话
+        </h2>
+        <p className="settings__intro">
+          一个话题一个对话。换话题就新开一个，聊过的都在这儿，切回去接着聊。
+        </p>
+
+        <div className="sessions__head">
+          <button
+            type="button"
+            className="btn btn--sm"
+            onClick={() => void create()}
+            disabled={busy}
+            data-testid="session-new"
+          >
+            {busy ? "新建中…" : "+ 新建对话"}
+          </button>
+        </div>
+
+        {error === null ? null : (
+          <div className="settings__status settings__status--bad" role="alert" data-testid="sessions-error">
+            {error}
+          </div>
+        )}
+
+        {sessions === null ? (
+          <p className="panel__empty">正在读取对话…</p>
+        ) : sessions.length === 0 ? (
+          <p className="panel__empty">还没有对话。点上面的「新建对话」开一个。</p>
+        ) : (
+          <ul className="panel__list">
+            {sessions.map((session) => {
+              const active = session.id === currentSessionId;
+              return (
+                <li key={session.id}>
+                  {/*
+                    整行是一个按钮，而不是行里再塞一个"切换"链接：
+                    会话列表的每一行本身就该可点，多一个小按钮只会把可点区缩小。
+                  */}
+                  <button
+                    type="button"
+                    className={`session-row${active ? " session-row--current" : ""}`}
+                    aria-current={active ? "true" : undefined}
+                    onClick={() => onSelect(session)}
+                    data-testid="session-item"
+                  >
+                    <span className="session-row__title">{sessionTitle(session)}</span>
+                    {active ? (
+                      <span className="session-row__now" data-testid="session-current">
+                        当前
+                      </span>
+                    ) : null}
+                    <span className="session-row__meta">{formatLastActive(session.updatedAt, now)}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        <div className="settings__actions">
+          <button className="btn btn--ghost" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** 授权范围的中文。用户不需要知道 `exact_args` 是什么意思，只需要知道"它被允许了什么"。 */
+/** 后台任务的状态文案。四个状态都要能一眼分清——"已停止"和"已超时"是两件事。 */
+const JOB_STATUS_LABEL: Record<JobSummary["status"], string> = {
+  running: "运行中",
+  exited: "已完成",
+  killed: "已停止",
+  timedOut: "已超时",
+};
+
+/**
+ * 后台任务面板。
+ *
+ * run_command 超过 5 秒会转后台。在那之前它只是对话里的一行文本和一句
+ * "已转到后台 jobId=xxx"——用户看不见它、也停不了。这个面板就是那个入口：
+ * 还在跑吗、跑到哪了、现在停不停。
+ *
+ * 轮询分两层：外层列表由 App 统一拉（徽标也要用），这里只在用户点开某一条时
+ * 按 offset 追它的增量输出，任务到终态就停——已结束的任务不值得每秒一个请求。
+ */
+function JobsPanel({
+  client,
+  jobs,
+  stopping,
+  onClose,
+  onStop,
+}: {
+  client: HibotClient;
+  jobs: JobSummary[];
+  /** 已经点了停止、进程还没退出的任务 id */
+  stopping: ReadonlySet<string>;
+  onClose: () => void;
+  onStop: (jobId: string) => void;
+}): React.JSX.Element {
+  const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [output, setOutput] = useState("");
+  const [outputOffset, setOutputOffset] = useState(0);
+  const [outputError, setOutputError] = useState<string | null>(null);
+
+  // 打开某条任务的输出：先全量，再按 nextOffset 追增量；到终态就停
+  useEffect(() => {
+    if (openId === null) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let nextOffset = 0;
+
+    const stopPolling = (): void => {
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
+
+    const pull = async (): Promise<void> => {
+      try {
+        const read = await client.readJob(openId, nextOffset);
+        if (cancelled) return;
+        if (read.chunk !== "") {
+          setOutput((cur) => (nextOffset === 0 ? read.chunk : cur + read.chunk));
+        }
+        nextOffset = read.nextOffset;
+        setOutputOffset(read.nextOffset);
+        setOutputError(null);
+        if (read.snapshot.status !== "running") stopPolling();
+      } catch (error) {
+        if (cancelled) return;
+        setOutputError(errorText(error));
+        stopPolling();
+      }
+    };
+
+    setOutput("");
+    setOutputOffset(0);
+    setOutputError(null);
+    void pull();
+    timer = setInterval(() => void pull(), 1_500);
+    return () => {
+      cancelled = true;
+      stopPolling();
+    };
+  }, [client, openId]);
+
+  const active = jobs.find((job) => job.id === openId) ?? null;
+
+  return (
+    <div className="settings" data-testid="jobs-backdrop" onClick={onClose}>
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="settings__panel settings__panel--jobs"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="jobs-title"
+        data-testid="jobs-panel"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={keepFocusInside}
+      >
+        <h2 className="settings__title" id="jobs-title">
+          后台任务
+        </h2>
+        <p className="settings__intro">
+          超过 5 秒的命令会转到这里继续跑。它还在你的电脑上，你可以随时看输出或停掉。
+        </p>
+
+        {jobs.length === 0 ? (
+          <p className="panel__empty">没有后台任务。长命令跑起来之后会出现在这里。</p>
+        ) : (
+          <ul className="jobs">
+            {jobs.map((job) => {
+              const isStopping = stopping.has(job.id);
+              return (
+                <li className="job" data-testid="job-item" key={job.id}>
+                  <div className="job__head">
+                    <span className={`job__status job__status--${job.status}`} data-testid="job-status">
+                      {isStopping && job.status === "running" ? "停止中…" : JOB_STATUS_LABEL[job.status]}
+                    </span>
+                    <span className="job__time">始于 {formatLastActive(job.startedAt, Date.now())}</span>
+                  </div>
+                  <code className="job__command" title={job.command}>
+                    {job.command}
+                  </code>
+                  <div className="job__meta">
+                    {job.outputChars} 字符输出
+                    {job.truncated ? "（已达缓冲上限，不再增长）" : ""}
+                    {job.exitCode === null ? "" : `　退出码 ${job.exitCode}`}
+                  </div>
+                  <div className="job__actions">
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      onClick={() => setOpenId(job.id === openId ? null : job.id)}
+                      data-testid="job-view"
+                    >
+                      {job.id === openId ? "收起输出" : "看输出"}
+                    </button>
+                    {job.status === "running" ? (
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        onClick={() => onStop(job.id)}
+                        disabled={isStopping}
+                        data-testid="job-stop"
+                      >
+                        {isStopping ? "停止中…" : "停止"}
+                      </button>
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {active === null ? null : (
+          <div className="job__output-wrap">
+            <div className="job__output-head">
+              输出（{outputOffset} 字符）
+              {active.truncated ? "　已达缓冲上限，更早的输出没有保留" : ""}
+            </div>
+            {outputError === null ? null : (
+              <div className="settings__status settings__status--bad" role="alert">
+                {outputError}
+              </div>
+            )}
+            <pre className="job__output" data-testid="job-output">
+              {output === "" ? "（还没有输出）" : output}
+            </pre>
+          </div>
+        )}
+
+        <div className="settings__actions">
+          <button className="btn btn--ghost" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const GRANT_SCOPE_LABEL: Record<GrantSummary["grantScope"], string> = {
   exact_args: "这一组参数",
   command_text: "这条命令",

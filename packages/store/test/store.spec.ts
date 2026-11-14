@@ -53,6 +53,23 @@ describe("会话", () => {
     const list = sessions.list("agent-1");
     expect(list.map((s) => s.id)).toEqual([b.id, a.id]);
   });
+
+  it("rename 改标题但不碰 updated_at（改名不算活跃）", () => {
+    migrate(db, MIGRATIONS);
+    const sessions = createSessionsRepo(db);
+    const old = sessions.create({ agentId: "agent-1" });
+    const recent = sessions.create({ agentId: "agent-1" });
+
+    // 手动把 old 的 updated_at 压到很久以前：断言不依赖两次 create 的时间差
+    db.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(1_000, old.id);
+    sessions.rename(old.id, "上个季度那个话题");
+
+    const renamed = sessions.get(old.id);
+    expect(renamed?.title).toBe("上个季度那个话题");
+    // 真正要守的：改名不会把它从列表底部顶上来
+    expect(renamed?.updatedAt).toBe(1_000);
+    expect(sessions.list("agent-1").map((s) => s.id)).toEqual([recent.id, old.id]);
+  });
 });
 
 describe("消息", () => {

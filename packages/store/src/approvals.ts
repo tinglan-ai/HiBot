@@ -134,6 +134,19 @@ export function createApprovalsRepo(db: Db) {
     },
 
     /**
+     * 把一条待决审批标成超时（用户中断回合时用）。
+     *
+     * 为什么不是 deny：审批历史记录的是"它想动我什么、我准了没有"。
+     * 用户点的是"停止"，把它记成"拒绝"会伪造一次否决——下次翻历史会误读。
+     */
+    expire(id: string, now = Date.now()): boolean {
+      const result = db
+        .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'")
+        .run(now, id);
+      return Number(result.changes ?? 0) > 0;
+    },
+
+    /**
      * 进程启动时把上一进程留下的 pending 全部转 expired。
      *
      * 审批的"等待者"是一个内存里的 Promise：进程一死，那个回合就没了。

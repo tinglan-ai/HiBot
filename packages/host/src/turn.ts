@@ -48,7 +48,10 @@ export interface RunTurnDeps {
    * 文档要求的 suspend/resume 版本等任务系统上线再换——届时这里会变成
    * 返回 { kind: "suspended" } 而不是等一个 Promise。
    */
-  awaitApproval: (approvalId: string, signal: AbortSignal) => Promise<"once" | "always" | "deny">;
+  awaitApproval: (
+    approvalId: string,
+    signal: AbortSignal,
+  ) => Promise<"once" | "always" | "deny" | "aborted">;
 }
 
 /**
@@ -459,6 +462,16 @@ async function runOneTool(
     });
 
     const verdict = await deps.awaitApproval(approval.id, signal);
+
+    if (verdict === "aborted") {
+      // 用户点的是"停止"，不是"拒绝"：历史里记超时，不伪造一次否决。
+      // 界面只需要把卡移除，事件枚举没有 aborted，沿用 deny 的移除语义。
+      approvals.expire(approval.id);
+      bus.emit({ type: "approval.resolved", sessionId, approvalId: approval.id, decision: "deny" });
+      return finish({ content: "操作被用户中断了。", isError: true }, "denied", "已中断");
+    }
+
+    // 路由已经把它落成终态了（CAS）；这里再调一次是幂等兜底，不会覆盖
     approvals.decide(approval.id, verdict);
 
     if (verdict === "deny") {

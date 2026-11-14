@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createEventBus } from "../src/events.js";
 import { auth, createSession, makeHost, TOKEN } from "./helpers.js";
@@ -155,5 +156,76 @@ describe("事件总线", () => {
     expect(() => bus.emit({ type: "x" })).not.toThrow();
     expect(bus.size()).toBe(1);
     expect(good.join("")).toContain("event: x");
+  });
+});
+
+/** 发一条消息并跑完一个回合。mock provider 立刻收尾，只关心副作用时够用 */
+async function sendMessage(
+  app: ReturnType<typeof makeHost>["app"],
+  sessionId: string,
+  text: string,
+): Promise<Response> {
+  return app.request(`/v1/sessions/${sessionId}/messages`, {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ text, clientMessageId: randomUUID() }),
+  });
+}
+
+describe("会话自动标题", () => {
+  it("第一条消息成为标题：trim 后取前 30 字，换行压成空格", async () => {
+    const { app, sessions, db } = makeHost();
+    const sessionId = await createSession(app);
+    const text = `  第一行要说明的话题\n第二行接着写   空格也压掉  ${"尾巴".repeat(10)}  `;
+
+    const res = await sendMessage(app, sessionId, text);
+    expect(res.status).toBe(200);
+
+    const title = sessions.get(sessionId)?.title ?? "";
+    expect(title).toHaveLength(30);
+    // 换行不进标题：列表只显示一行
+    expect(title).not.toContain("\n");
+    expect(title.startsWith("第一行要说明的话题 第二行")).toBe(true);
+    db.close();
+  });
+
+  it("第二条消息不覆盖已有标题", async () => {
+    const { app, sessions, db } = makeHost();
+    const sessionId = await createSession(app);
+
+    await sendMessage(app, sessionId, "第一个话题");
+    expect(sessions.get(sessionId)?.title).toBe("第一个话题");
+
+    await sendMessage(app, sessionId, "第二个完全不同的话题");
+    expect(sessions.get(sessionId)?.title).toBe("第一个话题");
+    db.close();
+  });
+
+  it("用户自己起的标题不会被自动标题覆盖", async () => {
+    const { app, sessions, db } = makeHost();
+    const session = sessions.create({ agentId: "default", title: "我的标题" });
+
+    await sendMessage(app, session.id, "随便说点什么");
+    expect(sessions.get(session.id)?.title).toBe("我的标题");
+    db.close();
+  });
+
+  it("占位标题「新对话」当作还没起名，会被第一条消息替换", async () => {
+    const { app, sessions, db } = makeHost();
+    const session = sessions.create({ agentId: "default", title: "新对话" });
+
+    await sendMessage(app, session.id, "今天天气怎么样");
+    expect(sessions.get(session.id)?.title).toBe("今天天气怎么样");
+    db.close();
+  });
+
+  it("纯空白消息不会把标题写成空串", async () => {
+    const { app, sessions, db } = makeHost();
+    const sessionId = await createSession(app);
+
+    const res = await sendMessage(app, sessionId, "   ");
+    expect(res.status).toBe(200);
+    expect(sessions.get(sessionId)?.title).toBeNull();
+    db.close();
   });
 });

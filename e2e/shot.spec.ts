@@ -127,6 +127,99 @@ test("截图：Bot 设置与人格历史 @shot", async () => {
   }
 });
 
+test("截图：后台任务面板 @shot", async () => {
+  // 转后台要等 5 秒、徽标轮询再等一轮：默认 60 秒对本用例太紧
+  test.setTimeout(120_000);
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-jobs-"));
+  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+  // 输出用 ASCII：命令要穿过 env 与 Windows 命令行，中文容易被代码页搅成乱码
+  const command = `node -e "console.log('building...'); setTimeout(() => {}, 60000)"`;
+  const app = await electron.launch({
+    args: [appRoot],
+    env: {
+      ...env,
+      HIBOT_HEADLESS: "1",
+      HIBOT_HOME: home,
+      HIBOT_MOCK_SCRIPT: `tool_call:run_command:${JSON.stringify({ command })}`,
+    },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+
+    await win.locator("[data-testid=composer]").fill("把项目构建一下");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await expect(win.locator("[data-testid=jobs-badge]")).toBeVisible({ timeout: 30_000 });
+
+    await win.locator("[data-testid=open-jobs]").click();
+    await expect(win.locator("[data-testid=job-item]")).toHaveCount(1);
+    await win.locator("[data-testid=job-view]").first().click();
+    await expect(win.locator("[data-testid=job-output]")).toContainText("building", { timeout: 20_000 });
+    await win.waitForTimeout(400);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/jobs-panel.png") });
+
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/jobs-panel-dark.png") });
+    await win.locator("[data-testid=job-stop]").first().click();
+  } finally {
+    await app.close();
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* 交给系统清理 */
+    }
+  }
+});
+
+test("截图：对话面板 @shot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-sessions-"));
+  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+  const app = await electron.launch({
+    args: [appRoot],
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+
+    const say = async (text: string): Promise<void> => {
+      await win.locator("[data-testid=composer]").fill(text);
+      await win.locator("[data-testid=composer]").press("Enter");
+      await expect(win.locator("[data-testid=bot-text]").first()).toContainText(text, { timeout: 20_000 });
+    };
+
+    await say("这周要发的文案，帮我想三个标题");
+    await win.locator("[data-testid=open-sessions]").click();
+    await win.locator("[data-testid=session-new]").click();
+    await expect(win.locator("[data-testid=sessions-panel]")).toHaveCount(0, { timeout: 10_000 });
+    await expect(win.locator("[data-testid=composer]")).toBeEnabled({ timeout: 10_000 });
+    await say("下周的排期，先列个草稿");
+
+    await win.locator("[data-testid=open-sessions]").click();
+    await expect(win.locator("[data-testid=session-item]")).toHaveCount(2, { timeout: 10_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/sessions-panel.png") });
+
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/sessions-panel-dark.png") });
+  } finally {
+    await app.close();
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* 交给系统清理 */
+    }
+  }
+});
+
 test("截图：审批历史 @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-history-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
