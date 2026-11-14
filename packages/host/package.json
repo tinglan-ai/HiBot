@@ -22,13 +22,14 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@hibot/llm": "workspace:*",
     "@hibot/protocol": "workspace:*",
+    "@hibot/store": "workspace:*",
+    "@hibot/tools": "workspace:*",
     "@hono/node-server": "2.1.8",
     "hono": "4.13.18",
-    "zod": "4.6.7",
-    "@hibot/store": "workspace:*",
-    "@hibot/llm": "workspace:*",
-    "@hibot/tools": "workspace:*"
+    "pino": "10.4.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.2.0",
