@@ -1,99 +1,153 @@
-import { useEffect, useState } from "react";
-import type { HealthResponse } from "@hibot/protocol";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { createClient, type MessageView } from "./lib/client.js";
+import { chatReducer, initialChatState, messageReasoning, messageText } from "./state/chat.js";
 
-type Conn =
-  | { kind: "connecting" }
-  | { kind: "online"; health: HealthResponse; latencyMs: number }
-  | { kind: "offline"; error: string };
+type Conn = "connecting" | "online" | "offline";
 
 export function App(): React.JSX.Element {
-  const [conn, setConn] = useState<Conn>({ kind: "connecting" });
+  const client = useMemo(() => createClient(window.hibot.origin, window.hibot.token), []);
+  const [conn, setConn] = useState<Conn>("connecting");
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [state, dispatch] = useReducer(chatReducer, initialChatState);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
+  // 1) 健康探测 + 建会话 + 拉历史
   useEffect(() => {
     let cancelled = false;
-    const { origin, token } = window.hibot;
-
-    async function probe(): Promise<void> {
-      const t0 = performance.now();
+    void (async () => {
       try {
-        const res = await fetch(`${origin}/v1/health`, {
-          headers: { authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const health = (await res.json()) as HealthResponse;
+        await client.health();
+        const sessions = await client.listSessions();
+        const session = sessions[0] ?? (await client.createSession("default", "新对话"));
+        if (cancelled) return;
+        setSessionId(session.id);
+        const messages = await client.listMessages(session.id);
         if (!cancelled) {
-          setConn({ kind: "online", health, latencyMs: Math.round(performance.now() - t0) });
+          dispatch({ type: "reset", messages });
+          setConn("online");
         }
-      } catch (e) {
-        if (!cancelled) setConn({ kind: "offline", error: e instanceof Error ? e.message : String(e) });
+      } catch (error) {
+        if (!cancelled) {
+          setConn("offline");
+          dispatch({ type: "error", message: error instanceof Error ? error.message : String(error) });
+        }
       }
-    }
-
-    void probe();
+    })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [client]);
+
+  // 2) 订阅事件流
+  useEffect(() => {
+    if (!sessionId) return;
+    const unsubscribe = client.subscribe(
+      (event) => {
+        if ("sessionId" in event && event.sessionId !== sessionId) return;
+        dispatch({ type: "event", event });
+      },
+      (message) => {
+        setConn("offline");
+        dispatch({ type: "error", message });
+      },
+    );
+    return unsubscribe;
+  }, [client, sessionId]);
+
+  // 3) 贴底才自动滚动（避免打断用户向上翻）
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
+  }, [state.messages]);
+
+  const send = useCallback(async () => {
+    const text = draft.trim();
+    if (!text || !sessionId || sending) return;
+    setSending(true);
+    setDraft("");
+    try {
+      await client.sendMessage(sessionId, text, crypto.randomUUID());
+    } catch (error) {
+      dispatch({ type: "error", message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setSending(false);
+      inputRef.current?.focus();
+    }
+  }, [client, draft, sending, sessionId]);
 
   return (
     <div className="shell">
       <header className="topbar">
         <span className="brand">HiBot</span>
-        <StatusPill conn={conn} />
+        <span className={`pill pill--${conn === "online" ? "ok" : conn === "offline" ? "bad" : "idle"}`}>
+          <span className="pill__dot" aria-hidden="true" />
+          {conn === "online" ? "已连接" : conn === "offline" ? "未连接" : "连接中"}
+        </span>
       </header>
 
-      <main className="stage">
-        <div className="card">
-          <h1>宿主已就绪</h1>
-          <p className="muted">
-            这是垂直切片的第一刀：窗口 → 主进程宿主 → HTTP 探测。
-            下一步接 SSE 事件流与第一条流式消息。
-          </p>
+      <div className="chat" ref={scrollRef}>
+        {state.messages.length === 0 ? (
+          <div className="empty">
+            <p className="empty__title">说点什么试试</p>
+            <p className="empty__hint">这是垂直切片：输入框 → HTTP → 流式事件 → 屏幕</p>
+          </div>
+        ) : (
+          <ul className="thread">
+            {state.messages.map((m) => (
+              <MessageRow
+                key={m.id}
+                message={m}
+                streaming={state.streamingId === m.id}
+              />
+            ))}
+          </ul>
+        )}
 
-          <dl className="facts">
-            <Fact label="宿主地址" value={window.hibot.origin} mono />
-            <Fact label="平台" value={window.hibot.platform} />
-            {conn.kind === "online" ? (
-              <>
-                <Fact label="协议版本" value={`v${conn.health.protocolVersion}`} />
-                <Fact label="往返耗时" value={`${conn.latencyMs} ms`} />
-                <Fact label="已运行" value={formatUptime(conn.health.uptimeMs)} />
-              </>
-            ) : null}
-          </dl>
-        </div>
-      </main>
+        {state.error ? <div className="error">{state.error}</div> : null}
+      </div>
+
+      <footer className="composer">
+        <textarea
+          ref={inputRef}
+          className="composer__input"
+          value={draft}
+          placeholder="发消息…（Enter 发送，Shift+Enter 换行）"
+          rows={1}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+          data-testid="composer"
+        />
+        <button className="btn" onClick={() => void send()} disabled={!draft.trim() || sending}>
+          {sending ? "发送中" : "发送"}
+        </button>
+      </footer>
     </div>
   );
 }
 
-function StatusPill({ conn }: { conn: Conn }): React.JSX.Element {
-  const map = {
-    connecting: { text: "连接中", cls: "pill--idle" },
-    online: { text: "已连接", cls: "pill--ok" },
-    offline: { text: "未连接", cls: "pill--bad" },
-  } as const;
-  const s = map[conn.kind];
-  return (
-    <span className={`pill ${s.cls}`} title={conn.kind === "offline" ? conn.error : undefined}>
-      <span className="pill__dot" aria-hidden="true" />
-      {s.text}
-    </span>
-  );
-}
+function MessageRow({ message, streaming }: { message: MessageView; streaming: boolean }): React.JSX.Element {
+  const text = messageText(message);
+  const reasoning = messageReasoning(message);
+  const isUser = message.role === "user";
 
-function Fact(props: { label: string; value: string; mono?: boolean }): React.JSX.Element {
   return (
-    <>
-      <dt>{props.label}</dt>
-      <dd className={props.mono ? "mono" : undefined}>{props.value}</dd>
-    </>
+    <li className={`msg msg--${isUser ? "user" : "bot"}`}>
+      <div className="msg__role">{isUser ? "你" : "HiBot"}</div>
+      {reasoning ? <div className="msg__reasoning">{reasoning}</div> : null}
+      <div className="msg__text" data-testid={isUser ? "user-text" : "bot-text"}>
+        {text}
+        {streaming ? <span className="caret" aria-hidden="true" /> : null}
+      </div>
+    </li>
   );
-}
-
-function formatUptime(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s} 秒`;
-  const m = Math.floor(s / 60);
-  return `${m} 分 ${s % 60} 秒`;
 }

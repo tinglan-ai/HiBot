@@ -1,20 +1,33 @@
-import { _electron as electron, test } from "@playwright/test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { _electron as electron, test } from "@playwright/test";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(__dirname, "../apps/desktop");
 
 test("screenshot @shot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
-  const app = await electron.launch({ args: [appRoot], env });
-  const win = await app.firstWindow();
-  await win.waitForLoadState("domcontentloaded");
-  await win.locator(".pill", { hasText: "已连接" }).waitFor({ timeout: 15000 });
-  await win.waitForTimeout(600);
-  await win.screenshot({ path: resolve(__dirname, "../.tmp/shot-light.png") });
-  await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
-  await win.waitForTimeout(400);
-  await win.screenshot({ path: resolve(__dirname, "../.tmp/shot-dark.png") });
-  await app.close();
+  const app = await electron.launch({ args: [appRoot], env: { ...env, HIBOT_HOME: home } });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.locator(".pill", { hasText: "已连接" }).waitFor({ timeout: 20000 });
+
+    await win.locator("[data-testid=composer]").fill("帮我把这周的销售数据整理成一个表格");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await win.locator(".caret").waitFor({ state: "detached", timeout: 20000 }).catch(() => {});
+    await win.waitForTimeout(500);
+
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/chat-light.png") });
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/chat-dark.png") });
+  } finally {
+    await app.close();
+    rmSync(home, { recursive: true, force: true });
+  }
 });

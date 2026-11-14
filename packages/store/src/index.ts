@@ -1,0 +1,14 @@
+import { fileURLToPath } from "node:url";
+
+export { openDb, schemaVersion, type Db } from "./db.js";
+export { migrate, type MigrationResult } from "./migrate.js";
+export { newId } from "./ids.js";
+export { createSessionsRepo, type SessionRow } from "./sessions.js";
+export { createMessagesRepo, type MessageRow, type PartRow, type Role, type PartKind } from "./messages.js";
+
+/** 迁移文件目录（相对本包解析，宿主直接用它，不猜路径）。 */
+export function defaultMigrationsDir(): string {
+  // 必须用 fileURLToPath：URL.pathname 是百分号编码的，
+  // 项目路径含中文时会变成 %E9%A1%B9%E7%9B%AE 这种，直接当路径用会 ENOENT。
+  return fileURLToPath(new URL("../migrations", import.meta.url));
+}

@@ -1,28 +1,29 @@
 import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
-import { API_PREFIX, HealthResponse, PROTOCOL_VERSION, makeProblem } from "@hibot/protocol";
+import {
+  API_PREFIX,
+  HealthResponse,
+  PROTOCOL_VERSION,
+  SendMessageInput,
+  makeProblem,
+} from "@hibot/protocol";
+import type { LlmProvider } from "@hibot/llm";
 import { createEventBus, type EventBus } from "./events.js";
-
-export interface HostOptions {
-  /** 固定端口（测试用）；默认 0 = 随机 */
-  port?: number;
-  /** 版本号，写进 /health */
-  version?: string;
-}
-
-export interface Host {
-  readonly origin: string;
-  readonly token: string;
-  readonly bus: EventBus;
-  readonly app: Hono;
-  close(): Promise<void>;
-}
+import { runTurn } from "./turn.js";
+import type { MessagesRepo, SessionsRepo } from "./ports.js";
 
 export interface BuildAppOptions {
   token: string;
   startedAt: number;
   version: string;
   bus: EventBus;
+  sessions: SessionsRepo;
+  messages: MessagesRepo;
+  /** 默认 provider；测试注入 mock，生产注入 OpenAI 兼容适配器 */
+  provider: LlmProvider;
+  defaultModel: string;
+  /** 默认系统提示。真实产品里由 Agent 人格提供 */
+  systemPrompt?: string;
 }
 
 /**
@@ -30,11 +31,10 @@ export interface BuildAppOptions {
  * 拆出来的理由：单元测试可以直接 `app.request(...)`，不需要真的开端口。
  */
 export function buildApp(options: BuildAppOptions): Hono {
-  const { token, startedAt, version, bus } = options;
+  const { token, startedAt, version, bus, sessions, messages, provider, defaultModel } = options;
   const app = new Hono();
 
   app.use(`${API_PREFIX}/*`, async (c, next) => {
-    // /health 不需要鉴权：它是给"宿主是否活着"用的探针
     if (c.req.path === `${API_PREFIX}/health`) return next();
     if (c.req.header("authorization") !== `Bearer ${token}`) {
       return c.json(makeProblem("UNAUTHORIZED", { detail: "缺少或错误的访问令牌。" }), 401);
@@ -87,5 +87,71 @@ export function buildApp(options: BuildAppOptions): Hono {
     });
   });
 
+  app.post(`${API_PREFIX}/sessions`, async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { agentId?: string; title?: string };
+    const agentId = body.agentId?.trim() || "default";
+    const session = sessions.create({ agentId, title: body.title ?? null });
+    return c.json({ session }, 201);
+  });
+
+  app.get(`${API_PREFIX}/sessions`, (c) => {
+    const agentId = c.req.query("agentId") ?? undefined;
+    return c.json({ sessions: sessions.list(agentId) });
+  });
+
+  app.get(`${API_PREFIX}/sessions/:id/messages`, (c) => {
+    const id = c.req.param("id");
+    if (!sessions.get(id)) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
+    }
+    return c.json({ messages: messages.listBySession(id, Number(c.req.query("limit") ?? 200)) });
+  });
+
+  /**
+   * 发消息。同步跑完一个回合再返回（MVP）。
+   *
+   * 为什么不在这里流式返回：事件统一走 /v1/events 那一条 SSE（ADR-0005），
+   * 渲染器只需要折叠一条流。命令返回时消息已落库，UI 可以立即重拉兜底。
+   */
+  app.post(`${API_PREFIX}/sessions/:id/messages`, async (c) => {
+    const sessionId = c.req.param("id");
+    if (!sessions.get(sessionId)) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
+    }
+
+    const parsed = SendMessageInput.safeParse({
+      ...(await c.req.json().catch(() => ({}))),
+      sessionId,
+    });
+    if (!parsed.success) {
+      return c.json(
+        makeProblem("VALIDATION_FAILED", {
+          detail: "消息内容为空或超长。",
+          context: { issues: parsed.error.issues },
+        }),
+        400,
+      );
+    }
+
+    const { assistantMessageId } = await runTurn(
+      { sessions, messages, bus },
+      {
+        sessionId,
+        userText: parsed.data.text,
+        clientMessageId: parsed.data.clientMessageId,
+        provider,
+        model: defaultModel,
+        ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
+      },
+    );
+
+    return c.json({ messageId: assistantMessageId });
+  });
+
   return app;
+}
+
+/** 生成一个进程唯一的访问令牌 */
+export function newToken(): string {
+  return randomBytes(32).toString("base64url");
 }

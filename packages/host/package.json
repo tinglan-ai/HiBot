@@ -25,7 +25,9 @@
     "@hibot/protocol": "workspace:*",
     "@hono/node-server": "2.1.8",
     "hono": "4.13.18",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "@hibot/store": "workspace:*",
+    "@hibot/llm": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "26.2.0",

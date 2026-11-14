@@ -11400,6 +11400,176 @@ var require_client = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	checkDCE();
 	module.exports = require_react_dom_client_production();
 }));
+// src/renderer/src/lib/client.ts
+var import_react = require_react();
+var import_client = require_client();
+function createClient(origin, token) {
+	const headers = {
+		authorization: `Bearer ${token}`,
+		"content-type": "application/json"
+	};
+	async function json(path, init) {
+		const res = await fetch(`${origin}${path}`, {
+			...init,
+			headers: {
+				...headers,
+				...init?.headers
+			}
+		});
+		if (!res.ok) {
+			const body = await res.text();
+			let detail = body;
+			try {
+				detail = JSON.parse(body).detail ?? body;
+			} catch {}
+			throw new Error(detail || `HTTP ${res.status}`);
+		}
+		return await res.json();
+	}
+	return {
+		health: () => json("/v1/health"),
+		async listSessions() {
+			return (await json("/v1/sessions")).sessions;
+		},
+		async createSession(agentId, title) {
+			return (await json("/v1/sessions", {
+				method: "POST",
+				body: JSON.stringify({
+					agentId,
+					...title ? { title } : {}
+				})
+			})).session;
+		},
+		async listMessages(sessionId) {
+			return (await json(`/v1/sessions/${sessionId}/messages`)).messages;
+		},
+		async sendMessage(sessionId, text, clientMessageId) {
+			await json(`/v1/sessions/${sessionId}/messages`, {
+				method: "POST",
+				body: JSON.stringify({
+					text,
+					clientMessageId
+				})
+			});
+		},
+		subscribe(onEvent, onError) {
+			const controller = new AbortController();
+			(async () => {
+				try {
+					const res = await fetch(`${origin}/v1/events`, {
+						headers: { authorization: `Bearer ${token}` },
+						signal: controller.signal
+					});
+					if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+					const reader = res.body.getReader();
+					const decoder = new TextDecoder();
+					let buffer = "";
+					for (;;) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						buffer += decoder.decode(value, { stream: true });
+						let boundary = buffer.search(/\r?\n\r?\n/);
+						while (boundary !== -1) {
+							const raw = buffer.slice(0, boundary);
+							buffer = buffer.slice(boundary + 2);
+							const data = raw.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n");
+							if (data) try {
+								onEvent(JSON.parse(data));
+							} catch {}
+							boundary = buffer.search(/\r?\n\r?\n/);
+						}
+					}
+				} catch (error) {
+					if (!controller.signal.aborted) onError(error instanceof Error ? error.message : String(error));
+				}
+			})();
+			return () => controller.abort();
+		}
+	};
+}
+// src/renderer/src/state/chat.ts
+var initialChatState = {
+	messages: [],
+	streamingId: null,
+	error: null
+};
+function chatReducer(state, action) {
+	switch (action.type) {
+		case "reset": return {
+			messages: action.messages,
+			streamingId: null,
+			error: null
+		};
+		case "error": return {
+			...state,
+			error: action.message
+		};
+		case "event": {
+			const e = action.event;
+			if (e.type === "message.created") {
+				if (state.messages.some((m) => m.id === e.message.id)) return state;
+				return {
+					...state,
+					messages: [...state.messages, {
+						id: e.message.id,
+						sessionId: e.message.sessionId,
+						role: e.message.role,
+						createdAt: e.message.createdAt,
+						parts: e.message.parts.map((p) => ({
+							id: p.id,
+							kind: p.kind,
+							content: p.content
+						}))
+					}]
+				};
+			}
+			if (e.type === "message.part.delta") {
+				const target = state.messages.find((m) => m.id === e.messageId);
+				return {
+					...state,
+					streamingId: target?.role === "assistant" ? e.messageId : state.streamingId,
+					messages: state.messages.map((m) => {
+						if (m.id !== e.messageId) return m;
+						if (m.parts.find((p) => p.id === e.partId)) return {
+							...m,
+							parts: m.parts.map((p) => p.id === e.partId ? {
+								...p,
+								content: p.content + e.delta
+							} : p)
+						};
+						return {
+							...m,
+							parts: [...m.parts, {
+								id: e.partId,
+								kind: e.kind,
+								content: e.delta
+							}]
+						};
+					})
+				};
+			}
+			if (e.type === "message.completed") return {
+				...state,
+				streamingId: state.streamingId === e.messageId ? null : state.streamingId
+			};
+			if (e.type === "error") return {
+				...state,
+				error: e.message,
+				streamingId: null
+			};
+			return state;
+		}
+		default: return state;
+	}
+}
+/** 一条消息里可展示的文本（把 text 片段拼起来，忽略 reasoning） */
+function messageText(message) {
+	return message.parts.filter((p) => p.kind === "text").map((p) => p.content).join("");
+}
+/** 是否有可展示的推理过程 */
+function messageReasoning(message) {
+	return message.parts.filter((p) => p.kind === "reasoning").map((p) => p.content).join("");
+}
 // ../../node_modules/.pnpm/react@19.3.1/node_modules/react/cjs/react-jsx-runtime.production.js
 /**
 * @license React
@@ -11412,7 +11582,6 @@ var require_client = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 */
 var require_react_jsx_runtime_production = /* @__PURE__ */ __commonJSMin(((exports) => {
 	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element");
-	var REACT_FRAGMENT_TYPE = Symbol.for("react.fragment");
 	function jsxProd(type, config, maybeKey) {
 		var key = null;
 		void 0 !== maybeKey && (key = "" + maybeKey);
@@ -11430,131 +11599,185 @@ var require_react_jsx_runtime_production = /* @__PURE__ */ __commonJSMin(((expor
 			props: maybeKey
 		};
 	}
-	exports.Fragment = REACT_FRAGMENT_TYPE;
 	exports.jsx = jsxProd;
 	exports.jsxs = jsxProd;
 }));
-// ../../node_modules/.pnpm/react@19.3.1/node_modules/react/jsx-runtime.js
-var require_jsx_runtime = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	module.exports = require_react_jsx_runtime_production();
-}));
 // src/renderer/src/App.tsx
-var import_client = require_client();
-var import_react = require_react();
-var import_jsx_runtime = require_jsx_runtime();
+var import_jsx_runtime = (/* @__PURE__ */ __commonJSMin(((exports, module) => {
+	module.exports = require_react_jsx_runtime_production();
+})))();
 function App() {
-	const [conn, setConn] = (0, import_react.useState)({ kind: "connecting" });
+	const client = (0, import_react.useMemo)(() => createClient(window.hibot.origin, window.hibot.token), []);
+	const [conn, setConn] = (0, import_react.useState)("connecting");
+	const [sessionId, setSessionId] = (0, import_react.useState)(null);
+	const [state, dispatch] = (0, import_react.useReducer)(chatReducer, initialChatState);
+	const [draft, setDraft] = (0, import_react.useState)("");
+	const [sending, setSending] = (0, import_react.useState)(false);
+	const scrollRef = (0, import_react.useRef)(null);
+	const inputRef = (0, import_react.useRef)(null);
 	(0, import_react.useEffect)(() => {
 		let cancelled = false;
-		const { origin, token } = window.hibot;
-		async function probe() {
-			const t0 = performance.now();
+		(async () => {
 			try {
-				const res = await fetch(`${origin}/v1/health`, { headers: { authorization: `Bearer ${token}` } });
-				if (!res.ok) throw new Error(`HTTP ${res.status}`);
-				const health = await res.json();
-				if (!cancelled) setConn({
-					kind: "online",
-					health,
-					latencyMs: Math.round(performance.now() - t0)
-				});
-			} catch (e) {
-				if (!cancelled) setConn({
-					kind: "offline",
-					error: e instanceof Error ? e.message : String(e)
-				});
+				await client.health();
+				const session = (await client.listSessions())[0] ?? await client.createSession("default", "新对话");
+				if (cancelled) return;
+				setSessionId(session.id);
+				const messages = await client.listMessages(session.id);
+				if (!cancelled) {
+					dispatch({
+						type: "reset",
+						messages
+					});
+					setConn("online");
+				}
+			} catch (error) {
+				if (!cancelled) {
+					setConn("offline");
+					dispatch({
+						type: "error",
+						message: error instanceof Error ? error.message : String(error)
+					});
+				}
 			}
-		}
-		probe();
+		})();
 		return () => {
 			cancelled = true;
 		};
-	}, []);
+	}, [client]);
+	(0, import_react.useEffect)(() => {
+		if (!sessionId) return;
+		return client.subscribe((event) => {
+			if ("sessionId" in event && event.sessionId !== sessionId) return;
+			dispatch({
+				type: "event",
+				event
+			});
+		}, (message) => {
+			setConn("offline");
+			dispatch({
+				type: "error",
+				message
+			});
+		});
+	}, [client, sessionId]);
+	(0, import_react.useEffect)(() => {
+		const el = scrollRef.current;
+		if (!el) return;
+		if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight;
+	}, [state.messages]);
+	const send = (0, import_react.useCallback)(async () => {
+		const text = draft.trim();
+		if (!text || !sessionId || sending) return;
+		setSending(true);
+		setDraft("");
+		try {
+			await client.sendMessage(sessionId, text, crypto.randomUUID());
+		} catch (error) {
+			dispatch({
+				type: "error",
+				message: error instanceof Error ? error.message : String(error)
+			});
+		} finally {
+			setSending(false);
+			inputRef.current?.focus();
+		}
+	}, [
+		client,
+		draft,
+		sending,
+		sessionId
+	]);
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		className: "shell",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
-			className: "topbar",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-				className: "brand",
-				children: "HiBot"
-			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatusPill, { conn })]
-		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("main", {
-			className: "stage",
-			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "card",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { children: "宿主已就绪" }),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "muted",
-						children: "这是垂直切片的第一刀：窗口 → 主进程宿主 → HTTP 探测。 下一步接 SSE 事件流与第一条流式消息。"
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dl", {
-						className: "facts",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Fact, {
-								label: "宿主地址",
-								value: window.hibot.origin,
-								mono: true
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Fact, {
-								label: "平台",
-								value: window.hibot.platform
-							}),
-							conn.kind === "online" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Fact, {
-									label: "协议版本",
-									value: `v${conn.health.protocolVersion}`
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Fact, {
-									label: "往返耗时",
-									value: `${conn.latencyMs} ms`
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Fact, {
-									label: "已运行",
-									value: formatUptime(conn.health.uptimeMs)
-								})
-							] }) : null
-						]
-					})
-				]
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
+				className: "topbar",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "brand",
+					children: "HiBot"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+					className: `pill pill--${conn === "online" ? "ok" : conn === "offline" ? "bad" : "idle"}`,
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "pill__dot",
+						"aria-hidden": "true"
+					}), conn === "online" ? "已连接" : conn === "offline" ? "未连接" : "连接中"]
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "chat",
+				ref: scrollRef,
+				children: [state.messages.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "empty",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "empty__title",
+						children: "说点什么试试"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "empty__hint",
+						children: "这是垂直切片：输入框 → HTTP → 流式事件 → 屏幕"
+					})]
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", {
+					className: "thread",
+					children: state.messages.map((m) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessageRow, {
+						message: m,
+						streaming: state.streamingId === m.id
+					}, m.id))
+				}), state.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "error",
+					children: state.error
+				}) : null]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", {
+				className: "composer",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("textarea", {
+					ref: inputRef,
+					className: "composer__input",
+					value: draft,
+					placeholder: "发消息…（Enter 发送，Shift+Enter 换行）",
+					rows: 1,
+					onChange: (e) => setDraft(e.target.value),
+					onKeyDown: (e) => {
+						if (e.key === "Enter" && !e.shiftKey) {
+							e.preventDefault();
+							send();
+						}
+					},
+					"data-testid": "composer"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					className: "btn",
+					onClick: () => void send(),
+					disabled: !draft.trim() || sending,
+					children: sending ? "发送中" : "发送"
+				})]
 			})
-		})]
+		]
 	});
 }
-function StatusPill({ conn }) {
-	const s = {
-		connecting: {
-			text: "连接中",
-			cls: "pill--idle"
-		},
-		online: {
-			text: "已连接",
-			cls: "pill--ok"
-		},
-		offline: {
-			text: "未连接",
-			cls: "pill--bad"
-		}
-	}[conn.kind];
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-		className: `pill ${s.cls}`,
-		title: conn.kind === "offline" ? conn.error : void 0,
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-			className: "pill__dot",
-			"aria-hidden": "true"
-		}), s.text]
+function MessageRow({ message, streaming }) {
+	const text = messageText(message);
+	const reasoning = messageReasoning(message);
+	const isUser = message.role === "user";
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", {
+		className: `msg msg--${isUser ? "user" : "bot"}`,
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "msg__role",
+				children: isUser ? "你" : "HiBot"
+			}),
+			reasoning ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "msg__reasoning",
+				children: reasoning
+			}) : null,
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "msg__text",
+				"data-testid": isUser ? "user-text" : "bot-text",
+				children: [text, streaming ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "caret",
+					"aria-hidden": "true"
+				}) : null]
+			})
+		]
 	});
-}
-function Fact(props) {
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: props.label }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", {
-		className: props.mono ? "mono" : void 0,
-		children: props.value
-	})] });
-}
-function formatUptime(ms) {
-	const s = Math.floor(ms / 1e3);
-	if (s < 60) return `${s} 秒`;
-	return `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
 }
 // src/renderer/src/main.tsx
 var el = document.getElementById("root");

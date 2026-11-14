@@ -31,6 +31,20 @@ export const MessageCreated = z.object({
     sessionId: z.string(),
     role: z.enum(["user", "assistant", "system"]),
     createdAt: z.number().int(),
+    /**
+     * 创建时就已存在的片段。
+     *
+     * 为什么带上：用户消息在服务端一次性成形（不会再有 delta），
+     * 如果只在 delta 里建片段，渲染器就永远看不到用户自己发的那句话。
+     * 助手消息这里通常是空数组，靠后续 delta 填充。
+     */
+    parts: z.array(
+      z.object({
+        id: z.string(),
+        kind: partKind,
+        content: z.string(),
+      }),
+    ),
   }),
 });
 
