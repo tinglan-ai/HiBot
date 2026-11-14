@@ -391,15 +391,9 @@ async function runOneTool(
 
     const verdict = await deps.awaitApproval(approval.id, signal);
     approvals.decide(approval.id, verdict);
-    bus.emit({ type: "approval.resolved", sessionId, approvalId: approval.id, decision: verdict });
 
-    if (verdict === "deny") {
-      return finish(
-        { content: "用户拒绝了这个操作。不要重复同样的调用，换个方法或者先问清楚需求。", isError: true },
-        "denied",
-        "用户拒绝了",
-      );
-    }
+    // 授权必须在事件之前落库：界面收到 approval.resolved 会立刻重拉授权列表，
+    // 这里晚一步，用户就会看到"我明明点了总是允许，列表里却没有"。
     if (verdict === "always" && approval.grantScope) {
       grants.add({
         fingerprint: fp,
@@ -409,6 +403,15 @@ async function runOneTool(
       });
     }
 
+    bus.emit({ type: "approval.resolved", sessionId, approvalId: approval.id, decision: verdict });
+
+    if (verdict === "deny") {
+      return finish(
+        { content: "用户拒绝了这个操作。不要重复同样的调用，换个方法或者先问清楚需求。", isError: true },
+        "denied",
+        "用户拒绝了",
+      );
+    }
     // 红线 8（《10-架构/04》§7）：批准到执行之间可能隔了几秒也可能隔了几小时，
     // 工作区里的符号链接和文件都可能已经换了。执行前重跑一次判定，
     // 规则变了（比如原来在工作区内、现在指向外面）就不执行。

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatLastActive } from "./time.js";
+import { formatGrantExpiry, formatLastActive } from "./time.js";
 
 // 本地时间构造：比对的是本地日历日，用 Date.UTC 会在东八区把日期挤到前一天
 const now = new Date(2026, 0, 15, 10, 0, 0).getTime();
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
 describe("最后活跃文案", () => {
   it("没有会话时直说还没聊过", () => {
@@ -46,5 +47,35 @@ describe("最后活跃文案", () => {
 
   it("时钟漂移（时间在未来）时不说负数", () => {
     expect(formatLastActive(now + 5_000, now)).toBe("刚刚");
+  });
+});
+
+describe("授权剩余时间文案", () => {
+  it("已经过期或时钟漂移时不显示负数", () => {
+    expect(formatGrantExpiry(now - 1, now)).toBe("已过期");
+    expect(formatGrantExpiry(now + 5_000, now + 6_000)).toBe("已过期");
+  });
+
+  it("不足一分钟单独说，别显示「还有 0 分钟」", () => {
+    expect(formatGrantExpiry(now + 30_000, now)).toBe("还有不到 1 分钟");
+  });
+
+  it("分钟级向下取整", () => {
+    expect(formatGrantExpiry(now + MINUTE, now)).toBe("还有 1 分钟");
+    expect(formatGrantExpiry(now + 59 * MINUTE + 59_000, now)).toBe("还有 59 分钟");
+  });
+
+  it("小时级向下取整", () => {
+    expect(formatGrantExpiry(now + HOUR, now)).toBe("还有 1 小时");
+    expect(formatGrantExpiry(now + 23 * HOUR + 59 * MINUTE, now)).toBe("还有 23 小时");
+  });
+
+  it("天级向下取整：30 天授权过一会儿显示 29 天", () => {
+    expect(formatGrantExpiry(now + 30 * DAY, now)).toBe("还有 30 天");
+    expect(formatGrantExpiry(now + 30 * DAY - MINUTE, now)).toBe("还有 29 天");
+  });
+
+  it("命令授权是 7 天，刚批准时要说 7 天而不是 6 天", () => {
+    expect(formatGrantExpiry(now + 7 * DAY, now)).toBe("还有 7 天");
   });
 });

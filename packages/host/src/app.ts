@@ -402,12 +402,42 @@ export function buildApp(options: BuildAppOptions): Hono {
     return c.json({ aborted: controller !== undefined });
   });
 
-  /** 待决审批列表。UI 启动或重连时用来恢复审批卡。 */
+  /**
+   * 待决审批。带 sessionId 就只看那个会话（会话底部的卡），
+   * 不带就是全局（顶栏的「需要你」）。
+   */
   app.get(`${API_PREFIX}/approvals`, (c) => {
     approvals.expireStale();
     const sessionId = c.req.query("sessionId");
-    if (!sessionId) return c.json({ approvals: [] });
-    return c.json({ approvals: approvals.listPending(sessionId) });
+    return c.json({ approvals: sessionId ? approvals.listPending(sessionId) : approvals.listPendingAll() });
+  });
+
+  /**
+   * 已记住的授权。
+   *
+   * 用户批准过的每一条都要能看见——否则"我到底给了它多少权限"这个问题没有答案。
+   */
+  app.get(`${API_PREFIX}/grants`, (c) => {
+    grants.purgeExpired();
+    const previews = approvals.latestByFingerprint();
+    return c.json({
+      grants: grants.list().map((grant) => {
+        const preview = previews.get(grant.fingerprint);
+        return {
+          ...grant,
+          description: preview?.description ?? "（当时没有留下描述）",
+          argsPreview: preview?.argsPreview ?? "",
+        };
+      }),
+    });
+  });
+
+  app.delete(`${API_PREFIX}/grants/:fingerprint`, (c) => {
+    const fingerprint = c.req.param("fingerprint");
+    const revoked = grants.remove(fingerprint);
+    // 审计日志里记指纹前 12 位就够定位，完整指纹没有额外价值
+    if (revoked) logger.info("授权已撤销", { fingerprint: fingerprint.slice(0, 12) });
+    return c.json({ revoked });
   });
 
   /**

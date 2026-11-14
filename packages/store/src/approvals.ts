@@ -52,6 +52,30 @@ const toRow = (r: RawApproval): ApprovalRow => ({
   decidedAt: r.decided_at,
 });
 
+export interface GrantRow {
+  fingerprint: string;
+  toolName: string;
+  grantScope: GrantScope;
+  createdAt: number;
+  expiresAt: number;
+}
+
+interface RawGrant {
+  fingerprint: string;
+  tool_name: string;
+  grant_scope: GrantScope;
+  created_at: number;
+  expires_at: number;
+}
+
+const toGrant = (r: RawGrant): GrantRow => ({
+  fingerprint: r.fingerprint,
+  toolName: r.tool_name,
+  grantScope: r.grant_scope,
+  createdAt: r.created_at,
+  expiresAt: r.expires_at,
+});
+
 export function createApprovalsRepo(db: Db) {
   return {
     create(input: {
@@ -125,6 +149,32 @@ export function createApprovalsRepo(db: Db) {
       ).map(toRow);
     },
 
+    /** 跨会话的待审批。审批中心要能回答"现在有几件事在等我"，而不只是当前这个对话。 */
+    listPendingAll(): ApprovalRow[] {
+      return allRows<RawApproval>(
+        db,
+        "SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at ASC",
+      ).map(toRow);
+    },
+
+    /**
+     * 指纹 → 当初那次"批准并记住"的描述。
+     *
+     * 授权表里只有指纹，用户看到一串 sha256 没法判断该不该撤销。
+     * 这里按 decided_at 正序覆盖，最后留下的是最近一次，正好是"他还记得的那一次"。
+     */
+    latestByFingerprint(): Map<string, { description: string; argsPreview: string }> {
+      const rows = allRows<Pick<RawApproval, "fingerprint" | "description" | "args_preview">>(
+        db,
+        "SELECT fingerprint, description, args_preview FROM approvals WHERE status = 'approved_always' ORDER BY decided_at ASC",
+      );
+      const map = new Map<string, { description: string; argsPreview: string }>();
+      for (const row of rows) {
+        map.set(row.fingerprint, { description: row.description, argsPreview: row.args_preview });
+      }
+      return map;
+    },
+
     listBySession(sessionId: string, limit = 50): ApprovalRow[] {
       return allRows<RawApproval>(
         db,
@@ -152,6 +202,21 @@ export function createGrantsRepo(db: Db) {
       return allRows<{ fingerprint: string }>(db, "SELECT fingerprint FROM grants WHERE expires_at > ?", now).map(
         (r) => r.fingerprint,
       );
+    },
+
+    /** 给设置页看的完整列表：用户有权知道自己批准过什么。 */
+    list(now = Date.now()): GrantRow[] {
+      return allRows<RawGrant>(
+        db,
+        "SELECT * FROM grants WHERE expires_at > ? ORDER BY created_at DESC, rowid DESC",
+        now,
+      ).map(toGrant);
+    },
+
+    /** 撤销。返回 false 表示本来就没有这条。 */
+    remove(fingerprint: string): boolean {
+      const result = db.prepare("DELETE FROM grants WHERE fingerprint = ?").run(fingerprint);
+      return Number(result.changes ?? 0) > 0;
     },
 
     purgeExpired(now = Date.now()): void {

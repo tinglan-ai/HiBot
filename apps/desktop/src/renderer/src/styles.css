@@ -805,3 +805,133 @@ body {
   resize: vertical;
 }
 
+
+/* ---------- 「需要你」面板（跨会话待审批 + 已记住的授权） ---------- */
+/* 待审批卡带参数预览与三个按钮，520px 会把按钮挤成两行 */
+.settings__panel--approvals {
+  max-width: 560px;
+}
+
+/* 顶栏按钮与数字徽标：徽标要"贴着"按钮右上角，所以按钮自己开定位 */
+.topbar__approvals {
+  position: relative;
+}
+
+.badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background: var(--color-warn-fg);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.panel__section {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+
+.panel__empty {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.panel__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pending {
+  padding: var(--space-3);
+  border: 1px solid var(--color-warn-line);
+  border-radius: var(--radius-md);
+  background: var(--color-warn-bg);
+}
+
+.pending__desc {
+  color: var(--color-text-primary);
+  word-break: break-all;
+}
+
+.pending__reason {
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.pending__args {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.pending__args pre {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2);
+  max-height: 140px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg, var(--n-200));
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.pending__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.grant {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.grant__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.grant__tool {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.grant__scope {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.grant__expiry {
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.grant__desc {
+  margin: var(--space-1) 0 var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  word-break: break-all;
+}

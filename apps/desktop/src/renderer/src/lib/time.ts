@@ -38,3 +38,18 @@ export function formatLastActive(at: number | null, now: number): string {
   if (days <= 7) return `${days} 天前`;
   return formatDate(at, now);
 }
+
+/**
+ * 授权还剩多久。和上面那个反着算：一个说"过去多久"，一个说"还有多久"。
+ *
+ * 一律向下取整：剩 29.6 天说成"29 天"只是保守，说成"30 天"会让人晚一天发现权限过期。
+ * 过期或时钟漂移到未来时直说"已过期"，不出现"-3 分钟"这种没人读得懂的文案。
+ */
+export function formatGrantExpiry(expiresAt: number, now: number): string {
+  const left = expiresAt - now;
+  if (left <= 0) return "已过期";
+  if (left < MINUTE) return "还有不到 1 分钟";
+  if (left < HOUR) return `还有 ${Math.floor(left / MINUTE)} 分钟`;
+  if (left < DAY) return `还有 ${Math.floor(left / HOUR)} 小时`;
+  return `还有 ${Math.floor(left / DAY)} 天`;
+}

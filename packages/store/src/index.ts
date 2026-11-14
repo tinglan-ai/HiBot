@@ -7,6 +7,7 @@ export {
   createGrantsRepo,
   type ApprovalRow,
   type ApprovalStatus,
+  type GrantRow,
   type GrantScope,
 } from "./approvals.js";
 export {

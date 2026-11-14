@@ -2,8 +2,10 @@ import {
   // 同一个 schema 既是值（校验入口数据）也是类型（契约类型）。
   DomainEvent as DomainEventSchema,
   type AgentSummary,
+  type ApprovalSummary,
   type CreateAgentInput,
   type DomainEvent,
+  type GrantSummary,
   type HealthResponse,
   type ModelSettings,
   type ModelTestResult,
@@ -32,6 +34,15 @@ export interface HibotClient {
   decideApproval(approvalId: string, decision: "once" | "always" | "deny"): Promise<void>;
   /** 恢复待决审批（应用重连时用） */
   listApprovals(sessionId: string): Promise<ApprovalView[]>;
+  /**
+   * 所有会话的待审批。顶栏的「需要你」要回答的是"现在有几件事在等我"，
+   * 而不是"当前这个对话里有没有"——切走一个 Bot 时用户也在等。
+   */
+  listPendingApprovals(): Promise<ApprovalSummary[]>;
+  /** 记住过的授权。用户有权知道"我到底给了它多少权限" */
+  listGrants(): Promise<GrantSummary[]>;
+  /** 撤销一条授权；返回 false 表示宿主那边本来就没有这条 */
+  revokeGrant(fingerprint: string): Promise<boolean>;
   /** 模型接入配置；密钥只回流尾号，明文永远不出宿主进程 */
   getModelSettings(): Promise<ModelSettings>;
   /** 保存后返回最新配置；apiKey 省略 = 沿用已存的密钥 */
@@ -168,6 +179,24 @@ export function createClient(origin: string, token: string): HibotClient {
     async listApprovals(sessionId) {
       const body = await json<{ approvals: ApprovalView[] }>(`/v1/approvals?sessionId=${sessionId}`);
       return body.approvals;
+    },
+
+    async listPendingApprovals() {
+      const body = await json<{ approvals: ApprovalSummary[] }>("/v1/approvals");
+      return body.approvals;
+    },
+
+    async listGrants() {
+      const body = await json<{ grants: GrantSummary[] }>("/v1/grants");
+      return body.grants;
+    },
+
+    async revokeGrant(fingerprint) {
+      // 指纹是宿主生成的，不保证路径安全，拼进 URL 前先编码
+      const body = await json<{ revoked: boolean }>(`/v1/grants/${encodeURIComponent(fingerprint)}`, {
+        method: "DELETE",
+      });
+      return body.revoked;
     },
 
     getModelSettings: () => json<ModelSettings>("/v1/settings/model"),

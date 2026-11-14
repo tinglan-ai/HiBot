@@ -1,0 +1,38 @@
+import { z } from "zod";
+
+/**
+ * 审批与授权的对外形状。
+ *
+ * 这两个东西界面要"事后管理"：待审批的能在这里批，已经批准的能撤销。
+ * 以前审批卡只在当前会话底部出现，切走了就看不见——用户会怀疑"是不是有东西在等我"。
+ */
+export const ApprovalSummary = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  toolName: z.string(),
+  /** 人类可读："运行命令：rmdir /s /q build" */
+  description: z.string(),
+  /** 为什么要问："这条命令会递归删除" */
+  reason: z.string(),
+  argsPreview: z.string(),
+  grantScope: z.enum(["exact_args", "command_text", "path", "host"]).nullable(),
+  status: z.enum(["pending", "approved_once", "approved_always", "denied", "expired"]),
+  createdAt: z.number().int(),
+  expiresAt: z.number().int(),
+  decidedAt: z.number().int().nullable(),
+});
+export type ApprovalSummary = z.infer<typeof ApprovalSummary>;
+
+/** 已记住的授权。用户批准过的每一条都要能看见、能撤销。 */
+export const GrantSummary = z.object({
+  /** 参数指纹，撤销时用它定位 */
+  fingerprint: z.string(),
+  toolName: z.string(),
+  grantScope: z.enum(["exact_args", "command_text", "path", "host"]),
+  /** 当初那次审批的描述，让用户认得出"这是哪一次" */
+  description: z.string(),
+  argsPreview: z.string(),
+  createdAt: z.number().int(),
+  expiresAt: z.number().int(),
+});
+export type GrantSummary = z.infer<typeof GrantSummary>;

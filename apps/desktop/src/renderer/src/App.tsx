@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import type { AgentSummary } from "@hibot/protocol";
+import type { AgentSummary, ApprovalSummary, GrantSummary } from "@hibot/protocol";
 import { BOT_EMOJIS, PERSONA_TEMPLATES, validateBotForm, type BotFormValues } from "./lib/agents.js";
 import { createClient, type ApprovalView, type HibotClient, type MessageView } from "./lib/client.js";
 import { keyLabel, validateModelForm, type ModelFormErrors, type ModelFormValues } from "./lib/settings.js";
-import { formatLastActive } from "./lib/time.js";
+import { formatGrantExpiry, formatLastActive } from "./lib/time.js";
 import {
   chatReducer,
   humanArgs,
@@ -51,6 +51,11 @@ export function App(): React.JSX.Element {
   const [sendingFor, setSendingFor] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [botFormOpen, setBotFormOpen] = useState(false);
+  // 「需要你」面板：跨会话的待审批 + 已记住的授权。放在 App 里而不是面板里，
+  // 因为顶栏那个数字徽标要用同一个来源，两个地方各拉一次迟早显示不一致
+  const [approvalsOpen, setApprovalsOpen] = useState(false);
+  const [pending, setPending] = useState<ApprovalSummary[]>([]);
+  const [grants, setGrants] = useState<GrantSummary[]>([]);
   // null = 还没问过宿主。未配置时首屏要给引导，否则用户对着一个"能打字但发不出去"的框发愣
   const [modelReady, setModelReady] = useState<boolean | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -121,10 +126,34 @@ export function App(): React.JSX.Element {
     };
   }, [client, selectAgent]);
 
+  /**
+   * 刷新「需要你」的两个列表。
+   *
+   * 不做定时轮询：审批只会在两种时刻变化——SSE 推来 approval.* 事件，或者用户自己动的手。
+   * 定时拉只会在用户什么都没干的时候，每 5 秒打一次 API。
+   */
+  const refreshApprovals = useCallback(async () => {
+    const [nextPending, nextGrants] = await Promise.all([
+      client.listPendingApprovals().catch(() => [] as ApprovalSummary[]),
+      client.listGrants().catch(() => [] as GrantSummary[]),
+    ]);
+    setPending(nextPending);
+    setGrants(nextGrants);
+  }, [client]);
+
+  // 启动时先拉一次：应用重启后审批记录还在库里，徽标不能等到下一条事件才亮
+  useEffect(() => {
+    void refreshApprovals();
+  }, [refreshApprovals]);
+
   // 2) 事件流：只订阅一次，按当前会话过滤。切换 Bot 时不断流，别的 Bot 的 token 只是不进来
   useEffect(() => {
     const unsubscribe = client.subscribe(
       (event) => {
+        // 审批是跨会话的：别的 Bot 里弹的卡也要让顶栏亮起来，所以这条判断要放在最前面
+        if (event.type === "approval.requested" || event.type === "approval.resolved") {
+          void refreshApprovals();
+        }
         if ("sessionId" in event && event.sessionId !== activeSessionRef.current) return;
         dispatch({ type: "event", event });
       },
@@ -134,7 +163,7 @@ export function App(): React.JSX.Element {
       },
     );
     return unsubscribe;
-  }, [client]);
+  }, [client, refreshApprovals]);
 
   // 3) 贴底才自动滚动（避免打断用户向上翻）
   useEffect(() => {
@@ -177,6 +206,38 @@ export function App(): React.JSX.Element {
 
   // 引用稳定：面板靠它挂 Esc 监听，App 每来一个 token 都重渲染，重挂监听没有意义
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const closeApprovals = useCallback(() => setApprovalsOpen(false), []);
+
+  /**
+   * 面板里就地审批。
+   *
+   * 不复用会话底部那张卡的 decide：那张卡会"乐观移除"，靠的是 reducer 里那份 approvals；
+   * 面板里这份是独立的跨会话列表，直接重拉更简单，也不会两边状态打架。
+   */
+  const decideFromPanel = useCallback(
+    async (approvalId: string, decision: "once" | "always" | "deny") => {
+      try {
+        await client.decideApproval(approvalId, decision);
+      } catch (error) {
+        dispatch({ type: "error", message: errorText(error) });
+      }
+      await refreshApprovals();
+    },
+    [client, refreshApprovals],
+  );
+
+  const revokeGrant = useCallback(
+    async (fingerprint: string) => {
+      try {
+        await client.revokeGrant(fingerprint);
+      } catch (error) {
+        dispatch({ type: "error", message: errorText(error) });
+      }
+      // 撤销要真的生效：重拉一次，别只在界面上把它划掉
+      await refreshApprovals();
+    },
+    [client, refreshApprovals],
+  );
   const closeBotForm = useCallback(() => setBotFormOpen(false), []);
 
   const decide = useCallback(
@@ -209,6 +270,22 @@ export function App(): React.JSX.Element {
             <span className="pill__dot" aria-hidden="true" />
             {conn === "online" ? "已连接" : conn === "offline" ? "未连接" : "连接中"}
           </span>
+          <button
+            className="btn btn--ghost btn--sm topbar__approvals"
+            onClick={() => {
+              setApprovalsOpen(true);
+              // 打开时再拉一次：别让用户对着一个可能已经过期的数字
+              void refreshApprovals();
+            }}
+            data-testid="open-approvals"
+          >
+            需要你
+            {pending.length > 0 ? (
+              <span className="badge" data-testid="approval-badge">
+                {pending.length}
+              </span>
+            ) : null}
+          </button>
           <button
             className="btn btn--ghost btn--sm"
             onClick={() => setSettingsOpen(true)}
@@ -324,6 +401,16 @@ export function App(): React.JSX.Element {
           </footer>
         </main>
       </div>
+
+      {approvalsOpen ? (
+        <ApprovalsPanel
+          pending={pending}
+          grants={grants}
+          onClose={closeApprovals}
+          onDecide={(id, decision) => void decideFromPanel(id, decision)}
+          onRevoke={(fingerprint) => void revokeGrant(fingerprint)}
+        />
+      ) : null}
 
       {settingsOpen ? (
         <SettingsPanel
@@ -818,3 +905,136 @@ function NewBotModal({
   );
 }
 
+/** 授权范围的中文。用户不需要知道 `exact_args` 是什么意思，只需要知道"它被允许了什么"。 */
+const GRANT_SCOPE_LABEL: Record<GrantSummary["grantScope"], string> = {
+  exact_args: "这一组参数",
+  command_text: "这条命令",
+  path: "这个路径",
+  host: "这个域名",
+};
+
+/**
+ * 「需要你」面板：跨会话的待审批 + 已记住的授权。
+ *
+ * 为什么需要它：审批卡只出现在当前会话底部，切到别的 Bot 就看不见了；
+ * 而"总是允许"批准过什么，用户此前完全查不到，只能等它过期。
+ */
+function ApprovalsPanel({
+  pending,
+  grants,
+  onClose,
+  onDecide,
+  onRevoke,
+}: {
+  pending: ApprovalSummary[];
+  grants: GrantSummary[];
+  onClose: () => void;
+  onDecide: (id: string, decision: "once" | "always" | "deny") => void;
+  onRevoke: (fingerprint: string) => void;
+}): React.JSX.Element {
+  useEffect(() => {
+    function onKey(event: KeyboardEvent): void {
+      if (event.key === "Escape") onClose();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="settings" data-testid="approvals-backdrop" onClick={onClose}>
+      <div
+        className="settings__panel settings__panel--approvals"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="approvals-title"
+        data-testid="approvals-panel"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={keepFocusInside}
+      >
+        <h2 className="settings__title" id="approvals-title">
+          需要你
+        </h2>
+
+        <section data-testid="approvals-pending">
+          <h3 className="panel__section">等你决定（{pending.length}）</h3>
+          {pending.length === 0 ? (
+            <p className="panel__empty">没有需要你决定的事。</p>
+          ) : (
+            <ul className="panel__list">
+              {pending.map((item) => (
+                <li className="pending" data-testid="pending-item" key={item.id}>
+                  <div className="pending__desc">{item.description}</div>
+                  <div className="pending__reason">{item.reason}</div>
+                  {item.argsPreview ? (
+                    <details className="pending__args">
+                      <summary>看看参数</summary>
+                      <pre>{item.argsPreview}</pre>
+                    </details>
+                  ) : null}
+                  <div className="pending__actions">
+                    <button
+                      className="btn btn--ghost btn--sm"
+                      data-testid="pending-deny"
+                      onClick={() => onDecide(item.id, "deny")}
+                    >
+                      拒绝
+                    </button>
+                    <button
+                      className="btn btn--ghost btn--sm"
+                      data-testid="pending-once"
+                      onClick={() => onDecide(item.id, "once")}
+                    >
+                      允许这一次
+                    </button>
+                    {item.grantScope === null ? null : (
+                      <button
+                        className="btn btn--sm"
+                        data-testid="pending-always"
+                        onClick={() => onDecide(item.id, "always")}
+                      >
+                        总是允许
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section data-testid="approvals-grants">
+          <h3 className="panel__section">已记住的授权（{grants.length}）</h3>
+          {grants.length === 0 ? (
+            <p className="panel__empty">还没有记住任何授权。批准时选「总是允许」才会出现在这里。</p>
+          ) : (
+            <ul className="panel__list">
+              {grants.map((grant) => (
+                <li className="grant" data-testid="grant-item" key={grant.fingerprint}>
+                  <div className="grant__head">
+                    <code className="grant__tool">{grant.toolName}</code>
+                    <span className="grant__scope">{GRANT_SCOPE_LABEL[grant.grantScope]}</span>
+                    <span className="grant__expiry">{formatGrantExpiry(grant.expiresAt, Date.now())}</span>
+                  </div>
+                  <div className="grant__desc">{grant.description}</div>
+                  <button
+                    className="btn btn--ghost btn--sm"
+                    data-testid="grant-revoke"
+                    onClick={() => onRevoke(grant.fingerprint)}
+                  >
+                    撤销
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <div className="settings__actions">
+          <button className="btn btn--ghost" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
