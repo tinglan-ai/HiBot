@@ -8,14 +8,16 @@ import {
   DecideApprovalInput,
   HealthResponse,
   PROTOCOL_VERSION,
+  RenameSessionInput,
   RollbackPersonaInput,
   SaveModelSettingsInput,
+  SearchResponse,
   SendMessageInput,
   UpdateAgentInput,
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
-import type { ApprovalRow } from "@hibot/store";
+import type { ApprovalRow, MessageRow, PartRow, SessionRow } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import type { EventBus } from "./events.js";
 import type { ModelRuntime } from "./model-runtime.js";
@@ -91,6 +93,111 @@ function autoTitleFrom(text: string): string {
 /** 重名靠数据库唯一索引兜住——先查一遍再插会在并发下漏掉（"两个都查了都没有"） */
 function isUniqueViolation(error: unknown): boolean {
   return error instanceof Error && /UNIQUE constraint failed/.test(error.message);
+}
+
+/** 导出件里说话人的标签。用户一侧固定是「你」，助手一侧用 Bot 当前的名字 */
+const EXPORT_USER_LABEL = "你";
+
+/** 会话没起过名时导出标题 */
+const UNTITLED_EXPORT = "未命名对话";
+
+/** 会话挂着的 Bot 查不到时的兜底名字（Bot 已被归档，或是历史数据） */
+const FALLBACK_BOT_NAME = "HiBot";
+
+/**
+ * 一次导出最多带走多少条消息。
+ *
+ * 导出是"把整个对话带走"，不能沿用列表接口那 200 条默认值；
+ * 上限只防几十万条一口气进内存把窗口卡死，正常长对话远远到不了。
+ */
+const EXPORT_MAX_MESSAGES = 10_000;
+
+/** 搜索词上限。再长就不是搜索，是往 LIKE 里塞一整段文章 */
+const SEARCH_QUERY_MAX_CHARS = 200;
+const SEARCH_DEFAULT_LIMIT = 20;
+const SEARCH_MAX_LIMIT = 50;
+
+/** 两位补零：Date 的月份从 0 开始，全靠手拼时间串 */
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** 本地时间写成 ISO 形状：导出件是给人看的，UTC 的 Z 会让人对不上自己几点聊的 */
+function localIso(at: number): string {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+/**
+ * 工具卡转成引用行。
+ *
+ * 片段里存的是 JSON；解析失败返回 null 跳过这一行——导出是"把已发生的事带走"，
+ * 一条写坏的片段不该让整份文件 500。这种坏数据是真实存在的：旧版本写的格式、
+ * 写到一半被强杀的片段。参数预览压成一行：引用块里换行会把它拆散。
+ */
+function renderToolCall(content: string): string | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(content);
+  } catch {
+    // 已知且可控：坏的只是这一条展示数据，跳过它不影响其余部分
+    return null;
+  }
+  if (typeof raw !== "object" || raw === null) return null;
+  if (!("toolName" in raw) || typeof raw.toolName !== "string") return null;
+  if (!("status" in raw) || typeof raw.status !== "string") return null;
+  const preview = "argsPreview" in raw && typeof raw.argsPreview === "string" ? raw.argsPreview : "";
+  const args = preview.replace(/\s+/gu, " ").trim();
+  const head = `> 工具调用：${raw.toolName} — ${raw.status}`;
+  return args === "" ? head : `${head}\n> ${args}`;
+}
+
+/**
+ * 一条消息渲染成 Markdown 块。
+ *
+ * reasoning 不导出：那是模型的草稿，用户要带走的是"它说了什么、干了什么"。
+ * system 也不导出：那是拼给模型的规则，不是两个人之间的对话。
+ * 文本与工具卡按片段顺序穿插；返回 null 表示这条消息没有可导出的内容。
+ */
+function renderMessage(message: MessageRow & { parts: PartRow[] }, botName: string): string | null {
+  if (message.role !== "user" && message.role !== "assistant") return null;
+  const label = message.role === "user" ? EXPORT_USER_LABEL : botName;
+  const blocks: string[] = [];
+  let text = "";
+  const flushText = (): void => {
+    const trimmed = text.trim();
+    if (trimmed !== "") blocks.push(`**${label}**：${trimmed}`);
+    text = "";
+  };
+  // 仓储已按 ordinal 排好，这里不再排一遍
+  for (const part of message.parts) {
+    if (part.kind === "text") {
+      text += part.content;
+      continue;
+    }
+    if (part.kind !== "tool_call") continue;
+    flushText();
+    const line = renderToolCall(part.content);
+    if (line !== null) blocks.push(line);
+  }
+  flushText();
+  return blocks.length > 0 ? blocks.join("\n\n") : null;
+}
+
+/** 导出全文：标题 + Bot 与导出时间 + 按顺序的各方消息 */
+function renderExport(input: {
+  title: string | null;
+  botName: string;
+  exportedAt: number;
+  messages: Array<MessageRow & { parts: PartRow[] }>;
+}): string {
+  const rawTitle = input.title?.trim() ?? "";
+  const title = rawTitle === "" ? UNTITLED_EXPORT : rawTitle;
+  const header = `# ${title}\n\n> Bot：${input.botName} · 导出时间：${localIso(input.exportedAt)}\n\n---`;
+  const blocks = input.messages
+    .map((m) => renderMessage(m, input.botName))
+    .filter((b): b is string => b !== null);
+  return `${[header, ...blocks].join("\n\n")}\n`;
 }
 
 /**
@@ -442,6 +549,18 @@ export function buildApp(options: BuildAppOptions): Hono {
     }
   });
 
+  /**
+   * 会话存在且没被归档。
+   *
+   * 软删之后 get() 仍然查得到它（历史与审计要靠这行记录），
+   * 所以每个面向用户的接口都得自己判一次 deletedAt——
+   * 否则"删掉"只是从列表里消失，点开旧链接还能接着聊。
+   */
+  function findLiveSession(id: string): SessionRow | null {
+    const session = sessions.get(id);
+    return session !== null && session.deletedAt === null ? session : null;
+  }
+
   app.post(`${API_PREFIX}/sessions`, async (c) => {
     // as: req.json() 的静态类型是 unknown/any；这里立刻过 zod，不再把裸值往下传
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
@@ -473,9 +592,79 @@ export function buildApp(options: BuildAppOptions): Hono {
     return c.json({ sessions: sessions.list(agentId) });
   });
 
+  /**
+   * 改标题。
+   *
+   * 直接改 title、不动 updated_at（语义同 store 的 rename）：改个名不等于刚聊过，
+   * 否则把三个月前的旧对话改个名就会顶到列表最前面。
+   */
+  app.patch(`${API_PREFIX}/sessions/:id`, async (c) => {
+    const id = c.req.param("id");
+    const parsed = RenameSessionInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json(
+        makeProblem("VALIDATION_FAILED", {
+          detail: "标题要 1-100 个字。",
+          context: { issues: parsed.error.issues },
+        }),
+        400,
+      );
+    }
+
+    const session = findLiveSession(id);
+    if (!session) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在，它可能已经被删了。" }), 404);
+    }
+    sessions.rename(id, parsed.data.title);
+    // rename 只写 title 一列，其余字段用刚读到的那份就是改完之后的状态
+    return c.json({ session: { ...session, title: parsed.data.title } });
+  });
+
+  /**
+   * 删除会话（软删）。
+   *
+   * 不硬删：tool_audit 对 sessions 是 ON DELETE CASCADE，
+   * 一行 DELETE 会把"它当时想干什么"的审计证据连同消息一起抹掉。
+   */
+  app.delete(`${API_PREFIX}/sessions/:id`, (c) => {
+    const id = c.req.param("id");
+    // archive 只处理活会话：不存在或已删都返回 false，正好对上 404
+    if (!sessions.archive(id)) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在，它可能已经被删了。" }), 404);
+    }
+    logger.info("会话已归档", { sessionId: id });
+    return c.json({ archived: true });
+  });
+
+  /**
+   * 搜消息。
+   *
+   * q 必须显式校验：空串会让 LIKE '%%' 把整库正文捞回来，既慢又对用户没用；
+   * 200 字以上不是搜索，是往 LIKE 里塞一整段文章。
+   * agentId 必填：跨 Bot 的搜索会把"哪个助理知道这件事"这个信息搅乱。
+   */
+  app.get(`${API_PREFIX}/search`, (c) => {
+    const q = (c.req.query("q") ?? "").trim();
+    if (q === "" || q.length > SEARCH_QUERY_MAX_CHARS) {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "搜索词要 1-200 个字。" }), 400);
+    }
+    const agentId = (c.req.query("agentId") ?? "").trim();
+    if (agentId === "") {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "要指定在哪个 Bot 的对话里搜。" }), 400);
+    }
+
+    // ?limit=abc → NaN；NaN 绑进 SQLite 会变成 LIMIT NULL（等于不限量）
+    const rawLimit = Number(c.req.query("limit") ?? SEARCH_DEFAULT_LIMIT);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.trunc(rawLimit), 1), SEARCH_MAX_LIMIT)
+      : SEARCH_DEFAULT_LIMIT;
+
+    return c.json(SearchResponse.parse({ hits: messages.search({ agentId, query: q, limit }) }));
+  });
+
   app.get(`${API_PREFIX}/sessions/:id/messages`, (c) => {
     const id = c.req.param("id");
-    if (!sessions.get(id)) {
+    if (!findLiveSession(id)) {
       return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
     }
     // ?limit=abc 会得到 NaN；SQLite 把 NaN 绑成 NULL，LIMIT NULL 等于不限量。
@@ -486,6 +675,31 @@ export function buildApp(options: BuildAppOptions): Hono {
   });
 
   /**
+   * 导出会话为 Markdown。
+   *
+   * 为什么是文本不是 JSON 包：用户要的是"把这段对话发给人 / 存进笔记"，
+   * .md 双击就能看；JSON 还得再写脚本解析。
+   */
+  app.get(`${API_PREFIX}/sessions/:id/export`, (c) => {
+    const id = c.req.param("id");
+    const session = findLiveSession(id);
+    if (!session) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在，它可能已经被删了。" }), 404);
+    }
+    const markdown = renderExport({
+      title: session.title,
+      botName: agents.get(session.agentId)?.name ?? FALLBACK_BOT_NAME,
+      exportedAt: Date.now(),
+      messages: messages.listBySession(id, EXPORT_MAX_MESSAGES),
+    });
+    return c.body(markdown, 200, {
+      "content-type": "text/markdown; charset=utf-8",
+      // 文件名固定 ASCII：中文标题进 filename 在各家浏览器里编码不一致，会变成乱码
+      "content-disposition": 'attachment; filename="hibot-chat.md"',
+    });
+  });
+
+  /**
    * 发消息。同步跑完一个回合再返回（MVP）。
    *
    * 为什么不在这里流式返回：事件统一走 /v1/events 那一条 SSE（ADR-0005），
@@ -493,7 +707,7 @@ export function buildApp(options: BuildAppOptions): Hono {
    */
   app.post(`${API_PREFIX}/sessions/:id/messages`, async (c) => {
     const sessionId = c.req.param("id");
-    if (!sessions.get(sessionId)) {
+    if (!findLiveSession(sessionId)) {
       return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
     }
 
@@ -524,7 +738,8 @@ export function buildApp(options: BuildAppOptions): Hono {
     const startedTurnAt = Date.now();
     logger.info("回合开始", { sessionId, model: chosen.model, historyLimit: undefined });
 
-    const session = sessions.get(sessionId);
+    // 再查一次：上面那次校验与这里之间隔着 await，会话可能刚被删
+    const session = findLiveSession(sessionId);
     if (!session) return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
     const agent = agents.get(session.agentId);
     const systemPrompt = composeSystemPrompt(agent, options.systemPrompt);

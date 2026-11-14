@@ -5,4 +5,5 @@ export * from "./settings.js";
 export * from "./agents.js";
 export * from "./approvals.js";
 export * from "./jobs.js";
+export * from "./sessions.js";
 export * from "./version.js";

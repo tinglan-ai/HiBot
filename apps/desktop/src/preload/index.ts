@@ -1,4 +1,4 @@
-import { contextBridge } from "electron";
+import { contextBridge, ipcRenderer } from "electron";
 
 /**
  * 预加载只暴露两件事：
@@ -24,10 +24,26 @@ contextBridge.exposeInMainWorld("hibot", {
   origin,
   token,
   platform: process.platform,
+  /**
+   * 把文本存到用户选的位置（导出对话）。
+   *
+   * 这是唯一一个"渲染器请求落盘"的通道，所以它只收文本、路径由系统保存框决定：
+   * 不能让它变成绕过审批的通用写文件入口。
+   */
+  saveTextFile: async (input: HibotSaveTextInput): Promise<{ saved: boolean }> =>
+    // as: ipcRenderer.invoke 的静态类型是 any；主进程侧固定回这个形状，见 main/index.ts
+    ipcRenderer.invoke("hibot:save-text", input) as Promise<{ saved: boolean }>,
 } satisfies HibotBridge);
+
+export interface HibotSaveTextInput {
+  /** 建议的文件名（不含目录）；用户可以改 */
+  defaultName: string;
+  content: string;
+}
 
 export interface HibotBridge {
   readonly origin: string;
   readonly token: string;
   readonly platform: string;
+  saveTextFile(input: HibotSaveTextInput): Promise<{ saved: boolean }>;
 }

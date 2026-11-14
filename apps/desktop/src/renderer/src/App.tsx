@@ -5,6 +5,7 @@ import type {
   GrantSummary,
   JobSummary,
   PersonaVersion,
+  SearchHit,
   SessionSummary,
 } from "@hibot/protocol";
 import {
@@ -24,7 +25,7 @@ import {
   isDecided,
 } from "./lib/approvals.js";
 import { keyLabel, validateModelForm, type ModelFormErrors, type ModelFormValues } from "./lib/settings.js";
-import { sessionTitle } from "./lib/sessions.js";
+import { exportFileName, sessionTitle } from "./lib/sessions.js";
 import { formatArchivedAt, formatGrantExpiry, formatLastActive } from "./lib/time.js";
 import {
   chatReducer,
@@ -48,6 +49,14 @@ type BotFormTarget = { mode: "create" } | { mode: "edit"; agent: AgentSummary };
 
 /** 一次拉多少条已处理审批。50 条足够翻"上周它想动我什么"，再多面板自己就要滚很久 */
 const APPROVAL_HISTORY_LIMIT = 50;
+
+/**
+ * 搜索防抖。
+ *
+ * 每敲一个字打一次请求，宿主要拿整段关键词去扫消息表，输入框会变成慢动作；
+ * 200ms 是"打完停顿一下结果就出来"的手感，再长会让人以为没反应。
+ */
+const SEARCH_DEBOUNCE_MS = 200;
 
 /** 错误统一给用户看 message；String(error) 会吐出 "[object Object]"，那种提示等于没给 */
 function errorText(error: unknown): string {
@@ -624,6 +633,52 @@ export function App(): React.JSX.Element {
   }, [client, currentAgent, loadSession]);
 
   /**
+   * 点了搜索结果里的某条命中：关面板，跳到它所在的会话。
+   *
+   * AgentSummary 从 agents 里按 hit.agentId 找，而不是直接用 currentAgent：
+   * 搜索现在只查当前 Bot，但命中自己带着 agentId，以后放开跨 Bot 搜索时这里不用改。
+   * 会话对象传 null——搜索接口只回片段，手里没有标题；打开一次面板就校正了。
+   */
+  const openSearchHit = useCallback(
+    (hit: SearchHit) => {
+      setSessionsOpen(false);
+      const agent = agents.find((a) => a.id === hit.agentId) ?? currentAgent;
+      if (agent === null) return;
+      const seq = (loadSeqRef.current += 1);
+      void loadSession(agent, hit.sessionId, seq, null);
+    },
+    [agents, currentAgent, loadSession],
+  );
+
+  /**
+   * 面板里刚删掉一个会话。
+   *
+   * 删的是当前这个时才要换地方，而且必须重拉一次列表来决定去哪：面板手里那份
+   * 可能是删除前的，宿主那边"当前会话"也跟着变了，凭本地状态猜会和宿主说岔。
+   * 一个都不剩时就新建一个——停在"没有对话"上，用户下一步只能自己再点一次新建。
+   */
+  const forgetSession = useCallback(
+    async (deletedId: string) => {
+      if (deletedId !== activeSessionRef.current) return;
+      const agent = currentAgent;
+      if (agent === null) return;
+      try {
+        const remaining = await client.listSessions(agent.id);
+        const next = remaining[0];
+        if (next === undefined) {
+          await newSession();
+          return;
+        }
+        const seq = (loadSeqRef.current += 1);
+        await loadSession(agent, next.id, seq, next);
+      } catch (error) {
+        dispatch({ type: "error", message: errorText(error) });
+      }
+    },
+    [client, currentAgent, loadSession, newSession],
+  );
+
+  /**
    * 面板拉到列表后校正顶栏标题。
    *
    * 按 agent.sessionId 恢复出来的会话，本地手里只有 id；标题只有这份列表能拿到。
@@ -961,6 +1016,8 @@ export function App(): React.JSX.Element {
           onSelect={switchSession}
           onNew={newSession}
           onLoaded={syncSessionTitle}
+          onSearchHit={openSearchHit}
+          onDeleted={forgetSession}
         />
       ) : null}
 
@@ -1067,6 +1124,57 @@ function ArchiveIcon(): React.JSX.Element {
     <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
       <path
         d="M2.5 4.5h11M4 4.5v7.5h8V4.5M6.5 7.5h3"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * 会话行的三个行内操作图标。
+ *
+ * 一行里还要放标题和时间，480px 的面板塞不下"重命名/导出/删除"六个字；
+ * 图标保留 24px 的可点区，语义交给 aria-label 和 title——和左栏归档按钮同一套做法。
+ */
+function RenameIcon(): React.JSX.Element {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path
+        d="M3 13h2.2l7-7-2.2-2.2-7 7V13zM11.4 3.4l1.2 1.2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function ExportIcon(): React.JSX.Element {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path
+        d="M8 2.5v7M5 6.8 8 9.8l3-3M3 13h10"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function TrashIcon(): React.JSX.Element {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path
+        d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5 5 13h6l.5-8.5M6.8 7v3.6M9.2 7v3.6"
         fill="none"
         stroke="currentColor"
         strokeWidth="1.3"
@@ -1859,6 +1967,8 @@ function SessionsPanel({
   onSelect,
   onNew,
   onLoaded,
+  onSearchHit,
+  onDeleted,
 }: {
   client: HibotClient;
   agent: AgentSummary;
@@ -1869,32 +1979,82 @@ function SessionsPanel({
   onNew: () => Promise<string | null>;
   /** 列表拉到了：顶栏标题要靠它校正——按 agent.sessionId 恢复的会话本地手里没有对象 */
   onLoaded: (sessions: SessionSummary[]) => void;
+  /** 点了搜索命中：关面板并跳到那条消息所在的会话，换会话与顶栏标题由 App 负责 */
+  onSearchHit: (hit: SearchHit) => void;
+  /** 删掉了一个会话。删的是当前会话时，App 负责换到下一个（或新建一个） */
+  onDeleted: (sessionId: string) => Promise<void>;
 }): React.JSX.Element {
   // null = 还没拉到。空数组是"确实一个都没有"，两者不能混：拉到之前说"还没有对话"是在说假话
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 搜索词与结果。hits 为 null = 还没出结果，空数组 = 确实没找到：两者不能混，
+  // 搜索中的那一瞬写「没找到」是在说假话
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  // 行内改名的目标与草稿。同一时刻只改一行：两行同时开输入框，用户分不清哪个回车会提交
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState("");
+  // 删除确认条的目标。删会话会让聊天记录从列表里消失，点一下按钮还得再问一次
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [exportingId, setExportingId] = useState<string | null>(null);
+  // 一次性的操作结果（已导出 / 失败原因）。用户取消保存不是错误，不进这里
+  const [notice, setNotice] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
+  // 搜索请求序号：新查询一出现就作废在飞的旧请求，旧结果不许覆盖新结果
+  const searchSeqRef = useRef(0);
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
 
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const rows = await client.listSessions(agent.id);
-        if (cancelled) return;
-        setSessions(rows);
-        onLoaded(rows);
-      } catch (err) {
-        if (!cancelled) setError(errorText(err));
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+  /** 重拉列表并把最新一份交给 App 校正顶栏标题。改名/删除之后都走它 */
+  const reload = useCallback(async (): Promise<void> => {
+    const rows = await client.listSessions(agent.id);
+    setSessions(rows);
+    onLoaded(rows);
   }, [agent.id, client, onLoaded]);
+
+  useEffect(() => {
+    void reload().catch((err: unknown) => setError(errorText(err)));
+  }, [reload]);
+
+  const trimmedQuery = query.trim();
+  const searchActive = trimmedQuery !== "";
+
+  useEffect(() => {
+    // 一有输入就换号，而不是等请求发出去才换：防抖这 200ms 里旧请求正好回来时，
+    // cleanup 已经清掉了定时器，但清不掉已经飞出去的响应，只有序号能挡住它。
+    const seq = (searchSeqRef.current += 1);
+    if (trimmedQuery === "") {
+      setHits(null);
+      setSearchError(null);
+      setSearching(false);
+      return;
+    }
+    setHits(null);
+    setSearchError(null);
+    setSearching(true);
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const rows = await client.searchMessages(trimmedQuery, agent.id);
+          if (seq !== searchSeqRef.current) return;
+          setHits(rows);
+        } catch (err) {
+          if (seq !== searchSeqRef.current) return;
+          setSearchError(errorText(err));
+          setHits([]);
+        } finally {
+          if (seq === searchSeqRef.current) setSearching(false);
+        }
+      })();
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [agent.id, client, trimmedQuery]);
 
   async function create(): Promise<void> {
     setBusy(true);
+    setNotice(null);
     const failure = await onNew();
     setBusy(false);
     // 成功就把面板收掉：对话区已经换了新会话，面板再压在上面只是挡路
@@ -1902,8 +2062,74 @@ function SessionsPanel({
     else setError(failure);
   }
 
+  function startRename(session: SessionSummary): void {
+    setEditingId(session.id);
+    setConfirmDeleteId(null);
+    setNotice(null);
+    // 未命名会话给空串而不是「新对话」：那是显示兜底，不是真标题，
+    // 让用户先把三个兜底字删掉再打自己的，纯属添乱
+    setTitleDraft(session.title ?? "");
+  }
+
+  function cancelRename(): void {
+    setEditingId(null);
+    setTitleDraft("");
+  }
+
+  async function commitRename(sessionId: string): Promise<void> {
+    const title = titleDraft.trim();
+    // 空标题不提交：宿主会拒，界面也不必为一次注定失败的请求闪一下
+    if (title === "") return;
+    cancelRename();
+    try {
+      await client.renameSession(sessionId, title);
+      // 重拉而不是本地改标题：宿主的 PATCH 可能同时动 updatedAt，本地拼一份会和排序对不上
+      await reload();
+    } catch (err) {
+      setNotice({ text: errorText(err), tone: "bad" });
+    }
+  }
+
+  async function confirmDelete(): Promise<void> {
+    if (confirmDeleteId === null) return;
+    const sessionId = confirmDeleteId;
+    setDeleting(true);
+    try {
+      await client.deleteSession(sessionId);
+      setConfirmDeleteId(null);
+      // 命中列表里可能还有被删会话的片段：删完退回会话列表，别让人点进一个不存在的会话
+      setQuery("");
+      await onDeleted(sessionId);
+      await reload();
+    } catch (err) {
+      setNotice({ text: errorText(err), tone: "bad" });
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  async function handleExport(session: SessionSummary): Promise<void> {
+    setExportingId(session.id);
+    setNotice(null);
+    try {
+      const content = await client.exportSession(session.id);
+      const result = await window.hibot.saveTextFile({
+        defaultName: exportFileName(session.title),
+        content,
+      });
+      // saved=false 是用户在系统保存框里点了取消，不是错误：不提示、不报红，下次还能再点
+      setNotice(result.saved ? { text: "已导出", tone: "ok" } : null);
+    } catch (err) {
+      setNotice({ text: errorText(err), tone: "bad" });
+    } finally {
+      setExportingId(null);
+    }
+  }
+
   // 时间只按打开面板这一刻算：列表不会在这里实时走动，没必要每来一个 token 重算一遍
   const now = Date.now();
+  /** 确认条要写出删的是哪个对话的标题；列表还没拉到时退回一句通用文案 */
+  const deletingSession = sessions?.find((s) => s.id === confirmDeleteId) ?? null;
 
   return (
     <div className="settings" data-testid="sessions-backdrop" onClick={onClose}>
@@ -1926,6 +2152,17 @@ function SessionsPanel({
         </p>
 
         <div className="sessions__head">
+          <input
+            className="settings__input sessions__search"
+            type="search"
+            value={query}
+            placeholder="搜这个 Bot 说过的话"
+            aria-label="搜这个 Bot 说过的话"
+            spellCheck={false}
+            autoComplete="off"
+            onChange={(event) => setQuery(event.target.value)}
+            data-testid="session-search"
+          />
           <button
             type="button"
             className="btn btn--sm"
@@ -1937,13 +2174,85 @@ function SessionsPanel({
           </button>
         </div>
 
+        {notice === null ? null : (
+          <div
+            className={`settings__status settings__status--${notice.tone}`}
+            role={notice.tone === "bad" ? "alert" : "status"}
+            data-testid="sessions-notice"
+          >
+            {notice.text}
+          </div>
+        )}
+
         {error === null ? null : (
           <div className="settings__status settings__status--bad" role="alert" data-testid="sessions-error">
             {error}
           </div>
         )}
 
-        {sessions === null ? (
+        {confirmDeleteId === null ? null : (
+          <div className="bot-confirm" role="alert" data-testid="session-delete-confirm">
+            <span>
+              删除「{deletingSession === null ? "这个对话" : sessionTitle(deletingSession)}」？
+              删除后这个对话的聊天记录不再显示。
+            </span>
+            <span className="bot-confirm__actions">
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => setConfirmDeleteId(null)}
+                disabled={deleting}
+                data-testid="session-delete-cancel"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => void confirmDelete()}
+                disabled={deleting}
+                data-testid="session-delete-ok"
+              >
+                {deleting ? "删除中…" : "删除"}
+              </button>
+            </span>
+          </div>
+        )}
+
+        {searchActive ? (
+          searchError !== null ? (
+            <div className="settings__status settings__status--bad" role="alert" data-testid="search-error">
+              {searchError}
+            </div>
+          ) : hits === null ? (
+            <p className="panel__empty">{searching ? "正在搜索…" : "输入关键词，搜它说过的话"}</p>
+          ) : hits.length === 0 ? (
+            <p className="panel__empty" data-testid="search-empty">
+              没找到。换个词试试——只搜这个 Bot 说过的内容。
+            </p>
+          ) : (
+            <ul className="panel__list">
+              {hits.map((hit) => (
+                <li key={hit.messageId}>
+                  <button
+                    type="button"
+                    className="search-hit"
+                    onClick={() => onSearchHit(hit)}
+                    data-testid="search-hit"
+                  >
+                    <span className="search-hit__snippet">{hit.snippet}</span>
+                    <span className="search-hit__meta">
+                      <span className="search-hit__title">{sessionTitle(hit)}</span>
+                      <span className="search-hit__role">
+                        {hit.role === "user" ? "你" : hit.role === "assistant" ? agent.name : "系统"}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )
+        ) : sessions === null ? (
           <p className="panel__empty">正在读取对话…</p>
         ) : sessions.length === 0 ? (
           <p className="panel__empty">还没有对话。点上面的「新建对话」开一个。</p>
@@ -1951,27 +2260,95 @@ function SessionsPanel({
           <ul className="panel__list">
             {sessions.map((session) => {
               const active = session.id === currentSessionId;
+              if (editingId === session.id) {
+                return (
+                  <li key={session.id} className="session-item" data-testid="session-item">
+                    <input
+                      className="session-title-input"
+                      value={titleDraft}
+                      autoFocus
+                      maxLength={100}
+                      aria-label="对话标题"
+                      spellCheck={false}
+                      autoComplete="off"
+                      onChange={(event) => setTitleDraft(event.target.value)}
+                      onBlur={cancelRename}
+                      onKeyDown={(event) => {
+                        // 中文输入法组词时的回车是"选候选"，不是提交
+                        if (event.nativeEvent.isComposing) return;
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void commitRename(session.id);
+                        } else if (event.key === "Escape") {
+                          // 必须拦住冒泡：面板自己挂着 Esc 关闭，否则"取消改名"会连面板一起关掉
+                          event.stopPropagation();
+                          cancelRename();
+                        }
+                      }}
+                      data-testid="session-title-input"
+                    />
+                  </li>
+                );
+              }
               return (
                 <li key={session.id}>
                   {/*
-                    整行是一个按钮，而不是行里再塞一个"切换"链接：
-                    会话列表的每一行本身就该可点，多一个小按钮只会把可点区缩小。
+                    行内三个操作按钮只能和主按钮并列，不能塞进主按钮里（按钮不能嵌套按钮）。
+                    主按钮吃掉剩余宽度，点行中间仍然是把这一行切过去——这是原来整行一个大按钮的手感。
                   */}
-                  <button
-                    type="button"
-                    className={`session-row${active ? " session-row--current" : ""}`}
-                    aria-current={active ? "true" : undefined}
-                    onClick={() => onSelect(session)}
-                    data-testid="session-item"
-                  >
-                    <span className="session-row__title">{sessionTitle(session)}</span>
-                    {active ? (
-                      <span className="session-row__now" data-testid="session-current">
-                        当前
-                      </span>
-                    ) : null}
-                    <span className="session-row__meta">{formatLastActive(session.updatedAt, now)}</span>
-                  </button>
+                  <div className={`session-item${active ? " session-item--current" : ""}`} data-testid="session-item">
+                    <button
+                      type="button"
+                      className="session-row__main"
+                      aria-current={active ? "true" : undefined}
+                      onClick={() => onSelect(session)}
+                    >
+                      <span className="session-row__title">{sessionTitle(session)}</span>
+                      {active ? (
+                        <span className="session-row__now" data-testid="session-current">
+                          当前
+                        </span>
+                      ) : null}
+                      <span className="session-row__meta">{formatLastActive(session.updatedAt, now)}</span>
+                    </button>
+                    <span className="session-row__actions">
+                      <button
+                        type="button"
+                        className="session-action"
+                        onClick={() => startRename(session)}
+                        title="重命名"
+                        aria-label={`重命名「${sessionTitle(session)}」`}
+                        data-testid="session-rename"
+                      >
+                        <RenameIcon />
+                      </button>
+                      <button
+                        type="button"
+                        className="session-action"
+                        onClick={() => void handleExport(session)}
+                        disabled={exportingId !== null}
+                        title="导出为 Markdown"
+                        aria-label={`导出「${sessionTitle(session)}」`}
+                        data-testid="session-export"
+                      >
+                        <ExportIcon />
+                      </button>
+                      <button
+                        type="button"
+                        className="session-action session-action--danger"
+                        onClick={() => {
+                          setEditingId(null);
+                          setNotice(null);
+                          setConfirmDeleteId(session.id);
+                        }}
+                        title="删除"
+                        aria-label={`删除「${sessionTitle(session)}」`}
+                        data-testid="session-delete"
+                      >
+                        <TrashIcon />
+                      </button>
+                    </span>
+                  </div>
                 </li>
               );
             })}
@@ -1987,7 +2364,6 @@ function SessionsPanel({
     </div>
   );
 }
-
 /** 授权范围的中文。用户不需要知道 `exact_args` 是什么意思，只需要知道"它被允许了什么"。 */
 /** 后台任务的状态文案。四个状态都要能一眼分清——"已停止"和"已超时"是两件事。 */
 const JOB_STATUS_LABEL: Record<JobSummary["status"], string> = {

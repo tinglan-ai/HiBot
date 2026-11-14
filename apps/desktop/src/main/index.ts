@@ -1,5 +1,6 @@
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { BrowserWindow, app, safeStorage, shell } from "electron";
+import { BrowserWindow, app, dialog, ipcMain, safeStorage, shell } from "electron";
 import { startHost, type HostHandle, type SecretBox } from "@hibot/host";
 
 // Windows 上必须显式设置 AppUserModelID，否则任务栏图标与通知不生效
@@ -55,6 +56,34 @@ function createWindow(): void {
     void mainWindow.loadFile(join(__dirname, "../renderer/index.html"));
   }
 }
+
+/** 导出文本的大小上限：对话导出不会超过这个量级，超过就是有人在滥用通道 */
+const MAX_EXPORT_BYTES = 20 * 1024 * 1024;
+
+/**
+ * 把一段文本存到用户选的位置。
+ *
+ * 渲染器不能直接碰 fs，也不该自己决定落盘路径（路径由系统保存框选，用户可见）。
+ * 只接受纯文本：这个通道不是通用的文件写入口，别让它变成绕过审批的写文件后门。
+ */
+ipcMain.handle("hibot:save-text", async (_event, input: unknown) => {
+  if (typeof input !== "object" || input === null) return { saved: false };
+  const record = input as { defaultName?: unknown; content?: unknown };
+  if (typeof record.content !== "string" || record.content.length > MAX_EXPORT_BYTES) {
+    return { saved: false };
+  }
+  // 默认文件名里不能带路径分隔符与 Windows 保留字符，否则保存框可能从别处打开
+  const raw = typeof record.defaultName === "string" && record.defaultName.trim() !== "" ? record.defaultName : "hibot-export.md";
+  const defaultName = raw.replace(/[\\/:*?"<>|]/g, "-");
+  const { canceled, filePath } = await dialog.showSaveDialog({
+    title: "导出对话",
+    defaultPath: defaultName,
+    filters: [{ name: "Markdown", extensions: ["md"] }],
+  });
+  if (canceled || filePath === undefined || filePath === "") return { saved: false };
+  await writeFile(filePath, record.content, "utf8");
+  return { saved: true };
+});
 
 /**
  * 密钥加解密交给操作系统：Windows 走 DPAPI、macOS 走 Keychain（《05》§3）。

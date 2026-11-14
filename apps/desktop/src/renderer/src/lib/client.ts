@@ -13,6 +13,7 @@ import {
   type ModelTestResult,
   type PersonaVersion,
   type SaveModelSettingsInput,
+  type SearchHit,
   type SessionSummary,
   type UpdateAgentInput,
 } from "@hibot/protocol";
@@ -42,6 +43,17 @@ export interface HibotClient {
   rollbackPersona(agentId: string, versionId: number): Promise<AgentSummary>;
   /** 会话列表。传 agentId 只看这个 Bot 的——「对话」面板要的是当前同事的对话，不是全部 */
   listSessions(agentId?: string): Promise<SessionSummary[]>;
+  /** 重命名会话。标题会 trim；空标题宿主会拒 */
+  renameSession(sessionId: string, title: string): Promise<SessionSummary>;
+  /**
+   * 删除会话（软删）。聊天记录从所有列表里消失，但审计证据保留——
+   * 审计是追加式的，删会话不该把"它当时想干什么"一起抹掉。
+   */
+  deleteSession(sessionId: string): Promise<boolean>;
+  /** 在这个 Bot 的消息里搜一句话。跨会话，返回片段与所属会话 */
+  searchMessages(query: string, agentId: string, limit?: number): Promise<SearchHit[]>;
+  /** 导出为 Markdown 文本。不直接落盘：落哪由外壳弹保存框决定 */
+  exportSession(sessionId: string): Promise<string>;
   /** 后台任务。面板打开时轮询；关掉面板就不再拉 */
   listJobs(): Promise<JobSummary[]>;
   /** 从 offset 开始读增量输出；offset 传上一次的 nextOffset */
@@ -264,6 +276,34 @@ export function createClient(origin: string, token: string): HibotClient {
       const query = agentId === undefined ? "" : `?agentId=${encodeURIComponent(agentId)}`;
       const r = await json<{ sessions: SessionSummary[] }>(`/v1/sessions${query}`);
       return r.sessions;
+    },
+
+    async renameSession(sessionId, title) {
+      const body = await json<{ session: SessionSummary }>(
+        `/v1/sessions/${encodeURIComponent(sessionId)}`,
+        { method: "PATCH", body: JSON.stringify({ title }) },
+      );
+      return body.session;
+    },
+
+    async deleteSession(sessionId) {
+      const body = await json<{ archived: boolean }>(
+        `/v1/sessions/${encodeURIComponent(sessionId)}`,
+        { method: "DELETE" },
+      );
+      return body.archived;
+    },
+
+    async searchMessages(query, agentId, limit = 20) {
+      const params = new URLSearchParams({ q: query, agentId, limit: String(limit) });
+      const body = await json<{ hits: SearchHit[] }>(`/v1/search?${params.toString()}`);
+      return body.hits;
+    },
+
+    async exportSession(sessionId) {
+      const res = await fetch(`${origin}/v1/sessions/${encodeURIComponent(sessionId)}/export`, { headers });
+      if (!res.ok) throw new Error(`导出失败：HTTP ${res.status}`);
+      return await res.text();
     },
 
     async createSession(agentId, title) {

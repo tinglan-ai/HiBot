@@ -23,3 +23,37 @@ export function sessionTitle(session: Pick<SessionSummary, "title"> | null): str
   const chars = Array.from(title);
   return chars.length > MAX_TITLE_CHARS ? `${chars.slice(0, MAX_TITLE_CHARS).join("")}…` : title;
 }
+
+/**
+ * Windows 文件名里不允许出现的字符。
+ *
+ * 标题是用户随手打的：会写「周报/11月」「Re: 明天」，这些字符直接拼进保存框会被拒，
+ * 或者被系统当成路径分隔符。控制字符一并去掉——粘贴进来的标题里可能夹着看不见的换行。
+ */
+const WINDOWS_ILLEGAL_CHARS = /[\\/:*?"<>|]/g;
+
+/** 控制字符单独判：写进正则字面量会被 lint 拦（规则不区分"故意的"和"手滑的"）。*/
+function stripControlChars(raw: string): string {
+  return Array.from(raw)
+    .filter((ch) => ch.charCodeAt(0) >= 0x20)
+    .join("");
+}
+
+/**
+ * 导出对话时的建议文件名。
+ *
+ * 标题可能是 null（还没起名）或全是非法字符，兜底成「对话」：保存框弹出来时文件名一栏
+ * 空着，等于让用户自己收尾。结尾的点和空格也要去掉——Windows 会静默吞掉它们，
+ * 保存下来的文件名和显示的名字就对不上了。
+ *
+ * ponytail: 不处理 CON/NUL 这类保留设备名，保存框会拒绝并让用户改个名，代价只是一次重试。
+ */
+export function exportFileName(title: string | null): string {
+  const base = stripControlChars(title ?? "")
+    .replace(WINDOWS_ILLEGAL_CHARS, "")
+    .replace(/[. ]+$/, "")
+    .trim();
+  const name = base === "" ? "对话" : base;
+  // 标题自己已经带 .md 就不叠第二层：用户起的名字应该被尊重，`周报.md.md` 看着像 bug
+  return /\.md$/i.test(name) ? name : `${name}.md`;
+}

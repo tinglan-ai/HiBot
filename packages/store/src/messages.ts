@@ -39,6 +39,67 @@ interface RawPart {
   created_at: number;
 }
 
+/** 搜索命中的一条消息（同一消息命中多个片段只算一条） */
+export interface SearchHitRow {
+  sessionId: string;
+  agentId: string;
+  /** 会话标题；没起过名的是 null */
+  title: string | null;
+  messageId: string;
+  role: Role;
+  /** 命中位置前后各一小段，换行已压成空格 */
+  snippet: string;
+  createdAt: number;
+}
+
+interface RawSearchHit {
+  message_id: string;
+  session_id: string;
+  agent_id: string;
+  title: string | null;
+  role: Role;
+  content: string;
+  created_at: number;
+}
+
+/** 片段里命中词前后各留多少字 */
+const SNIPPET_RADIUS = 40;
+
+/**
+ * LIKE 的通配符必须转义。
+ *
+ * 用户搜「100%」或「a_b」时，不转义就成了"以 100 开头"/"a 加任意一个字符"，
+ * 返回一堆不相干的结果——而且用户看不出为什么。反斜杠自己要先转，
+ * 否则「\%」会被拆成"转义符 + 通配符"，转义等于没做。
+ */
+function escapeLike(raw: string): string {
+  return raw.replace(/[\\%_]/gu, (ch) => `\\${ch}`);
+}
+
+/**
+ * 截一段命中附近的文字。
+ *
+ * 换行压成空格：列表里一行显示，留着 \n 会把后半截藏到看不见的地方。
+ * 按码点切而不是按 UTF-16 下标：emoji 占两个单元，硬切会切出半个代理对。
+ */
+function makeSnippet(content: string, query: string): string {
+  const flat = content.replace(/\s+/gu, " ");
+  const chars = Array.from(flat);
+  // LIKE 对 ASCII 大小写不敏感，片段定位跟着用同一个口径
+  const needle = query.toLowerCase();
+  const at = flat.toLowerCase().indexOf(needle);
+  if (at < 0) {
+    // 大小写/空白归一后对不上（比如查询里带换行）：给开头一段，总比空字符串好
+    return chars.slice(0, SNIPPET_RADIUS * 2).join("");
+  }
+  // indexOf 给的是 UTF-16 下标，含 emoji 时和码点下标不等，换算一次
+  const start = Array.from(flat.slice(0, at)).length;
+  const end = start + Array.from(needle).length;
+  const from = Math.max(0, start - SNIPPET_RADIUS);
+  const to = Math.min(chars.length, end + SNIPPET_RADIUS);
+  return `${from > 0 ? "…" : ""}${chars.slice(from, to).join("")}${to < chars.length ? "…" : ""}`;
+}
+
 const toMessage = (r: RawMessage): MessageRow => ({
   id: r.id,
   sessionId: r.session_id,
@@ -175,6 +236,50 @@ export function createMessagesRepo(db: Db) {
       }
 
       return messages.map((m) => ({ ...toMessage(m), parts: byMessage.get(m.id) ?? [] }));
+    },
+
+    /**
+     * 全文搜消息正文。
+     *
+     * 只搜 kind='text'：reasoning 是模型的过程草稿、工具卡里是参数 JSON，
+     * 把它们算进结果只会让"我记得它说过什么"变成一堆噪声。
+     * 已归档的会话不参与：用户已经把那个对话删了，搜索结果再把它捞回来很惊吓。
+     *
+     * GROUP BY m.id 一次去重：同一条消息里命中多个片段时只留一条
+     * （min(p.ordinal) 是为了让 SQLite 按规则取"第一个命中片段"的内容，
+     * 否则裸列来自哪一行没有保证）。
+     */
+    search(input: { agentId: string; query: string; limit: number }): SearchHitRow[] {
+      // NaN 会被绑成 NULL，LIMIT NULL 等于不限量（同一个坑历史接口踩过）
+      const limit = Number.isFinite(input.limit) ? Math.max(1, Math.trunc(input.limit)) : 20;
+      const rows = allRows<RawSearchHit>(
+        db,
+        `SELECT m.id AS message_id, m.session_id AS session_id, m.role AS role,
+                m.created_at AS created_at, s.agent_id AS agent_id, s.title AS title,
+                p.content AS content, min(p.ordinal) AS first_ordinal
+           FROM messages m
+           JOIN sessions s ON s.id = m.session_id
+           JOIN message_parts p ON p.message_id = m.id
+          WHERE s.deleted_at IS NULL
+            AND s.agent_id = ?
+            AND p.kind = 'text'
+            AND p.content LIKE ? ESCAPE '\\'
+          GROUP BY m.id
+          ORDER BY m.created_at DESC, m.rowid DESC
+          LIMIT ?`,
+        input.agentId,
+        `%${escapeLike(input.query)}%`,
+        limit,
+      );
+      return rows.map((r) => ({
+        sessionId: r.session_id,
+        agentId: r.agent_id,
+        title: r.title,
+        messageId: r.message_id,
+        role: r.role,
+        snippet: makeSnippet(r.content, input.query),
+        createdAt: r.created_at,
+      }));
     },
   };
 }

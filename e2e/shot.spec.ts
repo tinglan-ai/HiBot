@@ -210,6 +210,13 @@ test("截图：对话面板 @shot", async () => {
     await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
     await win.waitForTimeout(250);
     await win.screenshot({ path: resolve(__dirname, "../.tmp/sessions-panel-dark.png") });
+
+    // 搜索命中：这一屏要展示"我记得它说过什么，但找不到在哪"
+    await win.evaluate(() => document.documentElement.removeAttribute("data-theme"));
+    await win.locator("[data-testid=session-search]").fill("排期");
+    await expect(win.locator("[data-testid=search-hit]").first()).toBeVisible({ timeout: 10_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/sessions-search.png") });
   } finally {
     await app.close();
     try {

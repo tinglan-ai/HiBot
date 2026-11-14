@@ -7,6 +7,8 @@ export interface SessionRow {
   title: string | null;
   createdAt: number;
   updatedAt: number;
+  /** 软删时间；null = 还活着。删了也照样返回，调用方要能区分"删了"和"没有" */
+  deletedAt: number | null;
 }
 
 interface RawSession {
@@ -15,6 +17,7 @@ interface RawSession {
   title: string | null;
   created_at: number;
   updated_at: number;
+  deleted_at: number | null;
 }
 
 const toSession = (r: RawSession): SessionRow => ({
@@ -23,6 +26,7 @@ const toSession = (r: RawSession): SessionRow => ({
   title: r.title,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
+  deletedAt: r.deleted_at,
 });
 
 export function createSessionsRepo(db: Db) {
@@ -35,6 +39,7 @@ export function createSessionsRepo(db: Db) {
         title: input.title ?? null,
         createdAt: now,
         updatedAt: now,
+        deletedAt: null,
       };
       db.prepare(
         "INSERT INTO sessions (id, agent_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -42,19 +47,38 @@ export function createSessionsRepo(db: Db) {
       return row;
     },
 
+    /**
+     * 已归档的会话也返回：get 是"按 id 查这条记录"，不是"列表里点得开"。
+     * 路由层要靠 deletedAt 把它当 404，而不是让"删了"和"不存在"混成一种回答。
+     */
     get(id: string): SessionRow | null {
       const raw = getRow<RawSession>(db, "SELECT * FROM sessions WHERE id = ?", id);
       return raw ? toSession(raw) : null;
     },
 
+    /** 只列活会话：已归档的在对话列表里不该占位，用户是要"删掉它" */
     list(agentId?: string): SessionRow[] {
       // rowid 兜底：同一毫秒创建的两个会话，updated_at 相同，
       // 只按时间排序结果是不确定的（SQLite 不保证稳定序）。加 rowid DESC 才可复现。
       const sql = agentId
-        ? "SELECT * FROM sessions WHERE agent_id = ? ORDER BY updated_at DESC, rowid DESC"
-        : "SELECT * FROM sessions ORDER BY updated_at DESC, rowid DESC";
+        ? "SELECT * FROM sessions WHERE agent_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC, rowid DESC"
+        : "SELECT * FROM sessions WHERE deleted_at IS NULL ORDER BY updated_at DESC, rowid DESC";
       const rows = agentId ? allRows<RawSession>(db, sql, agentId) : allRows<RawSession>(db, sql);
       return rows.map(toSession);
+    },
+
+    /**
+     * 软删。只处理活会话：不存在或已删都返回 false，路由层据此回 404——
+     * 重复点一次"删除"不该被当成又发生了一件事。
+     *
+     * 不动 updated_at：归档不是"刚聊过"，而列表也已经在 SQL 里把它排除了。
+     */
+    archive(id: string): boolean {
+      const result = db
+        .prepare("UPDATE sessions SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL")
+        .run(Date.now(), id);
+      // changes 是 BigInt 还是 number 取决于驱动，两种都收
+      return Number(result.changes) > 0;
     },
 
     touch(id: string): void {
