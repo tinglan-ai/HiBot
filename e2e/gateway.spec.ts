@@ -55,7 +55,7 @@ async function startGateway(reply: string) {
 async function launch(home: string): Promise<ElectronApplication> {
   const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
   // 故意不设 HIBOT_MOCK_SCRIPT：这条用例要的就是"用户自己配的模型"这条真实路径
-  return electron.launch({ args: [appRoot], env: { ...env, HIBOT_HOME: home } });
+  return electron.launch({ args: [appRoot], env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home } });
 }
 
 async function bridge(app: ElectronApplication): Promise<{ origin: string; token: string }> {

@@ -32,11 +32,17 @@ function createWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      // 窗口最小化时 Chromium 默认会节流渲染，流式 token 会停住。
+      // 这是个"开着不关"的工具，最小化时回合还在跑，不该被节流。
+      backgroundThrottling: false,
       additionalArguments: bootstrapArgs(),
     },
   });
 
-  mainWindow.once("ready-to-show", () => mainWindow?.show());
+  // 自动化测试与截图时不要把窗口弹到用户脸上：页面照常渲染，Playwright 也能截图，
+  // 只是不 show()。人在这台机器上干别的时，跑一次 E2E 不该抢焦点。
+  const headless = process.env.HIBOT_HEADLESS === "1";
+  if (!headless) mainWindow.once("ready-to-show", () => mainWindow?.show());
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);

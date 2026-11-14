@@ -20,7 +20,7 @@ async function openApp(script: string) {
 
   const app = await electron.launch({
     args: [appRoot],
-    env: { ...env, HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: script },
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: script },
   });
 
   try {

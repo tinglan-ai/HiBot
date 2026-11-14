@@ -18,7 +18,7 @@ async function openApp() {
   const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
   const app = await electron.launch({
     args: [appRoot],
-    env: { ...env, HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
   });
 
   try {
@@ -108,7 +108,7 @@ test("重启后 Bot 列表还在，人格也还在", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-bots2-"));
   const launch = (): Promise<import("@playwright/test").ElectronApplication> => {
     const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
-    return electron.launch({ args: [appRoot], env: { ...env, HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" } });
+    return electron.launch({ args: [appRoot], env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" } });
   };
 
   try {
