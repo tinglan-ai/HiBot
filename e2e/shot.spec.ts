@@ -83,6 +83,10 @@ test("截图：归档确认与已归档 @shot", async () => {
     await expect(win.locator("[data-testid=archived-panel]")).toBeVisible();
     await win.waitForTimeout(200);
     await win.screenshot({ path: resolve(__dirname, "../.tmp/archived-panel.png") });
+
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/archived-panel-dark.png") });
   } finally {
     await app.close();
     rmSync(home, { recursive: true, force: true });
@@ -120,6 +124,10 @@ test("截图：审批历史 @shot", async () => {
     await expect(win.locator("[data-testid=history-item]")).toHaveCount(1, { timeout: 20_000 });
     await win.waitForTimeout(300);
     await win.screenshot({ path: resolve(__dirname, "../.tmp/approvals-history.png") });
+
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/approvals-history-dark.png") });
   } finally {
     await app.close();
     rmSync(home, { recursive: true, force: true });
