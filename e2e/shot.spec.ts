@@ -6,7 +6,7 @@ import { _electron as electron, expect, test } from "@playwright/test";
 import { electronArgs } from "./launch.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const appRoot = resolve(__dirname, "../apps/desktop");
+
 
 test("screenshot @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-"));

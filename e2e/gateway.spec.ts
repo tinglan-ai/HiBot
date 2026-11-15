@@ -1,13 +1,10 @@
 import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, test, type ElectronApplication } from "@playwright/test";
 import { electronArgs } from "./launch.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const appRoot = resolve(__dirname, "../apps/desktop");
+
 
 /**
  * 假网关：说 OpenAI 协议的真 HTTP 服务。

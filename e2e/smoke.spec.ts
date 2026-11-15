@@ -1,12 +1,9 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, test } from "@playwright/test";
 import { electronArgs } from "./launch.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const appRoot = resolve(__dirname, "../apps/desktop");
+
 
 /**
  * 垂直切片的验收（docs-internal/40-规划/02 §5.2）：

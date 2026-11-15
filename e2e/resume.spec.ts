@@ -1,12 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, test } from "@playwright/test";
 import { electronArgs } from "./launch.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const appRoot = resolve(__dirname, "../apps/desktop");
+
 
 /** 递归删除：能触发审批（不可记住），也真能执行——"批准后确实删了"才说得清 */
 const RECURSIVE_DELETE = process.platform === "win32" ? "rmdir /s /q build" : "rm -rf build";

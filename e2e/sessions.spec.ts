@@ -1,11 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, test } from "@playwright/test";
 import { electronArgs } from "./launch.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
  * 删临时数据目录。
@@ -21,7 +18,7 @@ function cleanup(home: string): void {
     /* 交给系统清理 */
   }
 }
-const appRoot = resolve(__dirname, "../apps/desktop");
+
 
 /**
  * 一个 Bot 多个对话的真机验收。
