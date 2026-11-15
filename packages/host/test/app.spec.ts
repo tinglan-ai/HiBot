@@ -52,7 +52,7 @@ describe("会话接口的输入校验", () => {
     db.close();
   });
 
-  it("limit 非法时退回默认值，不会退化成不限量", async () => {
+  it("limit 非法时退回默认 50，钳在 1..200，不会退化成不限量", async () => {
     const { app, messages, db } = makeHost();
     const sessionId = await createSession(app);
     for (let i = 0; i < 210; i += 1) {
@@ -63,12 +63,87 @@ describe("会话接口的输入校验", () => {
     const malformed = await app.request(`/v1/sessions/${sessionId}/messages?limit=abc`, {
       headers: auth,
     });
-    expect(((await malformed.json()) as { messages: unknown[] }).messages).toHaveLength(200);
+    const malformedBody = (await malformed.json()) as { messages: unknown[]; hasMore: boolean };
+    expect(malformedBody.messages).toHaveLength(50);
+    expect(malformedBody.hasMore).toBe(true);
 
     const negative = await app.request(`/v1/sessions/${sessionId}/messages?limit=-5`, {
       headers: auth,
     });
-    expect(((await negative.json()) as { messages: unknown[] }).messages).toHaveLength(1);
+    const negativeBody = (await negative.json()) as { messages: unknown[]; hasMore: boolean };
+    expect(negativeBody.messages).toHaveLength(1);
+    expect(negativeBody.hasMore).toBe(true);
+
+    const tooBig = await app.request(`/v1/sessions/${sessionId}/messages?limit=9999`, {
+      headers: auth,
+    });
+    expect(((await tooBig.json()) as { messages: unknown[] }).messages).toHaveLength(200);
+    db.close();
+  });
+
+  it("before 必须是正整数，非法值 400 VALIDATION_FAILED", async () => {
+    const { app, messages, db } = makeHost();
+    const sessionId = await createSession(app);
+    messages.append({ sessionId, role: "user" });
+
+    for (const bad of ["abc", "0", "-3", "1.5", "1e3", " 2"]) {
+      const res = await app.request(
+        `/v1/sessions/${sessionId}/messages?before=${encodeURIComponent(bad)}`,
+        { headers: auth },
+      );
+      expect(res.status, `before=${bad} 应该 400`).toBe(400);
+      const body = (await res.json()) as { code: string };
+      expect(body.code).toBe("VALIDATION_FAILED");
+    }
+    db.close();
+  });
+
+  it("before 翻页：返回严格更早的一页与 hasMore，并带 oldestSeq 供下一次游标", async () => {
+    const { app, messages, db } = makeHost();
+    const sessionId = await createSession(app);
+    for (let i = 0; i < 120; i += 1) {
+      messages.append({ sessionId, role: "user", clientMessageId: `p-${i}` });
+    }
+
+    const first = await app.request(`/v1/sessions/${sessionId}/messages`, { headers: auth });
+    const firstBody = (await first.json()) as {
+      messages: Array<{ id: string }>;
+      hasMore: boolean;
+      oldestSeq: number;
+    };
+    expect(firstBody.messages).toHaveLength(50);
+    expect(firstBody.hasMore).toBe(true);
+    // 120 条里首屏是 71..120，游标指向 71；按 seq 升序返回
+    expect(firstBody.oldestSeq).toBe(71);
+
+    const second = await app.request(
+      `/v1/sessions/${sessionId}/messages?before=${firstBody.oldestSeq}&limit=50`,
+      { headers: auth },
+    );
+    const secondBody = (await second.json()) as {
+      messages: Array<{ id: string }>;
+      hasMore: boolean;
+      oldestSeq: number;
+    };
+    expect(secondBody.messages).toHaveLength(50);
+    expect(secondBody.hasMore).toBe(true);
+    expect(secondBody.oldestSeq).toBe(21);
+    // 两页不能有重叠：before 是严格小于
+    const firstIds = new Set(firstBody.messages.map((m) => m.id));
+    expect(secondBody.messages.some((m) => firstIds.has(m.id))).toBe(false);
+
+    const third = await app.request(
+      `/v1/sessions/${sessionId}/messages?before=${secondBody.oldestSeq}&limit=50`,
+      { headers: auth },
+    );
+    const thirdBody = (await third.json()) as {
+      messages: unknown[];
+      hasMore: boolean;
+      oldestSeq: number;
+    };
+    expect(thirdBody.messages).toHaveLength(20);
+    expect(thirdBody.hasMore).toBe(false);
+    expect(thirdBody.oldestSeq).toBe(1);
     db.close();
   });
 });

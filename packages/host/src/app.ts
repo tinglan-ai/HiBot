@@ -19,6 +19,7 @@ import {
   SaveProviderInput,
   SearchResponse,
   SendMessageInput,
+  SessionMessagesResponse,
   UpdateAgentInput,
   makeProblem,
 } from "@hibot/protocol";
@@ -1064,16 +1065,46 @@ export function buildApp(options: BuildAppOptions): Hono {
     return c.json(SearchResponse.parse({ hits: messages.search({ agentId, query: q, limit }) }));
   });
 
+  /**
+   * 历史消息分页。
+   *
+   * before 只接受正整数：负数/0/小数会让 SQL 条件变成"取全部"或"取空"，
+   * 客户端本以为在翻页，实际拿到的是另一段。非法值统一 400，别静默纠正。
+   * limit 仍是"钳"而不是报错：界面传大值时少给几条无害，传坏值退回默认页。
+   */
   app.get(`${API_PREFIX}/sessions/:id/messages`, (c) => {
     const id = c.req.param("id");
     if (!findLiveSession(id)) {
       return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
     }
-    // ?limit=abc 会得到 NaN；SQLite 把 NaN 绑成 NULL，LIMIT NULL 等于不限量。
-    // 历史接口有这个 clamp，这里之前漏了。
-    const rawLimit = Number(c.req.query("limit") ?? 200);
-    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 1000) : 200;
-    return c.json({ messages: messages.listBySession(id, limit) });
+
+    const rawBefore = c.req.query("before");
+    let beforeSeq: number | undefined;
+    if (rawBefore !== undefined) {
+      // 用字符串正则而不是 Number()：Number("1e3")、Number(" 1 ") 都会通过，
+      // 但查询串里那不是用户以为的 seq，宽松解析等于替客户端猜意图。
+      const parsed = Number(rawBefore);
+      if (!/^[1-9]\d*$/u.test(rawBefore) || !Number.isSafeInteger(parsed)) {
+        return c.json(makeProblem("VALIDATION_FAILED", { detail: "before 必须是正整数。" }), 400);
+      }
+      beforeSeq = parsed;
+    }
+
+    // ?limit=abc 会得到 NaN；SQLite 把 NaN 绑成 NULL，LIMIT NULL 等于不限量
+    const rawLimit = Number(c.req.query("limit") ?? 50);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 50;
+
+    const page = messages.listBySessionPage(id, {
+      ...(beforeSeq === undefined ? {} : { beforeSeq }),
+      limit,
+    });
+    return c.json(
+      SessionMessagesResponse.parse({
+        messages: page.messages,
+        hasMore: page.hasMore,
+        oldestSeq: page.messages[0]?.seq ?? null,
+      }),
+    );
   });
 
   /**

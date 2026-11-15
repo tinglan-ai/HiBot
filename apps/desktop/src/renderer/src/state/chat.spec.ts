@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DomainEvent } from "@hibot/protocol";
+import type { MessageView } from "../lib/client.js";
 import { chatReducer, humanArgs, initialChatState, messageText, parseToolCard } from "./chat.js";
 
 let seq = 0;
@@ -239,6 +240,47 @@ describe("错误的出场与退场", () => {
     state = chatReducer(state, { type: "error", message: "连接已断开" });
     expect(state.streamingId).toBeNull();
     expect(state.error).toBe("连接已断开");
+  });
+});
+
+const view = (id: string): MessageView => ({
+  id,
+  sessionId: "s1",
+  role: "user",
+  authorAgentId: null,
+  createdAt: 1,
+  parts: [{ id: `p-${id}`, kind: "text", content: id }],
+});
+
+describe("加载更早（prepend）", () => {
+  it("插到最前面并保持顺序，不推进事件水位", () => {
+    let state = chatReducer(initialChatState, {
+      type: "reset",
+      messages: [view("m3"), view("m4")],
+    });
+    state = { ...state, lastSeq: 42, streamingId: "m4" };
+
+    state = chatReducer(state, { type: "prepend", messages: [view("m1"), view("m2")] });
+    expect(state.messages.map((m) => m.id)).toEqual(["m1", "m2", "m3", "m4"]);
+    // 历史分页与事件流水位是两条独立进度：翻旧消息不能推进 lastSeq
+    expect(state.lastSeq).toBe(42);
+    expect(state.streamingId).toBe("m4");
+  });
+
+  it("按 id 去重：重试分页不会把同一条消息插两遍", () => {
+    let state = chatReducer(initialChatState, {
+      type: "reset",
+      messages: [view("m2"), view("m3")],
+    });
+    state = chatReducer(state, { type: "prepend", messages: [view("m1"), view("m2")] });
+    expect(state.messages.map((m) => m.id)).toEqual(["m1", "m2", "m3"]);
+    expect(state.messages).toHaveLength(3);
+  });
+
+  it("空页是空操作：返回同一个 state，避免无意义重渲染", () => {
+    const base = chatReducer(initialChatState, { type: "reset", messages: [view("m1")] });
+    expect(chatReducer(base, { type: "prepend", messages: [] })).toBe(base);
+    expect(chatReducer(base, { type: "prepend", messages: [view("m1")] })).toBe(base);
   });
 });
 

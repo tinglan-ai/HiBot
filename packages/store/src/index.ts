@@ -31,6 +31,7 @@ export { newId } from "./ids.js";
 export { createSessionsRepo, type SessionRow } from "./sessions.js";
 export {
   createMessagesRepo,
+  type MessagePage,
   type MessageRow,
   type PartRow,
   type Role,

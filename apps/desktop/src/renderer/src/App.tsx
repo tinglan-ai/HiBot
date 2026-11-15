@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type {
   AgentSummary,
   ApprovalSummary,
@@ -28,6 +28,23 @@ import { SessionsPanel } from "./features/sessions/components/sessions-panel.js"
 import { SettingsPanel } from "./features/settings/components/settings-panel.js";
 
 type Conn = "connecting" | "online" | "offline";
+
+/** 首屏与每次「加载更早」的条数：50 条在 760px 宽下约两三屏，翻页感不重、首屏也快 */
+const MESSAGE_PAGE_SIZE = 50;
+
+/** 距底小于这个值算"贴着底"：新消息继续跟随；超过就认为用户在往上翻，不再抢底 */
+const STICK_THRESHOLD_PX = 200;
+
+/**
+ * 一次待执行的滚动修正。
+ *
+ * 必须在同一帧布局完成后做，且区分三种来源：加载更早要按高度差补偿，
+ * 切会话要恢复上次位置，首次进入/刷新要贴底。混在一起会互相覆盖。
+ */
+type PendingScroll =
+  | { kind: "bottom" }
+  | { kind: "restore"; scrollTop: number; atBottom: boolean }
+  | { kind: "prepend"; prevHeight: number; prevScrollTop: number };
 
 export function App(): React.JSX.Element {
   const client = useMemo(() => createClient(window.hibot.origin, window.hibot.token), []);
@@ -72,6 +89,14 @@ export function App(): React.JSX.Element {
    * 而库里其实有。宁可让输入框多等几百毫秒。
    */
   const [loadingSession, setLoadingSession] = useState(false);
+  /** 当前会话是否还有更早的消息；false 时「加载更早」直接不渲染 */
+  const [hasMore, setHasMore] = useState(false);
+  /** 当前已加载的最早一条消息的 seq，翻页游标；空会话为 null */
+  const [oldestSeq, setOldestSeq] = useState<number | null>(null);
+  /** 正在翻上一页：按钮禁用，防止连点发出两个 before 相同的请求 */
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  /** 用户往上翻了（距底 >200px）：显示「回到最新」 */
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   // null = 弹层关着。编辑要带上那一条 Agent，新建不需要目标
   const [botFormTarget, setBotFormTarget] = useState<BotFormTarget | null>(null);
   // 「需要你」面板：跨会话的待审批 + 已记住的授权。放在 App 里而不是面板里，
@@ -91,6 +116,17 @@ export function App(): React.JSX.Element {
   // null = 还没问过宿主。未配置时首屏要给引导，否则用户对着一个"能打字但发不出去"的框发愣
   const [modelReady, setModelReady] = useState<boolean | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  /**
+   * 当前会话是否贴底。放 ref 而不是 state：滚动事件很密，每次 setState 都会重渲染整个聊天区；
+   * 而布局 effect 只需要"最新值"，不需要触发渲染。
+   */
+  const stickToBottomRef = useRef(true);
+  /** loadingOlder 的同步副本：state 更新是异步的，连点两下按钮时第二次仍会读到 false */
+  const loadingOlderRef = useRef(false);
+  /** 下一次布局完成后要做的滚动修正；null = 普通消息到达 */
+  const pendingScrollRef = useRef<PendingScroll | null>(null);
+  /** 每个会话离开时的 scrollTop 与是否贴底，切回来原样恢复 */
+  const scrollMemoryRef = useRef<Map<string, { scrollTop: number; atBottom: boolean }>>(new Map());
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // 事件流只订阅一次，当前会话靠 ref 取：切 Bot 时重建订阅会把正在流式的连接掐掉
   const activeSessionRef = useRef<string | null>(null);
@@ -198,8 +234,21 @@ export function App(): React.JSX.Element {
       const previousSid = activeSessionRef.current;
       if (previousSid !== null && previousSid !== sid) {
         draftsRef.current.set(previousSid, draftRef.current);
+        // 切走前记住滚动位置：用户翻到一半去看了眼别的对话，回来该停在原处
+        const el = scrollRef.current;
+        if (el !== null) {
+          scrollMemoryRef.current.set(previousSid, {
+            scrollTop: el.scrollTop,
+            atBottom: stickToBottomRef.current,
+          });
+        }
       }
       setLoadingSession(true);
+      setHasMore(false);
+      setOldestSeq(null);
+      setLoadingOlder(false);
+      loadingOlderRef.current = false;
+      setShowJumpToLatest(false);
       setCurrentAgentId(agent.id);
       const savedDraft = draftsRef.current.get(sid) ?? "";
       setDraft(savedDraft);
@@ -219,8 +268,9 @@ export function App(): React.JSX.Element {
       // 用户看到"顶栏是新 Bot、正文是旧 Bot"，会以为数据串了。
       dispatch({ type: "reset", messages: [], approvals: [] });
       try {
-        const [messages, approvals, summary] = await Promise.all([
-          client.listMessages(sid),
+        const [page, approvals, summary] = await Promise.all([
+          // 首屏只拉最近一页：1000 条的老会话也不必等全量历史才能显示
+          client.listMessages(sid, { limit: MESSAGE_PAGE_SIZE }),
           // 应用重启后审批记录还在库里，切回来要让用户看到"还等你点头"
           client.listApprovals(sid).catch((): ApprovalView[] => []),
           // 只有 id 的恢复路径（重启、搜到别的会话）：标题与群成员都得补一次，
@@ -229,14 +279,23 @@ export function App(): React.JSX.Element {
         ]);
         if (seq !== loadSeqRef.current) return;
         if (summary !== null) setCurrentSession(summary);
-        dispatch({ type: "reset", messages, approvals });
+        const savedScroll = scrollMemoryRef.current.get(sid);
+        stickToBottomRef.current = savedScroll?.atBottom ?? true;
+        // 先挂好滚动修正再 dispatch：useLayoutEffect 在提交后同一帧执行，晚设置会错过这一帧
+        pendingScrollRef.current =
+          savedScroll === undefined
+            ? { kind: "bottom" }
+            : { kind: "restore", scrollTop: savedScroll.scrollTop, atBottom: savedScroll.atBottom };
+        setHasMore(page.hasMore);
+        setOldestSeq(page.oldestSeq);
+        dispatch({ type: "reset", messages: page.messages, approvals });
         // 切回一个还在流式的会话：重拉的历史里没有"还在写"这回事，光标得从 ref 补回来，
         // 否则用户看到一条停在半截的消息，分不清是断了还是正在生成
         const streamingId = streamingRef.current.get(sid);
         if (
           sendingForRef.current === sid &&
           streamingId !== undefined &&
-          messages.some((m) => m.id === streamingId)
+          page.messages.some((m) => m.id === streamingId)
         ) {
           dispatch({ type: "streaming", messageId: streamingId });
         }
@@ -464,17 +523,27 @@ export function App(): React.JSX.Element {
   const reloadCurrent = useCallback(async () => {
     const sid = activeSessionRef.current;
     if (sid === null) {
+      setHasMore(false);
+      setOldestSeq(null);
       dispatch({ type: "reset", messages: [], approvals: [], seqReset: true });
       return;
     }
     try {
-      const [messages, approvals] = await Promise.all([
-        client.listMessages(sid),
+      const [page, approvals] = await Promise.all([
+        client.listMessages(sid, { limit: MESSAGE_PAGE_SIZE }),
         client.listApprovals(sid).catch((): ApprovalView[] => []),
       ]);
       // 拉取期间用户可能切走了：迟到的旧会话历史不能整屏盖掉新会话
       if (activeSessionRef.current !== sid) return;
-      dispatch({ type: "reset", messages, approvals, seqReset: true });
+      const el = scrollRef.current;
+      // 断线重连时用户多半停在原处：恢复原 scrollTop；本来贴底就继续贴底
+      pendingScrollRef.current =
+        el === null || stickToBottomRef.current
+          ? { kind: "bottom" }
+          : { kind: "restore", scrollTop: el.scrollTop, atBottom: false };
+      setHasMore(page.hasMore);
+      setOldestSeq(page.oldestSeq);
+      dispatch({ type: "reset", messages: page.messages, approvals, seqReset: true });
     } catch (error) {
       dispatch({ type: "error", message: errorText(error) });
     }
@@ -523,14 +592,110 @@ export function App(): React.JSX.Element {
     return unsubscribe;
   }, [client, refreshApprovals, reloadCurrent]);
 
-  // 3) 贴底才自动滚动（避免打断用户向上翻）
-  useEffect(() => {
+  /**
+   * 滚动跟随与位置恢复。
+   *
+   * 三种"消息数组变了"分开处理：
+   * - 加载更早：按渲染前后的 scrollHeight 差补偿，视线停在原来那条上；
+   * - 切回会话：恢复上次 scrollTop 与贴底状态；
+   * - 普通新消息：只有贴底才跟随，否则显示「回到最新」。
+   *
+   * 用 useLayoutEffect 而不是 useEffect：要在浏览器绘制前改 scrollTop，否则先看到跳位再被拉回。
+   */
+  useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-    if (nearBottom) el.scrollTop = el.scrollHeight;
-    // 错误条也在滚动区里：它出现时同样要贴底，否则用户看到"什么都没发生"
-  }, [state.messages, state.error]);
+    if (el === null) return;
+    const pendingScroll = pendingScrollRef.current;
+    if (pendingScroll !== null) {
+      pendingScrollRef.current = null;
+      if (pendingScroll.kind === "prepend") {
+        // 新内容插在上面：保持"原来的第一条"在视口里的相对位置
+        el.scrollTop = pendingScroll.prevScrollTop + (el.scrollHeight - pendingScroll.prevHeight);
+      } else if (pendingScroll.kind === "restore") {
+        el.scrollTop = pendingScroll.scrollTop;
+        stickToBottomRef.current = pendingScroll.atBottom;
+        setShowJumpToLatest(!pendingScroll.atBottom && state.messages.length > 0);
+      } else {
+        el.scrollTop = el.scrollHeight;
+        stickToBottomRef.current = true;
+        setShowJumpToLatest(false);
+      }
+      return;
+    }
+    if (stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      setShowJumpToLatest(false);
+    } else if (state.messages.length > 0) {
+      setShowJumpToLatest(true);
+    }
+  }, [state.messages]);
+
+  // 错误条也在滚动区里：它出现时同样要贴底，否则用户看到"什么都没发生"
+  useEffect(() => {
+    if (state.error === null) return;
+    const el = scrollRef.current;
+    if (el !== null && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+  }, [state.error]);
+
+  /** 滚动时更新贴底状态与每会话位置；高频事件只写 ref，setState 仅在布尔变化时发生 */
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (el === null) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD_PX;
+    stickToBottomRef.current = atBottom;
+    setShowJumpToLatest(!atBottom && state.messages.length > 0);
+    const sid = activeSessionRef.current;
+    if (sid !== null) scrollMemoryRef.current.set(sid, { scrollTop: el.scrollTop, atBottom });
+  }, [state.messages.length]);
+
+  /** 回到底部并恢复自动跟随 */
+  const jumpToLatest = useCallback(() => {
+    const el = scrollRef.current;
+    if (el === null) return;
+    el.scrollTop = el.scrollHeight;
+    stickToBottomRef.current = true;
+    setShowJumpToLatest(false);
+    const sid = activeSessionRef.current;
+    if (sid !== null) scrollMemoryRef.current.set(sid, { scrollTop: el.scrollTop, atBottom: true });
+  }, []);
+
+  /**
+   * 加载更早一页。
+   *
+   * 游标取 oldestSeq；成功后 prepend 并按高度差补偿滚动，失败把原因留在消息区。
+   * 不用 hasMore 之外的状态判断"还有没有"，避免两处真相打架。
+   */
+  const loadEarlier = useCallback(async () => {
+    const sid = activeSessionRef.current;
+    if (sid === null || oldestSeq === null || !hasMore || loadingOlderRef.current) return;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    try {
+      const page = await client.listMessages(sid, { before: oldestSeq, limit: MESSAGE_PAGE_SIZE });
+      // 拉取期间可能已经切走：迟到的上一页不能插进新会话
+      if (activeSessionRef.current !== sid) return;
+      setHasMore(page.hasMore);
+      setOldestSeq(page.oldestSeq);
+      if (page.messages.length === 0) {
+        // 空页意味着其实到头了；留一个点不动的按钮比隐藏更糟
+        setHasMore(false);
+        return;
+      }
+      // 在 dispatch 前一刻量高度：请求期间可能刚好来了新消息，早量会把它们的增量也算进补偿
+      const el = scrollRef.current;
+      pendingScrollRef.current = {
+        kind: "prepend",
+        prevHeight: el?.scrollHeight ?? 0,
+        prevScrollTop: el?.scrollTop ?? 0,
+      };
+      dispatch({ type: "prepend", messages: page.messages });
+    } catch (error) {
+      if (activeSessionRef.current === sid) dispatch({ type: "error", message: errorText(error) });
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }
+  }, [client, hasMore, oldestSeq]);
 
   const sending = sessionId !== null && sendingFor === sessionId;
   const runningJobs = jobs.filter((job) => job.status === "running").length;
@@ -962,61 +1127,95 @@ export function App(): React.JSX.Element {
         </aside>
 
         <main className="main">
-          <div className="chat" ref={scrollRef}>
-            {state.messages.length === 0 ? (
-              <div className="empty">
-                {noBot ? (
-                  <>
-                    <p className="empty__title" data-testid="bot-empty">
-                      现在没有可聊的 Bot
-                    </p>
-                    <p className="empty__hint">
-                      点左下角「+ 新建 Bot」建一个；之前归档过的，可以在「已归档」里请回来。
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <p className="empty__title">
-                      {modelReady === false ? "先接上你自己的模型" : `跟「${currentAgent?.name ?? "HiBot"}」说点什么`}
-                    </p>
-                    <p className="empty__hint">
-                      {modelReady === false
-                        ? "点右上角「设置」，填上网关地址、模型名和 API Key。密钥只存在这台机器上。"
-                        : "我可以读写文件、执行命令，动你电脑上的东西前会先问你"}
-                    </p>
-                  </>
-                )}
-              </div>
-            ) : (
-              // role=log 让读屏把新回复当"新到达的内容"播报，而不是要求用户自己翻
-              <ul className="thread" role="log" aria-live="polite" aria-relevant="additions">
-                {state.messages.map((m) => (
-                  <MessageRow
-                    key={m.id}
-                    message={m}
-                    streaming={state.streamingId === m.id}
-                    botName={currentAgent?.name ?? "HiBot"}
-                    // 群聊里按消息自己的作者署名；查不到（Bot 已归档）时给一个人话
-                    author={
-                      m.authorAgentId === null
-                        ? null
-                        : (agentById.get(m.authorAgentId) ?? {
-                            name: "已归档的同事",
-                            emoji: "👤",
-                            avatar: null,
-                          })
-                    }
-                  />
-                ))}
-                <TypingIndicator names={typingNames} />
-              </ul>
-            )}
+          <div className="chat-wrap">
+            <div
+              className="chat"
+              ref={scrollRef}
+              onScroll={handleScroll}
+              data-testid="chat-scroll"
+            >
+              {state.messages.length === 0 ? (
+                <div className="empty">
+                  {noBot ? (
+                    <>
+                      <p className="empty__title" data-testid="bot-empty">
+                        现在没有可聊的 Bot
+                      </p>
+                      <p className="empty__hint">
+                        点左下角「+ 新建 Bot」建一个；之前归档过的，可以在「已归档」里请回来。
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="empty__title">
+                        {modelReady === false ? "先接上你自己的模型" : `跟「${currentAgent?.name ?? "HiBot"}」说点什么`}
+                      </p>
+                      <p className="empty__hint">
+                        {modelReady === false
+                          ? "点右上角「设置」，填上网关地址、模型名和 API Key。密钥只存在这台机器上。"
+                          : "我可以读写文件、执行命令，动你电脑上的东西前会先问你"}
+                      </p>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {/* 只有真还有更早的消息才出现：无更多时按钮消失，别留一个点了没反应的入口 */}
+                  {hasMore || loadingOlder ? (
+                    <div className="chat__earlier">
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => void loadEarlier()}
+                        disabled={loadingOlder}
+                        data-testid="load-earlier"
+                      >
+                        {loadingOlder ? "正在加载更早的消息…" : "加载更早的消息"}
+                      </button>
+                    </div>
+                  ) : null}
+                  {/* role=log 让读屏把新回复当"新到达的内容"播报，而不是要求用户自己翻 */}
+                  <ul className="thread" role="log" aria-live="polite" aria-relevant="additions">
+                    {state.messages.map((m) => (
+                      <MessageRow
+                        key={m.id}
+                        message={m}
+                        streaming={state.streamingId === m.id}
+                        botName={currentAgent?.name ?? "HiBot"}
+                        // 群聊里按消息自己的作者署名；查不到（Bot 已归档）时给一个人话
+                        author={
+                          m.authorAgentId === null
+                            ? null
+                            : (agentById.get(m.authorAgentId) ?? {
+                                name: "已归档的同事",
+                                emoji: "👤",
+                                avatar: null,
+                              })
+                        }
+                      />
+                    ))}
+                    <TypingIndicator names={typingNames} />
+                  </ul>
+                </>
+              )}
 
-            {/* role=alert：这条红字是流式/失败状态的变化，读屏用户不会自己"看到"它 */}
-            {state.error ? (
-              <div className="error" role="alert">
-                {state.error}
-              </div>
+              {/* role=alert：这条红字是流式/失败状态的变化，读屏用户不会自己"看到"它 */}
+              {state.error ? (
+                <div className="error" role="alert">
+                  {state.error}
+                </div>
+              ) : null}
+            </div>
+            {/* 上翻时新消息不抢底，用这个漂浮按钮把选择权交回用户 */}
+            {showJumpToLatest ? (
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm chat__jump"
+                onClick={jumpToLatest}
+                data-testid="back-to-latest"
+              >
+                回到最新
+              </button>
             ) : null}
           </div>
 

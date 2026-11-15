@@ -59,6 +59,13 @@ export type ChatAction =
    * 那时旧水位比新事件都大，不归零的话闸门会把新事件全当重放丢掉。
    */
   | { type: "reset"; messages: MessageView[]; approvals?: ApprovalView[]; seqReset?: boolean }
+  /**
+   * 把更早的一页插到最前面（用户点「加载更早」）。
+   *
+   * 不碰 lastSeq：历史分页与事件流是两条独立的进度，翻旧消息不该推进事件水位，
+   * 否则重连时宿主会以为客户端已经看到更新的位置，重放事件被整段丢掉。
+   */
+  | { type: "prepend"; messages: MessageView[] }
   | { type: "event"; event: DomainEvent }
   | { type: "approval_decided"; approvalId: string }
   /**
@@ -93,6 +100,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         // 只有宿主重启（seq 从头计数）才由调用方显式 seqReset。
         lastSeq: action.seqReset === true ? 0 : state.lastSeq,
       };
+
+    case "prepend": {
+      // 按 id 去重：重试上一次失败的分页时，同一批消息可能已经插过了
+      const existing = new Set(state.messages.map((m) => m.id));
+      const older = action.messages.filter((m) => !existing.has(m.id));
+      if (older.length === 0) return state;
+      return { ...state, messages: [...older, ...state.messages] };
+    }
 
     case "streaming":
       return { ...state, streamingId: action.messageId };

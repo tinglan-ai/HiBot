@@ -409,11 +409,38 @@ body {
 }
 
 /* ---------- 对话 ---------- */
+/* 滚动区 + 浮在右下角的「回到最新」：按钮不能跟着内容滚走，所以需要这层定位容器 */
+.chat-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .chat {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   padding: var(--space-6) 0;
+}
+
+/* 「加载更早」与消息列同宽居中：不放到 thread 里，避免它的高度计入消息间距 */
+.chat__earlier {
+  display: flex;
+  justify-content: center;
+  max-width: 760px;
+  margin: 0 auto var(--space-4);
+  padding: 0 var(--space-6);
+}
+
+.chat__jump {
+  position: absolute;
+  right: var(--space-5);
+  bottom: var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-md, 0 4px 12px rgb(0 0 0 / 12%));
 }
 
 .thread {
@@ -431,6 +458,14 @@ body {
   flex-direction: column;
   gap: 4px;
   animation: rise var(--dur-base) var(--ease-out-quint);
+  /*
+   * 1000+ 条消息不卡的关键：让浏览器跳过屏外行的布局与绘制，滚到附近才渲染。
+   * 没有选虚拟列表——那要自己接管测高与定位，长消息高度不定时反而更抖；
+   * content-visibility 是 Chromium 原生能力，零依赖、不改 DOM 结构，滚动条按估算高度给。
+   * 记住每条渲染后的真实高度（auto），估算偏差只出现在从未展示过的行上。
+   */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
 }
 
 @keyframes rise {

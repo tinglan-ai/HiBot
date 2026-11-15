@@ -24,6 +24,12 @@ export interface PartRow {
   createdAt: number;
 }
 
+/** 一页消息：按 seq 升序，hasMore 表示这一页之前还有更早的。 */
+export interface MessagePage {
+  messages: Array<MessageRow & { parts: PartRow[] }>;
+  hasMore: boolean;
+}
+
 interface RawMessage {
   id: string;
   session_id: string;
@@ -124,6 +130,58 @@ export function createMessagesRepo(db: Db) {
     return row.next;
   }
 
+  /**
+   * 取一页"最近优先"的消息行（DESC），多取一条判断 hasMore。
+   *
+   * (session_id, seq) 上有 UNIQUE 约束带来的自动索引，ORDER BY seq DESC 直接走索引；
+   * 不要改成先查全量再切，长对话上那是把整个会话读进内存。
+   */
+  function selectPage(
+    sessionId: string,
+    limit: number,
+    beforeSeq?: number,
+  ): { rows: RawMessage[]; hasMore: boolean; limit: number } {
+    // NaN 绑成 LIMIT NULL 等于不限量：调用方传坏值时退回旧默认值
+    const capped = Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 100;
+    const rows = allRows<RawMessage>(
+      db,
+      beforeSeq === undefined
+        ? "SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?"
+        : "SELECT * FROM messages WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
+      ...(beforeSeq === undefined ? [sessionId, capped + 1] : [sessionId, beforeSeq, capped + 1]),
+    );
+    return { rows, hasMore: rows.length > capped, limit: capped };
+  }
+
+  /** 把消息行按 message_id 组装成带片段的对象；一次 IN 查询避免 N+1。 */
+  function hydrate(raw: RawMessage[]): Array<MessageRow & { parts: PartRow[] }> {
+    if (raw.length === 0) return [];
+
+    const ids = raw.map((m) => m.id);
+    const placeholders = ids.map(() => "?").join(",");
+    const parts = allRows<RawPart>(
+      db,
+      `SELECT * FROM message_parts WHERE message_id IN (${placeholders}) ORDER BY ordinal ASC`,
+      ...ids,
+    );
+
+    const byMessage = new Map<string, PartRow[]>();
+    for (const p of parts) {
+      const list = byMessage.get(p.message_id) ?? [];
+      list.push({
+        id: p.id,
+        messageId: p.message_id,
+        kind: p.kind,
+        ordinal: p.ordinal,
+        content: p.content,
+        createdAt: p.created_at,
+      });
+      byMessage.set(p.message_id, list);
+    }
+
+    return raw.map((m) => ({ ...toMessage(m), parts: byMessage.get(m.id) ?? [] }));
+  }
+
   return {
     /** 追加一条消息；同一 clientMessageId 重复调用返回既有消息（幂等）。 */
     append(input: {
@@ -212,41 +270,24 @@ export function createMessagesRepo(db: Db) {
       runStatement(db, "UPDATE message_parts SET content = ? WHERE id = ?", content, partId);
     },
 
+    /** 兼容旧调用方（导出、回合上下文）：最近 limit 条，按 seq 升序。 */
     listBySession(sessionId: string, limit = 100): Array<MessageRow & { parts: PartRow[] }> {
-      const messages = allRows<RawMessage>(
-        db,
-        `SELECT * FROM (
-           SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?
-         ) ORDER BY seq ASC`,
-        sessionId,
-        limit,
-      );
+      const page = selectPage(sessionId, limit);
+      return hydrate(page.rows.slice(0, page.limit).toReversed());
+    },
 
-      if (messages.length === 0) return [];
-
-      const ids = messages.map((m) => m.id);
-      const placeholders = ids.map(() => "?").join(",");
-      const parts = allRows<RawPart>(
-        db,
-        `SELECT * FROM message_parts WHERE message_id IN (${placeholders}) ORDER BY ordinal ASC`,
-        ...ids,
-      );
-
-      const byMessage = new Map<string, PartRow[]>();
-      for (const p of parts) {
-        const list = byMessage.get(p.message_id) ?? [];
-        list.push({
-          id: p.id,
-          messageId: p.message_id,
-          kind: p.kind,
-          ordinal: p.ordinal,
-          content: p.content,
-          createdAt: p.created_at,
-        });
-        byMessage.set(p.message_id, list);
-      }
-
-      return messages.map((m) => ({ ...toMessage(m), parts: byMessage.get(m.id) ?? [] }));
+    /**
+     * 游标分页：取 seq < beforeSeq 的最近 limit 条，按 seq 升序返回。
+     *
+     * 首页不传 beforeSeq，取最近一页；再往前翻用上一页第一条的 seq。
+     * 用 limit+1 判断 hasMore，不额外 COUNT——长会话上 COUNT 也要扫一遍索引。
+     */
+    listBySessionPage(
+      sessionId: string,
+      options: { beforeSeq?: number; limit: number },
+    ): MessagePage {
+      const page = selectPage(sessionId, options.limit, options.beforeSeq);
+      return { messages: hydrate(page.rows.slice(0, page.limit).toReversed()), hasMore: page.hasMore };
     },
 
     /**

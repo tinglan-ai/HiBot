@@ -83,7 +83,16 @@ export interface HibotClient {
   addParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
   /** 群聊请人退群；主 Bot 退不了，宿主会拒 */
   removeParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
-  listMessages(sessionId: string): Promise<MessageView[]>;
+  /**
+   * 历史消息一页（按 seq 升序）。
+   *
+   * 不传 before 取最近 limit 条；翻更早时把上一页的 oldestSeq 作为 before 传回。
+   * hasMore 只表示"这一页之前还有"，不再靠"返回条数 == limit"猜。
+   */
+  listMessages(
+    sessionId: string,
+    opts?: { before?: number; limit?: number },
+  ): Promise<MessagePage>;
   sendMessage(sessionId: string, text: string, clientMessageId: string): Promise<void>;
   /** 中断当前回合；没有回合在跑时返回 false（幂等） */
   interrupt(sessionId: string): Promise<boolean>;
@@ -166,6 +175,13 @@ export interface MessageView {
   parts: PartView[];
 }
 
+/** 一页历史消息。oldestSeq 用来请求更早的一页（空页为 null） */
+export interface MessagePage {
+  messages: MessageView[];
+  hasMore: boolean;
+  oldestSeq: number | null;
+}
+
 /**
  * 重连退避：0.5/1/2/4/8 秒指数增长，第 6 次起封顶 10 秒（《20-前端/03》§3.3）。
  * 首次 0.5 秒是为了本地宿主重启那种"几十毫秒就好"的情况：等 1 秒纯属白等。
@@ -233,16 +249,6 @@ export function createClient(origin: string, token: string): HibotClient {
     }
     // as: 响应形状由 @hibot/protocol 的 schema 定义，这里的 T 是调用方按契约给的
     return (await res.json()) as T;
-  }
-
-  // 协议消息形状（与 DomainEvent.message.created 保持一致，只用于历史接口的收窄）
-  interface RawMessage {
-    id: string;
-    sessionId: string;
-    role: MessageView["role"];
-    authorAgentId: string | null;
-    createdAt: number;
-    parts: Array<{ id: string; kind: PartView["kind"]; content: string }>;
   }
 
   return {
@@ -414,9 +420,12 @@ export function createClient(origin: string, token: string): HibotClient {
       return body.session;
     },
 
-    async listMessages(sessionId) {
-      const r = await json<{ messages: RawMessage[] }>(`/v1/sessions/${sessionId}/messages`);
-      return r.messages;
+    async listMessages(sessionId, opts) {
+      const params = new URLSearchParams();
+      if (opts?.before !== undefined) params.set("before", String(opts.before));
+      if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+      const query = params.size > 0 ? `?${params.toString()}` : "";
+      return await json<MessagePage>(`/v1/sessions/${encodeURIComponent(sessionId)}/messages${query}`);
     },
 
     async sendMessage(sessionId, text, clientMessageId) {

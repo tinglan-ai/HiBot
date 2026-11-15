@@ -88,6 +88,42 @@ describe("事件流断线", () => {
   });
 });
 
+describe("历史消息分页", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const pageBody = { messages: [], hasMore: true, oldestSeq: 71 };
+
+  it("带 limit 请求最近一页，返回 hasMore 与 oldestSeq", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", (url: string) => {
+      calls.push(url);
+      return Promise.resolve(
+        new Response(JSON.stringify(pageBody), { status: 200, headers: { "content-type": "application/json" } }),
+      );
+    });
+
+    const page = await createClient("http://127.0.0.1:1", "t").listMessages("s 1", { limit: 50 });
+    // sessionId 要编码：不编码时空格/斜杠会把路径拆错
+    expect(calls[0]).toBe("http://127.0.0.1:1/v1/sessions/s%201/messages?limit=50");
+    expect(page).toEqual(pageBody);
+  });
+
+  it("翻更早时把 before 与 limit 一起放进查询串", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", (url: string) => {
+      calls.push(url);
+      return Promise.resolve(
+        new Response(JSON.stringify(pageBody), { status: 200, headers: { "content-type": "application/json" } }),
+      );
+    });
+
+    await createClient("http://127.0.0.1:1", "t").listMessages("s1", { before: 42, limit: 20 });
+    expect(calls[0]).toBe("http://127.0.0.1:1/v1/sessions/s1/messages?before=42&limit=20");
+  });
+});
+
 describe("断线自动重连", () => {
   it("重连带 last-event-id 续传，onOpen 让界面恢复在线", async () => {
     const lastEventIds = stubFetch((call) =>

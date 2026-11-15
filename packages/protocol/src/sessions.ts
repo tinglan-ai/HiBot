@@ -34,3 +34,34 @@ export type SearchHit = z.infer<typeof SearchHit>;
 
 export const SearchResponse = z.object({ hits: z.array(SearchHit) });
 export type SearchResponse = z.infer<typeof SearchResponse>;
+
+/**
+ * 历史消息接口一页的响应。
+ *
+ * oldestSeq 是这一页第一条消息的 seq（空页为 null）：渲染器拿它当下一页的 before，
+ * 不必给每条 MessageView 加 seq，也不用从时间戳反推——时间戳会重复、seq 不会。
+ */
+export const SessionMessagesResponse = z.object({
+  messages: z.array(
+    z.object({
+      id: z.string(),
+      sessionId: z.string(),
+      role: z.enum(["user", "assistant", "system"]),
+      /** 群聊里这条回复的作者；用户消息与升级前的历史为 null */
+      authorAgentId: z.string().nullable(),
+      createdAt: z.number().int(),
+      parts: z.array(
+        z.object({
+          id: z.string(),
+          kind: z.enum(["text", "reasoning", "tool_call", "attachment"]),
+          content: z.string(),
+        }),
+      ),
+    }),
+  ),
+  /** 这一页之前还有更早的消息（limit+1 探测，不做 COUNT） */
+  hasMore: z.boolean(),
+  /** 本页第一条的 seq；空页为 null */
+  oldestSeq: z.number().int().nullable(),
+});
+export type SessionMessagesResponse = z.infer<typeof SessionMessagesResponse>;

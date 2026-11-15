@@ -94,6 +94,15 @@ describe("会话", () => {
   });
 });
 
+/** 造 count 条带正文的消息：分页断言只关心 seq 与顺序 */
+function seedMessages(sessionId: string, count: number): void {
+  const messages = createMessagesRepo(db);
+  for (let i = 0; i < count; i += 1) {
+    const m = messages.append({ sessionId, role: i % 2 === 0 ? "user" : "assistant" }).message;
+    messages.appendPart({ messageId: m.id, kind: "text", content: `第 ${m.seq} 条` });
+  }
+}
+
 describe("消息", () => {
   it("seq 在会话内单调递增，且跨会话独立", () => {
     migrate(db, MIGRATIONS);
@@ -151,6 +160,82 @@ describe("消息", () => {
     expect(messages.listBySession(s.id)).toHaveLength(0);
     const parts = db.prepare("SELECT COUNT(*) AS n FROM message_parts").get() as { n: number };
     expect(parts.n).toBe(0);
+  });
+
+  describe("游标分页", () => {
+    it("首页取最近 limit 条，按 seq 升序，hasMore 用 limit+1 判断", () => {
+      migrate(db, MIGRATIONS);
+      const sessions = createSessionsRepo(db);
+      const s = sessions.create({ agentId: "a" });
+      seedMessages(s.id, 10);
+
+      const messages = createMessagesRepo(db);
+      const page = messages.listBySessionPage(s.id, { limit: 3 });
+      expect(page.messages.map((m) => m.seq)).toEqual([8, 9, 10]);
+      expect(page.hasMore).toBe(true);
+      // 片段一起带回来，否则界面要再逐条拉一次
+      expect(page.messages[0]?.parts[0]?.content).toBe("第 8 条");
+    });
+
+    it("beforeSeq 取严格更早的一页；到最老一页 hasMore=false", () => {
+      migrate(db, MIGRATIONS);
+      const sessions = createSessionsRepo(db);
+      const s = sessions.create({ agentId: "a" });
+      seedMessages(s.id, 10);
+      const messages = createMessagesRepo(db);
+
+      const middle = messages.listBySessionPage(s.id, { beforeSeq: 8, limit: 3 });
+      expect(middle.messages.map((m) => m.seq)).toEqual([5, 6, 7]);
+      expect(middle.hasMore).toBe(true);
+
+      // beforeSeq=3：只要 seq < 3 的两条，不足 limit 说明到头了
+      const oldest = messages.listBySessionPage(s.id, { beforeSeq: 3, limit: 3 });
+      expect(oldest.messages.map((m) => m.seq)).toEqual([1, 2]);
+      expect(oldest.hasMore).toBe(false);
+    });
+
+    it("beforeSeq 越界：小于等于 1 得空页；大于最大值等于最新页", () => {
+      migrate(db, MIGRATIONS);
+      const sessions = createSessionsRepo(db);
+      const s = sessions.create({ agentId: "a" });
+      seedMessages(s.id, 5);
+      const messages = createMessagesRepo(db);
+
+      const below = messages.listBySessionPage(s.id, { beforeSeq: 1, limit: 3 });
+      expect(below.messages).toEqual([]);
+      expect(below.hasMore).toBe(false);
+
+      const above = messages.listBySessionPage(s.id, { beforeSeq: 999, limit: 3 });
+      expect(above.messages.map((m) => m.seq)).toEqual([3, 4, 5]);
+      expect(above.hasMore).toBe(true);
+    });
+
+    it("limit 超过总数时全给且 hasMore=false；空会话返回空页", () => {
+      migrate(db, MIGRATIONS);
+      const sessions = createSessionsRepo(db);
+      const empty = sessions.create({ agentId: "a" });
+      const messages = createMessagesRepo(db);
+
+      expect(messages.listBySessionPage(empty.id, { limit: 50 })).toEqual({
+        messages: [],
+        hasMore: false,
+      });
+
+      const s = sessions.create({ agentId: "a" });
+      seedMessages(s.id, 4);
+      const page = messages.listBySessionPage(s.id, { limit: 50 });
+      expect(page.messages.map((m) => m.seq)).toEqual([1, 2, 3, 4]);
+      expect(page.hasMore).toBe(false);
+    });
+
+    it("旧 listBySession 语义不变：最近 limit 条、升序", () => {
+      migrate(db, MIGRATIONS);
+      const sessions = createSessionsRepo(db);
+      const s = sessions.create({ agentId: "a" });
+      seedMessages(s.id, 10);
+      const messages = createMessagesRepo(db);
+      expect(messages.listBySession(s.id, 3).map((m) => m.seq)).toEqual([8, 9, 10]);
+    });
   });
 });
 
