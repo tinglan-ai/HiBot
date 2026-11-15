@@ -326,6 +326,50 @@ describe("审批与工具卡", () => {
     expect(parseToolCard(state.messages[0]!.parts[0]!.content)?.status).toBe("running");
   });
 });
+
+const typing = (agentId: string, active: boolean): DomainEvent =>
+  ev("agent.typing", { sessionId: "s1", agentId, active });
+
+describe("正在输入状态", () => {
+  it("true 增加、false 移除，同一 agent 重复 true 不叠加", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: typing("a1", true) });
+    expect(state.typingAgentIds).toEqual(["a1"]);
+
+    // 重连重放同一帧：不能变成两个"小周"在打字
+    state = chatReducer(state, { type: "event", event: typing("a1", true) });
+    expect(state.typingAgentIds).toEqual(["a1"]);
+
+    state = chatReducer(state, { type: "event", event: typing("a2", true) });
+    expect(state.typingAgentIds).toEqual(["a1", "a2"]);
+
+    state = chatReducer(state, { type: "event", event: typing("a1", false) });
+    expect(state.typingAgentIds).toEqual(["a2"]);
+  });
+
+  it("reset 与界面侧 error 都把指示器清空", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: typing("a1", true) });
+    state = chatReducer(state, { type: "reset", messages: [] });
+    expect(state.typingAgentIds).toEqual([]);
+
+    state = chatReducer(state, { type: "event", event: typing("a1", true) });
+    state = chatReducer(state, { type: "error", message: "连接已断开" });
+    expect(state.typingAgentIds).toEqual([]);
+  });
+
+  it("message.completed 按消息作者兜底清理，漏了 false 帧也不会常驻", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: assistant("m30") });
+    state = chatReducer(state, { type: "event", event: typing("a1", true) });
+    state = chatReducer(state, { type: "event", event: typing("a2", true) });
+
+    state = chatReducer(state, {
+      type: "event",
+      event: ev("message.completed", { sessionId: "s1", messageId: "m30", usage: null }),
+    });
+    // 只清这条消息的作者 a1，另一个人还在打
+    expect(state.typingAgentIds).toEqual(["a2"]);
+  });
+});
+
 describe("工具卡参数给人看", () => {
   it("命令直接摊开，不显示 JSON 外壳", () => {
     expect(humanArgs('{"command":"rmdir /s /q build"}')).toBe("rmdir /s /q build");

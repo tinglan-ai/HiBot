@@ -20,6 +20,7 @@ import { ArchiveConfirm } from "./features/bots/components/archive-confirm.js";
 import { ArchivedPanel } from "./features/bots/components/archived-panel.js";
 import { BotFormModal, type BotFormTarget } from "./features/bots/components/bot-form-modal.js";
 import { MessageRow } from "./features/chat/components/message-row.js";
+import { TypingIndicator } from "./features/chat/components/typing-indicator.js";
 import { JobsPanel } from "./features/jobs/components/jobs-panel.js";
 import { GroupCreateModal } from "./features/sessions/components/group-create-modal.js";
 import { SessionsPanel } from "./features/sessions/components/sessions-panel.js";
@@ -110,6 +111,8 @@ export function App(): React.JSX.Element {
   const currentAgent = agents.find((a) => a.id === currentAgentId) ?? null;
   // 群聊里每条消息的作者不同，按 id 查一次比每条消息线性扫一遍列表省事
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  // 正在输入的 Bot 名字：查不到（刚被归档/删掉）时给个人话，别把裸 id 摆给用户看
+  const typingNames = state.typingAgentIds.map((id) => agentById.get(id)?.name ?? "某位同事");
 
   /**
    * 可以 @ 的人：群聊里就是参与者；单聊没有可点的人，联想不出现。
@@ -936,6 +939,7 @@ export function App(): React.JSX.Element {
                     }
                   />
                 ))}
+                <TypingIndicator names={typingNames} />
               </ul>
             )}
 

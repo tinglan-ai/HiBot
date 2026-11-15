@@ -22,11 +22,14 @@ function cleanup(home: string): void {
  * 要证明的不是"表单能提交"，而是：一句话发出去，两个同事**各自**回，
  * 界面上分得清谁是谁；重启后这个群还在，而且每个参与者都能找到它。
  */
-async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-group-"))) {
+async function openApp(
+  home = mkdtempSync(join(tmpdir(), "hibot-e2e-group-")),
+  extraEnv: Record<string, string> = {},
+) {
   const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
   const app = await electron.launch({
     args: [appRoot],
-    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo", ...extraEnv },
   });
   try {
     const win = await app.firstWindow();
@@ -96,6 +99,34 @@ test("群聊：两个同事在同一个对话里各自回复，署名分得清",
 
     // 用户那句话只有一条，不是每个 Bot 各存一份
     await expect(win.locator("[data-testid=user-text]")).toHaveCount(1);
+  } finally {
+    await session.close();
+  }
+});
+
+test("群里发送后能看到正在输入，回复完自动消失", async () => {
+  // mock 默认瞬间回完，指示器活不过一帧；放慢模型才能稳定观察到这段状态
+  const session = await openApp(undefined, { HIBOT_MOCK_DELAY_MS: "500" });
+  try {
+    const { win } = session;
+
+    await session.newBot("小周");
+    await session.openSessions();
+    await win.locator("[data-testid=session-new-group]").click();
+    await expect(win.locator("[data-testid=group-panel]")).toBeVisible();
+    await win.locator("[data-testid=group-member]").first().check();
+    await win.locator("[data-testid=group-create]").click();
+    await expect(win.locator("[data-testid=group-panel]")).toHaveCount(0, { timeout: 10_000 });
+
+    await session.say("在吗");
+
+    const typing = win.locator("[data-testid=typing]");
+    await expect(typing).toBeVisible({ timeout: 15_000 });
+    await expect(typing).toContainText("正在输入");
+
+    // 两只 Bot 都回完后必须灭灯：false 帧丢了的话这里会一直挂着
+    await expect(win.locator("[data-testid=bot-text]")).toHaveCount(2, { timeout: 30_000 });
+    await expect(typing).toHaveCount(0, { timeout: 15_000 });
   } finally {
     await session.close();
   }

@@ -201,7 +201,22 @@ function providerFromEnv(): LlmProvider | undefined {
   const script = process.env.HIBOT_MOCK_SCRIPT?.trim();
   if (!script) return undefined;
   // "echo" 就是原来的回显 mock：E2E 里不调工具的那些用例用它
-  return script === "echo" ? createMockProvider() : createScriptedToolProvider(script);
+  const provider = script === "echo" ? createMockProvider() : createScriptedToolProvider(script);
+  /**
+   * 仅测试用的节流：mock 瞬间回完，"正在输入"只活几毫秒，E2E 根本抓不到。
+   * 默认 0，生产路径完全不经过这里（没有 HIBOT_MOCK_SCRIPT 时连 mock 都不创建）。
+   */
+  const delayMs = Number(process.env.HIBOT_MOCK_DELAY_MS ?? "");
+  if (!Number.isFinite(delayMs) || delayMs <= 0) return provider;
+  return {
+    id: provider.id,
+    async *chat(request) {
+      for await (const event of provider.chat(request)) {
+        await new Promise((done) => setTimeout(done, delayMs));
+        yield event;
+      }
+    },
+  };
 }
 
 function defaultHome(): string {
