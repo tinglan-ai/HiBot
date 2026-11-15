@@ -23,7 +23,19 @@ import { formatLastActive } from "./lib/time.js";
 import { chatReducer, initialChatState } from "./state/chat.js";
 import { ArchiveIcon } from "./components/ui/icons.js";
 import { EmptyState, ErrorState, Skeleton } from "./components/feedback.js";
-import { KeymapOverlay } from "./components/keymap-overlay.js";
+import { PanelBoundary } from "./components/panel-fallback.js";
+import {
+  LazyApprovalsPanel,
+  LazyArchivedPanel,
+  LazyBotFormModal,
+  LazyGroupCreateModal,
+  LazyKeymapOverlay,
+  LazySessionsPanel,
+  LazySettingsPanel,
+  LazyTasksPanel,
+  PANEL_PRELOAD,
+  type PanelKey,
+} from "./components/lazy-panels.js";
 import { OnboardingWizard } from "./features/onboarding/onboarding-wizard.js";
 import {
   normalizeResume,
@@ -37,16 +49,22 @@ import { useApprovalNotifications } from "./hooks/use-approval-notifications.js"
 import { useVirtualList, type VirtualAnchor } from "./hooks/use-virtual-list.js";
 import { ApprovalCard } from "./features/approvals/components/approval-card.js";
 import { BotAvatar } from "./features/bots/components/bot-avatar.js";
-import { ApprovalsPanel } from "./features/approvals/components/approvals-panel.js";
 import { ArchiveConfirm } from "./features/bots/components/archive-confirm.js";
-import { ArchivedPanel } from "./features/bots/components/archived-panel.js";
-import { BotFormModal, type BotFormTarget } from "./features/bots/components/bot-form-modal.js";
+import type { BotFormTarget } from "./features/bots/components/bot-form-modal.js";
 import { MessageRow } from "./features/chat/components/message-row.js";
 import { TypingIndicator } from "./features/chat/components/typing-indicator.js";
-import { TasksPanel } from "./features/tasks/components/tasks-panel.js";
-import { GroupCreateModal } from "./features/sessions/components/group-create-modal.js";
-import { SessionsPanel } from "./features/sessions/components/sessions-panel.js";
-import { SettingsPanel } from "./features/settings/components/settings-panel.js";
+
+/**
+ * 首屏同步 / 弹层懒加载的分界线。
+ *
+ * 同步侧的：左栏 Bot 列表、消息流、输入框、顶栏，以及会话底部那张审批卡
+ * （它跟消息一起出现，等到点开才加载等于首屏缺一块）。
+ * 懒加载的：设置、审批中心、任务中心、对话、Bot 表单、群聊创建、已归档、
+ * 快捷键速查——只有用户主动点开时才需要，清单见 components/lazy-panels.ts。
+ *
+ * ArchiveConfirm 留在同步侧：它只由左栏那个图标按钮打开，代码不到 2KB，
+ * 而"归档确认"是误触代价最高的一层——为它多一次本地读取不值得。
+ */
 
 type Conn = "connecting" | "online" | "offline";
 
@@ -151,6 +169,7 @@ export function App(): React.JSX.Element {
   // 左栏那个「已归档（N）」的数字取自这里，所以首屏就要拉一次，不能等点开才知道
   const [archived, setArchived] = useState<AgentSummary[]>([]);
   const [archivedOpen, setArchivedOpen] = useState(false);
+
   // null = 还没问过宿主。未配置时首屏要给引导，否则用户对着一个"能打字但发不出去"的框发愣
   const [modelReady, setModelReady] = useState<boolean | null>(null);
   /**
@@ -729,11 +748,37 @@ export function App(): React.JSX.Element {
     writeMotionPreference(window.localStorage, motion);
   }, [motion]);
 
-  /** 打开「对话」面板并定位到搜索框（Ctrl+K 与顶栏按钮共用一条路径） */
-  const openSessions = useCallback((focusSearch: boolean) => {
-    setSessionsFocusSearch(focusSearch);
-    setSessionsOpen(true);
+  /**
+   * 打开一个懒加载面板。
+   *
+   * 两件事都要做：
+   * 1. `show()` 立刻把面板挂上——绝不能等 chunk 到货再挂。试过那个顺序，
+   *    "点击→面板可见"会从一帧拉长到一次文件读取（实测 69ms → 2.1s），
+   *    任何依赖那个窗口的逻辑都会跟着漂。
+   * 2. 预取 chunk。它与 React.lazy 内部那次 import 是同一个模块请求，浏览器只取一次；
+   *    提前发是为了不等 React 的渲染调度。
+   *
+   * 用户"点了没反应"的担心由面板自己的 Suspense 占位解决：同尺寸遮罩 + 「打开中…」
+   * 在同一帧出现。不在按钮上换文案——面板一挂上按钮就被遮罩盖住了，换了也看不见。
+   *
+   * 预取失败不拦着面板打开：停在一个永远点不动的按钮上，用户没有任何线索，
+   * 而 React 至少会把加载错误报出来。
+   */
+  const openPanel = useCallback((key: PanelKey, show: () => void) => {
+    void PANEL_PRELOAD[key]().catch(() => undefined);
+    show();
   }, []);
+
+  /** 打开「对话」面板并定位到搜索框（Ctrl+K 与顶栏按钮共用一条路径） */
+  const openSessions = useCallback(
+    (focusSearch: boolean) => {
+      openPanel("sessions", () => {
+        setSessionsFocusSearch(focusSearch);
+        setSessionsOpen(true);
+      });
+    },
+    [openPanel],
+  );
 
   /**
    * 全局快捷键。
@@ -1495,7 +1540,9 @@ export function App(): React.JSX.Element {
             type="button"
             className="topbar__bot"
             onClick={() => {
-              if (currentAgent !== null) setBotFormTarget({ mode: "edit", agent: currentAgent });
+              if (currentAgent !== null) {
+                openPanel("botForm", () => setBotFormTarget({ mode: "edit", agent: currentAgent }));
+              }
             }}
             disabled={currentAgent === null}
             aria-label={currentAgent === null ? "Bot 设置" : `Bot 设置：${currentAgent.name}`}
@@ -1551,7 +1598,7 @@ export function App(): React.JSX.Element {
           <button
             // 徽标是绝对定位的，按钮自己要开定位，否则它会飘到最近的定位祖先上去
             className="btn btn--ghost btn--sm topbar__jobs"
-            onClick={() => setTasksOpen(true)}
+            onClick={() => openPanel("tasks", () => setTasksOpen(true))}
             data-testid="open-jobs"
           >
             任务
@@ -1564,9 +1611,10 @@ export function App(): React.JSX.Element {
           <button
             className="btn btn--ghost btn--sm topbar__approvals"
             onClick={() => {
-              setApprovalsOpen(true);
-              // 打开时再拉一次：别让用户对着一个可能已经过期的数字
+              // 打开时再拉一次：别让用户对着一个可能已经过期的数字。
+              // 与 chunk 预取并行发，两者互不等待——审批列表本身也要一次往返
               void refreshApprovals();
+              openPanel("approvals", () => setApprovalsOpen(true));
             }}
             data-testid="open-approvals"
           >
@@ -1579,7 +1627,7 @@ export function App(): React.JSX.Element {
           </button>
           <button
             className="btn btn--ghost btn--sm"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openPanel("settings", () => setSettingsOpen(true))}
             data-testid="open-settings"
           >
             设置
@@ -1664,7 +1712,7 @@ export function App(): React.JSX.Element {
           <div className="sidebar__footer">
             <button
               className="btn btn--ghost btn--sm sidebar__new"
-              onClick={() => setBotFormTarget({ mode: "create" })}
+              onClick={() => openPanel("botForm", () => setBotFormTarget({ mode: "create" }))}
               data-testid="bot-new"
             >
               + 新建 Bot
@@ -1672,9 +1720,9 @@ export function App(): React.JSX.Element {
             <button
               className="btn btn--ghost btn--sm sidebar__archived"
               onClick={() => {
-                setArchivedOpen(true);
                 // 打开时再拉一次：数字可能已经过期了
                 void refreshArchived();
+                openPanel("archived", () => setArchivedOpen(true));
               }}
               data-testid="open-archived"
             >
@@ -2000,36 +2048,40 @@ export function App(): React.JSX.Element {
       </div>
 
       {approvalsOpen ? (
-        <ApprovalsPanel
-          client={client}
-          pending={pending}
-          grants={grants}
-          actionError={approvalsActionError}
-          onClose={closeApprovals}
-          onDecide={(id, decision) => void decideFromPanel(id, decision)}
-          onRevoke={(fingerprint) => void revokeGrant(fingerprint)}
-        />
+        <PanelBoundary>
+          <LazyApprovalsPanel
+            client={client}
+            pending={pending}
+            grants={grants}
+            actionError={approvalsActionError}
+            onClose={closeApprovals}
+            onDecide={(id, decision) => void decideFromPanel(id, decision)}
+            onRevoke={(fingerprint) => void revokeGrant(fingerprint)}
+          />
+        </PanelBoundary>
       ) : null}
 
       {tasksOpen ? (
-        <TasksPanel
-          client={client}
-          tasks={tasks}
-          stopping={stoppingTasks}
-          onClose={closeTasks}
-          onUseExample={useTaskExample}
-          onStop={(id) => {
-            setStoppingTasks((prev) => new Set(prev).add(id));
-            void client.stopTask(id).catch(() => {
-              // 停止失败（任务刚好自己结束了也算）：交给下一轮列表把状态纠正过来
-              setStoppingTasks((prev) => {
-                const next = new Set(prev);
-                next.delete(id);
-                return next;
+        <PanelBoundary>
+          <LazyTasksPanel
+            client={client}
+            tasks={tasks}
+            stopping={stoppingTasks}
+            onClose={closeTasks}
+            onUseExample={useTaskExample}
+            onStop={(id) => {
+              setStoppingTasks((prev) => new Set(prev).add(id));
+              void client.stopTask(id).catch(() => {
+                // 停止失败（任务刚好自己结束了也算）：交给下一轮列表把状态纠正过来
+                setStoppingTasks((prev) => {
+                  const next = new Set(prev);
+                  next.delete(id);
+                  return next;
+                });
               });
-            });
-          }}
-        />
+            }}
+          />
+        </PanelBoundary>
       ) : null}
 
       {archiveTarget ? (
@@ -2043,37 +2095,43 @@ export function App(): React.JSX.Element {
       ) : null}
 
       {archivedOpen ? (
-        <ArchivedPanel agents={archived} onClose={closeArchived} onRestore={restoreBot} />
+        <PanelBoundary>
+          <LazyArchivedPanel agents={archived} onClose={closeArchived} onRestore={restoreBot} />
+        </PanelBoundary>
       ) : null}
 
       {/* 没有选中 Bot 时不开：面板列的是"这个 Bot 的对话"，空着会让用户以为一个都没有 */}
       {sessionsOpen && currentAgent !== null ? (
-        <SessionsPanel
-          client={client}
-          agent={currentAgent}
-          agents={agents}
-          currentSessionId={sessionId}
-          focusSearch={sessionsFocusSearch}
-          onClose={closeSessions}
-          onSelect={switchSession}
-          onNew={newSession}
-          onNewGroup={() => {
-            setSessionsOpen(false);
-            setGroupOpen(true);
-          }}
-          onLoaded={syncSessionTitle}
-          onSearchHit={openSearchHit}
-          onDeleted={forgetSession}
-        />
+        <PanelBoundary>
+          <LazySessionsPanel
+            client={client}
+            agent={currentAgent}
+            agents={agents}
+            currentSessionId={sessionId}
+            focusSearch={sessionsFocusSearch}
+            onClose={closeSessions}
+            onSelect={switchSession}
+            onNew={newSession}
+            onNewGroup={() => {
+              setSessionsOpen(false);
+              openPanel("group", () => setGroupOpen(true));
+            }}
+            onLoaded={syncSessionTitle}
+            onSearchHit={openSearchHit}
+            onDeleted={forgetSession}
+          />
+        </PanelBoundary>
       ) : null}
 
       {groupOpen && currentAgent !== null ? (
-        <GroupCreateModal
-          agents={agents}
-          currentAgent={currentAgent}
-          onClose={() => setGroupOpen(false)}
-          onCreate={createGroup}
-        />
+        <PanelBoundary>
+          <LazyGroupCreateModal
+            agents={agents}
+            currentAgent={currentAgent}
+            onClose={() => setGroupOpen(false)}
+            onCreate={createGroup}
+          />
+        </PanelBoundary>
       ) : null}
 
       {/*
@@ -2101,42 +2159,48 @@ export function App(): React.JSX.Element {
       ) : null}
 
       {keymapOpen ? (
-        <KeymapOverlay platform={platformOf(window.hibot.platform)} onClose={() => setKeymapOpen(false)} />
+        <PanelBoundary>
+          <LazyKeymapOverlay platform={platformOf(window.hibot.platform)} onClose={() => setKeymapOpen(false)} />
+        </PanelBoundary>
       ) : null}
 
       {settingsOpen ? (
-        <SettingsPanel
-          client={client}
-          motion={motion}
-          onMotionChange={setMotion}
-          onClose={closeSettings}
-          onSaved={() => {
-            void client
-              .getModelSettings()
-              .then((s) => setModelReady(s.configured))
-              .catch(() => {});
-          }}
-        />
+        <PanelBoundary>
+          <LazySettingsPanel
+            client={client}
+            motion={motion}
+            onMotionChange={setMotion}
+            onClose={closeSettings}
+            onSaved={() => {
+              void client
+                .getModelSettings()
+                .then((s) => setModelReady(s.configured))
+                .catch(() => {});
+            }}
+          />
+        </PanelBoundary>
       ) : null}
 
       {botFormTarget ? (
-        <BotFormModal
-          client={client}
-          target={botFormTarget}
-          onClose={closeBotForm}
-          onAgentUpdated={replaceAgent}
-          onSaved={(agent) => {
-            setBotFormTarget(null);
-            if (botFormTarget.mode === "edit") {
-              // 编辑：只换掉列表里那一条。顶栏读的是这份列表，改名/换头像会跟着变
-              replaceAgent(agent);
-              return;
-            }
-            // 先关弹层再选中：新 Bot 拉到历史之前，左栏就应该出现并高亮它
-            setAgents((list) => [...list, agent]);
-            void selectAgent(agent);
-          }}
-        />
+        <PanelBoundary>
+          <LazyBotFormModal
+            client={client}
+            target={botFormTarget}
+            onClose={closeBotForm}
+            onAgentUpdated={replaceAgent}
+            onSaved={(agent) => {
+              setBotFormTarget(null);
+              if (botFormTarget.mode === "edit") {
+                // 编辑：只换掉列表里那一条。顶栏读的是这份列表，改名/换头像会跟着变
+                replaceAgent(agent);
+                return;
+              }
+              // 先关弹层再选中：新 Bot 拉到历史之前，左栏就应该出现并高亮它
+              setAgents((list) => [...list, agent]);
+              void selectAgent(agent);
+            }}
+          />
+        </PanelBoundary>
       ) : null}
     </div>
   );

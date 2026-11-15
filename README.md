@@ -179,7 +179,7 @@ providers:
 | 桌面壳 | Electron 45 | Node 侧 Agent 内核 + 工具生态是核心资产 |
 | UI | React 19 + Tailwind 4 + Base UI + Motion | 无样式原语 + 自建设计 token，不被组件库审美绑架 |
 | 语言 | TypeScript 7（native 编译器） | 10x 编译速度 |
-| 构建 | Vite 8 + electron-vite 6 | 主进程/预加载/渲染器三套构建开箱即用 |
+| 构建 | Vite 8 + electron-vite 6 | 主进程/预加载/渲染器三套构建开箱即用；渲染器按面板做代码分割 |
 | **数据** | **`node:sqlite`（Node 内置）** | 零原生编译、零 ABI 地狱、升级 Electron 不用 rebuild |
 | 通信 | Hono + SSE | 标准 HTTP，未来手机端/PWA 直接复用 |
 | 校验 | Zod 4 | RPC 边界、配置、工具参数共用一套 schema |
@@ -298,6 +298,21 @@ pnpm package:win  # 打 Windows 安装包
 
 **不需要** Visual Studio Build Tools——因为不用 `better-sqlite3`。
 `nut-js` 有预编译二进制，也不需要编译。
+
+**渲染器代码分割**：首屏只加载主 chunk（左栏、消息流、输入框、顶栏），
+设置 / 审批中心 / 任务中心 / 对话面板 / Bot 表单 / 群聊创建 / 已归档 / 快捷键速查
+八个面板走 `React.lazy`，点开时才取自己的 chunk（`components/lazy-panels.ts` 是清单）。
+构建产物里因此能看到 `settings-panel-*.js`、`bot-form-modal-*.js` 这类独立文件，
+而不是全部塞进 `index-*.js`。当前数字：
+
+| | 主 chunk | gzip | 面板 chunk（首屏不加载） |
+| --- | --- | --- | --- |
+| 分割前 | 1025.3 kB | 225.6 kB | — |
+| 分割后 | 902.1 kB | 196.0 kB | 9 个，合计 137.9 kB / gzip 42.6 kB |
+
+面板 chunk 按需下载，不进首屏解析；首次点开某个面板会多一次本地文件读取（几毫秒到几十毫秒），
+面板在同一帧挂出同尺寸的遮罩占位（「打开中…」，`role="status"`），chunk 到了再换成真内容，
+布局不跳；按钮本身不变文案——它随后就被遮罩盖住了。
 
 ---
 
