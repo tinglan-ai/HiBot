@@ -11,6 +11,7 @@ import {
   createMessagesRepo,
   createPersonaRepo,
   createSessionsRepo,
+  createTurnPlansRepo,
   defaultMigrationsDir,
   migrate,
   openDb,
@@ -62,6 +63,7 @@ export function makeHost(options: HostOptions = {}) {
   const audit = createAuditRepo(db);
   const personaVersions = createPersonaRepo(db);
   const journal = createJournalRepo(db);
+  const turnPlans = createTurnPlansRepo(db);
   const bus = createEventBus({ heartbeatMs: 60_000 });
   const workspaceRoot = options.workspaceRoot ?? mkdtempSync(join(tmpdir(), "hibot-ws-"));
   const dataDir = options.dataDir ?? workspaceRoot;
@@ -88,6 +90,7 @@ export function makeHost(options: HostOptions = {}) {
     grants,
     audit,
     journal,
+    turnPlans,
     ...(options.provider === null ? {} : { provider: options.provider ?? createMockProvider() }),
     defaultModel: "mock-model",
     dbVersion: schemaVersion(db),
@@ -110,6 +113,7 @@ export function makeHost(options: HostOptions = {}) {
     audit,
     personaVersions,
     journal,
+    turnPlans,
     model,
     modelCatalog,
     secrets,

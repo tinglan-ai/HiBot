@@ -122,6 +122,15 @@ const toMessage = (r: RawMessage): MessageRow => ({
   createdAt: r.created_at,
 });
 
+const toPart = (r: RawPart): PartRow => ({
+  id: r.id,
+  messageId: r.message_id,
+  kind: r.kind,
+  ordinal: r.ordinal,
+  content: r.content,
+  createdAt: r.created_at,
+});
+
 export function createMessagesRepo(db: Db) {
   function nextSeq(sessionId: string): number {
     const row = db
@@ -140,14 +149,21 @@ export function createMessagesRepo(db: Db) {
     sessionId: string,
     limit: number,
     beforeSeq?: number,
+    inclusive = false,
   ): { rows: RawMessage[]; hasMore: boolean; limit: number } {
     // NaN 绑成 LIMIT NULL 等于不限量：调用方传坏值时退回旧默认值
     const capped = Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 100;
+    /**
+     * 上界两种口径，不能混：
+     * - 分页翻更早用 **严格小于**：上界是上一页的第一条，含进来就会重复显示它；
+     * - 群聊截断用 **小于等于**：上界是本轮那条用户消息，它必须留在上下文里
+     *   （模型要看见用户刚问的那句话），只是不能看见同事正在写的半截回复。
+     */
     const rows = allRows<RawMessage>(
       db,
       beforeSeq === undefined
         ? "SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?"
-        : "SELECT * FROM messages WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
+        : `SELECT * FROM messages WHERE session_id = ? AND seq ${inclusive ? "<=" : "<"} ? ORDER BY seq DESC LIMIT ?`,
       ...(beforeSeq === undefined ? [sessionId, capped + 1] : [sessionId, beforeSeq, capped + 1]),
     );
     return { rows, hasMore: rows.length > capped, limit: capped };
@@ -270,16 +286,28 @@ export function createMessagesRepo(db: Db) {
       runStatement(db, "UPDATE message_parts SET content = ? WHERE id = ?", content, partId);
     },
 
-    /** 兼容旧调用方（导出、回合上下文）：最近 limit 条，按 seq 升序。 */
-    listBySession(sessionId: string, limit = 100): Array<MessageRow & { parts: PartRow[] }> {
-      const page = selectPage(sessionId, limit);
+    /**
+     * 会话历史（含片段），按 seq 正序。
+     *
+     * beforeSeq 是"只看到这一条为止"的截断点（**含这一条**）：群聊里一条用户消息会
+     * 并发唤醒多只 Bot，每只都必须只看到本轮之前的历史。不加这个参数的话，
+     * 先开始的那只已经写进库的半截回复会被后开始的那只读到——它会把同事没说完的
+     * 话当成完整发言接着编。上界取"含"是因为那条用户消息必须留在上下文里。
+     */
+    listBySession(
+      sessionId: string,
+      limit = 100,
+      beforeSeq?: number,
+    ): Array<MessageRow & { parts: PartRow[] }> {
+      const page = selectPage(sessionId, limit, beforeSeq, true);
       return hydrate(page.rows.slice(0, page.limit).toReversed());
     },
 
     /**
      * 游标分页：取 seq < beforeSeq 的最近 limit 条，按 seq 升序返回。
      *
-     * 首页不传 beforeSeq，取最近一页；再往前翻用上一页第一条的 seq。
+     * 首页不传 beforeSeq，取最近一页；再往前翻用上一页第一条的 seq（**不含**它，
+     * 否则每次翻页都会把上一页的第一条重复显示一遍）。
      * 用 limit+1 判断 hasMore，不额外 COUNT——长会话上 COUNT 也要扫一遍索引。
      */
     listBySessionPage(
@@ -288,6 +316,13 @@ export function createMessagesRepo(db: Db) {
     ): MessagePage {
       const page = selectPage(sessionId, options.limit, options.beforeSeq);
       return { messages: hydrate(page.rows.slice(0, page.limit).toReversed()), hasMore: page.hasMore };
+    },
+
+    /** 按 id 取一条消息和它的片段。重启恢复要从用户消息里读回原始文本。 */
+    get(id: string): (MessageRow & { parts: PartRow[] }) | null {
+      const raw = getRow<RawMessage>(db, "SELECT * FROM messages WHERE id = ?", id);
+      if (!raw) return null;
+      return hydrate([raw])[0] ?? null;
     },
 
     /**

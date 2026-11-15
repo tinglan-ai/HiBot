@@ -7,6 +7,7 @@ import type {
   createMessagesRepo,
   createPersonaRepo,
   createSessionsRepo,
+  createTurnPlansRepo,
 } from "@hibot/store";
 
 export type SessionsRepo = ReturnType<typeof createSessionsRepo>;
@@ -18,3 +19,5 @@ export type AuditRepo = ReturnType<typeof createAuditRepo>;
 export type PersonaRepo = ReturnType<typeof createPersonaRepo>;
 /** 回合断点：等审批时落现场，进程重启后靠它续跑（HIB-064） */
 export type JournalRepo = ReturnType<typeof createJournalRepo>;
+/** 群聊回合计划：谁该回、已经回了谁，重启后据此补齐剩余参与者 */
+export type TurnPlansRepo = ReturnType<typeof createTurnPlansRepo>;
