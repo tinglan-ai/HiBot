@@ -1,0 +1,12 @@
+/* 系统提示：成员进出这类会话事件，只占一行浅色字，不抢发言人的位置 */
+.msg--system {
+  align-items: center;
+}
+
+.msg__system {
+  padding: 0 var(--space-4);
+  font-size: var(--text-xs);
+  line-height: 20px;
+  color: var(--color-text-tertiary);
+  text-align: center;
+}

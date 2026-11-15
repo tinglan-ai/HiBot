@@ -27,6 +27,13 @@ export interface ChatState {
   streamingId: string | null;
   /** 等着用户点按钮的审批（可能多条：一轮里模型连调几个工具） */
   approvals: ApprovalView[];
+  /**
+   * 正在组织回复的 Bot。
+   *
+   * 按 agentId 去重：同一只 Bot 的 true 帧可能因重连重放再来一次，
+   * 叠加成两个指示器会让用户以为有两个人在打字。
+   */
+  typingAgentIds: string[];
   error: string | null;
   /**
    * 已处理事件的 seq 水位。seq 全局单调，重连重放时同一帧会再次到达；
@@ -39,6 +46,7 @@ export const initialChatState: ChatState = {
   messages: [],
   streamingId: null,
   approvals: [],
+  typingAgentIds: [],
   error: null,
   lastSeq: 0,
 };
@@ -70,6 +78,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         messages: action.messages,
         streamingId: null,
         approvals: action.approvals ?? [],
+        // 切会话/重拉历史后，上一个会话的"正在输入"不能跟过来
+        typingAgentIds: [],
         error: null,
         // lastSeq 默认不清：seq 是宿主的全局进度，不随"切会话重拉历史"回退。
         // 归零后宿主重连重放的旧 delta 会被当成新事件再叠一遍，正文直接翻倍。
@@ -83,7 +93,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "error":
       // 失败就是本轮结束了：光标不能再亮着（断流时尤其明显——没有终态事件，只剩它提醒用户）。
       // 宿主恢复流式时会靠下一条 delta 把 streamingId 重新点起来。
-      return { ...state, error: action.message, streamingId: null };
+      return { ...state, error: action.message, streamingId: null, typingAgentIds: [] };
 
     case "clear_error":
       return state.error === null ? state : { ...state, error: null };
@@ -97,6 +107,20 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       // seq 闸门：<= 水位的就是重放或乱序旧帧，整条丢掉。放在分支最前面，
       // 后面的分支才能放心假设"每条事件都是新的"。
       if (e.seq <= state.lastSeq) return state;
+
+      if (e.type === "agent.typing") {
+        const already = state.typingAgentIds.includes(e.agentId);
+        return {
+          ...state,
+          lastSeq: e.seq,
+          // 重复的 true 不重复插入；重复的 false 只是再过滤一次，天然幂等
+          typingAgentIds: e.active
+            ? already
+              ? state.typingAgentIds
+              : [...state.typingAgentIds, e.agentId]
+            : state.typingAgentIds.filter((id) => id !== e.agentId),
+        };
+      }
 
       if (e.type === "message.created") {
         // 已存在则不重复插入（重连重放同一个 seq 时）
@@ -216,11 +240,16 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       }
 
       if (e.type === "message.completed") {
-        // 回合正常收尾同样清掉旧报错：断流后重连、新消息又跑通了，红字留着只会误导
+        // 兜底清掉这条消息作者的"正在输入"：false 帧若因断线丢了，指示器会永久挂着
+        const authorAgentId = state.messages.find((m) => m.id === e.messageId)?.authorAgentId ?? null;
         return {
           ...state,
           lastSeq: e.seq,
           error: null,
+          typingAgentIds:
+            authorAgentId === null
+              ? state.typingAgentIds
+              : state.typingAgentIds.filter((id) => id !== authorAgentId),
           streamingId: state.streamingId === e.messageId ? null : state.streamingId,
         };
       }

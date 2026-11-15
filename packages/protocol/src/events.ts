@@ -77,6 +77,20 @@ export const MessageCompleted = z.object({
     .nullable(),
 });
 
+/**
+ * 某只 Bot 正在组织回复（active=true）或这一轮已经结束（active=false）。
+ *
+ * 群聊里一轮要按参与者串行跑，用户看到"没人说话"分不清是在想还是卡住了；
+ * 结束帧必须覆盖成功、失败、中断三种收场，否则指示器会一直挂着。
+ */
+export const AgentTyping = z.object({
+  ...envelope,
+  type: z.literal("agent.typing"),
+  sessionId: z.string(),
+  agentId: z.string(),
+  active: z.boolean(),
+});
+
 export const HealthWarn = z.object({
   ...envelope,
   type: z.literal("health.warning"),
@@ -157,6 +171,7 @@ export const DomainEvent = z.discriminatedUnion("type", [
   ToolCallFinished,
   ApprovalRequested,
   ApprovalResolved,
+  AgentTyping,
   HealthWarn,
   StreamError,
 ]);

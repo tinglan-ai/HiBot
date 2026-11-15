@@ -1,6 +1,7 @@
 import { type MessageView } from "../../../lib/client.js";
 import { messageReasoning, messageText, parseToolCard } from "../../../state/chat.js";
 import { ToolCardView } from "./tool-card.js";
+import "./message-row.css";
 
 export function MessageRow({
   message,
@@ -20,6 +21,17 @@ export function MessageRow({
   const reasoning = messageReasoning(message);
   // 群聊里同一个回复区里坐着几个人，不署名用户只能靠语气猜是谁
   const authorLabel = author === null ? botName : `${author.emoji} ${author.name}`;
+
+  // 系统提示不是谁说的话：居中的浅色一行，不能显示"你/角色"标签
+  if (message.role === "system") {
+    return (
+      <li className="msg msg--system">
+        <div className="msg__system" data-testid="system-notice">
+          {text}
+        </div>
+      </li>
+    );
+  }
 
   return (
     <li className={`msg msg--${isUser ? "user" : "bot"}`}>

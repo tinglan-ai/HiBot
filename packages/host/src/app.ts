@@ -32,6 +32,7 @@ import {
   type RunTurnDeps,
 } from "./turn.js";
 import { parseMentions } from "./mentions.js";
+import { appendSystemMessage } from "./notices.js";
 import type {
   AgentsRepo,
   ApprovalsRepo,
@@ -171,7 +172,7 @@ function renderToolCall(content: string): string | null {
  * 一条消息渲染成 Markdown 块。
  *
  * reasoning 不导出：那是模型的草稿，用户要带走的是"它说了什么、干了什么"。
- * system 也不导出：那是拼给模型的规则，不是两个人之间的对话。
+ * system 导出成引用块：成员进出这类提示是会话事实的一部分，丢了记录就对不上。
  * 文本与工具卡按片段顺序穿插；返回 null 表示这条消息没有可导出的内容。
  */
 function renderMessage(
@@ -179,6 +180,15 @@ function renderMessage(
   fallbackBotName: string,
   names: ReadonlyMap<string, string>,
 ): string | null {
+  if (message.role === "system") {
+    const text = message.parts
+      .filter((p) => p.kind === "text")
+      .map((p) => p.content)
+      .join("")
+      .trim();
+    // 逐行加引用符：只给第一行加的话，多行提示在 Markdown 里会被当成普通段落
+    return text === "" ? null : text.split("\n").map((line) => `> ${line}`).join("\n");
+  }
   if (message.role !== "user" && message.role !== "assistant") return null;
   // 群聊里每条回复署自己的作者；旧数据没有作者，退回会话的主 Bot
   const label =
@@ -747,7 +757,8 @@ export function buildApp(options: BuildAppOptions): Hono {
       return c.json(makeProblem("VALIDATION_FAILED", { detail: "agentId 必须是非空字符串。" }), 400);
     }
     const agentId = parsed.data.agentId;
-    if (!agents.get(agentId)) {
+    const bot = agents.get(agentId);
+    if (!bot) {
       return c.json(
         makeProblem("NOT_FOUND", { detail: "找不到这个 Bot，它可能已经被归档或删除了。" }),
         404,
@@ -766,6 +777,8 @@ export function buildApp(options: BuildAppOptions): Hono {
         );
       }
       sessions.addParticipant(id, agentId);
+      // 只在这条真正插入的分支写提示：重复加人幂等返回时写会变成一屏"XX 加入了群聊"
+      appendSystemMessage({ messages, bus }, { sessionId: id, text: `${bot.name} 加入了群聊` });
       logger.info("群聊加了人", { sessionId: id, agentId });
     }
     return c.json({ session: toSessionDto(session) });
@@ -790,9 +803,12 @@ export function buildApp(options: BuildAppOptions): Hono {
         409,
       );
     }
+    // 名字必须在删之前取：参与者行没了以后就只剩一个 id，提示里写不出"谁走了"
+    const botName = agents.getAny(agentId)?.name ?? "某位同事";
     if (!sessions.removeParticipant(id, agentId)) {
       return c.json(makeProblem("NOT_FOUND", { detail: "它不在这个群里。" }), 404);
     }
+    appendSystemMessage({ messages, bus }, { sessionId: id, text: `${botName} 离开了群聊` });
     logger.info("群聊请人退群", { sessionId: id, agentId });
     return c.json({ session: toSessionDto(session) });
   });
@@ -1066,22 +1082,29 @@ export function buildApp(options: BuildAppOptions): Hono {
         const effectiveTier: PermissionTier =
           tierRank(agent.tier) < tierRank(options.tier) ? agent.tier : options.tier;
 
-        const { assistantMessageId } = await runAssistantTurn(
-          turnDeps(effectiveTier),
-          {
-            sessionId,
-            authorAgentId: agent.id,
-            authorName: agent.name,
-            ...(responders.length > 1 ? { groupParticipants: participantsForHistory } : {}),
-            userText: parsed.data.text,
-            provider: resolved.provider,
-            // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
-            model: resolved.model,
-            systemPrompt: `${composeSystemPrompt(agent, options.systemPrompt)}${groupNote}`,
-            signal: controller.signal,
-          },
-        );
-        assistantMessageIds.push(assistantMessageId);
+        // 先亮"正在输入"再落 assistant 消息：顺序反过来的话，界面上会先冒出一个空气泡
+        bus.emit({ type: "agent.typing", sessionId, agentId: agent.id, active: true });
+        try {
+          const { assistantMessageId } = await runAssistantTurn(
+            turnDeps(effectiveTier),
+            {
+              sessionId,
+              authorAgentId: agent.id,
+              authorName: agent.name,
+              ...(responders.length > 1 ? { groupParticipants: participantsForHistory } : {}),
+              userText: parsed.data.text,
+              provider: resolved.provider,
+              // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
+              model: resolved.model,
+              systemPrompt: `${composeSystemPrompt(agent, options.systemPrompt)}${groupNote}`,
+              signal: controller.signal,
+            },
+          );
+          assistantMessageIds.push(assistantMessageId);
+        } finally {
+          // 成功、报错、用户停止都要灭灯：漏掉这条，那只 Bot 会永远显示在打字
+          bus.emit({ type: "agent.typing", sessionId, agentId: agent.id, active: false });
+        }
       }
 
       const lastMessageId = assistantMessageIds.at(-1) ?? "";
@@ -1371,6 +1394,11 @@ export function buildApp(options: BuildAppOptions): Hono {
     running.set(row.sessionId, controller);
 
     const run = (async () => {
+      // 续跑也是"这只 Bot 正在回复"：没有名字的旧断点不发，避免界面上凭空冒出一个无名指示
+      const typingAgentId = row.agentId;
+      if (typingAgentId !== null) {
+        bus.emit({ type: "agent.typing", sessionId: row.sessionId, agentId: typingAgentId, active: true });
+      }
       try {
         await resumeTurn(turnDeps(plan.tier), row, decision, {
           provider: plan.provider,
@@ -1391,6 +1419,9 @@ export function buildApp(options: BuildAppOptions): Hono {
           retryable: false,
         });
       } finally {
+        if (typingAgentId !== null) {
+          bus.emit({ type: "agent.typing", sessionId: row.sessionId, agentId: typingAgentId, active: false });
+        }
         resuming.delete(row.approvalId);
         // 只删自己那个：期间用户可能已经开始了一个新回合
         if (running.get(row.sessionId) === controller) running.delete(row.sessionId);
