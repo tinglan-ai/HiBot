@@ -17,6 +17,7 @@ import { chatReducer, initialChatState } from "./state/chat.js";
 import { ArchiveIcon } from "./components/ui/icons.js";
 import { ErrorBar } from "./features/chat/components/error-bar.js";
 import { useApprovalNotifications } from "./hooks/use-approval-notifications.js";
+import { useVirtualList, type VirtualAnchor } from "./hooks/use-virtual-list.js";
 import { ApprovalCard } from "./features/approvals/components/approval-card.js";
 import { BotAvatar } from "./features/bots/components/bot-avatar.js";
 import { ApprovalsPanel } from "./features/approvals/components/approvals-panel.js";
@@ -47,7 +48,7 @@ const STICK_THRESHOLD_PX = 200;
 type PendingScroll =
   | { kind: "bottom" }
   | { kind: "restore"; scrollTop: number; atBottom: boolean }
-  | { kind: "prepend"; prevHeight: number; prevScrollTop: number };
+  | { kind: "prepend"; prevHeight: number; prevScrollTop: number; anchor: VirtualAnchor | null };
 
 /** 错误条 + 它对应的动作。error 一起存：避免旧动作挂到一条新错误上 */
 interface RetryPlan {
@@ -175,6 +176,32 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     draftRef.current = draft;
   }, [draft]);
+
+  /**
+   * 消息 id 序列。
+   *
+   * 虚拟窗口按 id 取下标，而 `state.messages` 每个 token 都会换一个数组——直接传数组会让
+   * 高度数组跟着每帧重建。这里只在 id 序列真的变了（新消息/前插/切会话）时才换引用。
+   */
+  const messageIds = useMemo(() => state.messages.map((m) => m.id), [state.messages]);
+  /**
+   * 消息列虚拟滚动。
+   *
+   * 长对话只渲染视口附近那几十行：2000 条的会话里 DOM 里的 `.msg` 稳定在 20 上下，
+   * 滚动与流式追加都不再触发整列重排。行高按消息 id 记忆（id 全局唯一，切会话不必清表），
+   * 未测量过的行按 `DEFAULT_ROW_HEIGHT` 估。
+   */
+  const virtual = useVirtualList({
+    ids: messageIds,
+    scrollRef,
+    stickToBottomRef,
+  });
+  // 拆成两个稳定回调：它们是 useCallback 出来的，可以安全进 effect 依赖。
+  // 不把整个 virtual 放进依赖——它的 range 每次滚动都换新对象，effect 会被拖着每帧重跑
+  const scrollTo = virtual.scrollTo;
+  const scrollToEnd = virtual.scrollToEnd;
+  const scrollToAnchor = virtual.scrollToAnchor;
+  const captureAnchor = virtual.captureAnchor;
 
   /** 切换会话前把当前草稿记到它所属的会话名下。没有会话（正在新建）时不记 */
   const rememberDraft = useCallback(() => {
@@ -659,26 +686,36 @@ export function App(): React.JSX.Element {
     if (pendingScroll !== null) {
       pendingScrollRef.current = null;
       if (pendingScroll.kind === "prepend") {
-        // 新内容插在上面：保持"原来的第一条"在视口里的相对位置
-        el.scrollTop = pendingScroll.prevScrollTop + (el.scrollHeight - pendingScroll.prevHeight);
+        /**
+         * 新内容插在上面：把"原来视口顶端那条"放回原位。
+         *
+         * 不用 scrollHeight 差：虚拟化之后 scrollHeight 由"已测高度 + 估算高度"拼出来，
+         * 前插的那 50 条还没测过，差值会把它们按 96px 估算——实测偏差能到十几行。
+         * 改成锚点：prepend 之前记下 id 与它到视口顶的距离，插完按同一 id 摆回去。
+         * 锚点那条恰好也被顶出列表（极端情况）时才退回高度差。
+         */
+        const anchor = pendingScroll.anchor;
+        if (anchor === null || !scrollToAnchor(anchor)) {
+          scrollTo(pendingScroll.prevScrollTop + (el.scrollHeight - pendingScroll.prevHeight));
+        }
       } else if (pendingScroll.kind === "restore") {
-        el.scrollTop = pendingScroll.scrollTop;
+        scrollTo(pendingScroll.scrollTop);
         stickToBottomRef.current = pendingScroll.atBottom;
         setShowJumpToLatest(!pendingScroll.atBottom && state.messages.length > 0);
       } else {
-        el.scrollTop = el.scrollHeight;
+        scrollToEnd();
         stickToBottomRef.current = true;
         setShowJumpToLatest(false);
       }
       return;
     }
     if (stickToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
+      scrollToEnd();
       setShowJumpToLatest(false);
     } else if (state.messages.length > 0) {
       setShowJumpToLatest(true);
     }
-  }, [state.messages]);
+  }, [scrollTo, scrollToAnchor, scrollToEnd, state.messages]);
 
   // 错误条也在滚动区里：它出现时同样要贴底，否则用户看到"什么都没发生"
   useEffect(() => {
@@ -731,12 +768,14 @@ export function App(): React.JSX.Element {
         setHasMore(false);
         return;
       }
-      // 在 dispatch 前一刻量高度：请求期间可能刚好来了新消息，早量会把它们的增量也算进补偿
+      // 在 dispatch 前一刻量：请求期间可能刚好来了新消息，早量会把它们的增量也算进补偿。
+      // 锚点在同一个时刻取，它与高度差用的是同一份现场
       const el = scrollRef.current;
       pendingScrollRef.current = {
         kind: "prepend",
         prevHeight: el?.scrollHeight ?? 0,
         prevScrollTop: el?.scrollTop ?? 0,
+        anchor: captureAnchor(),
       };
       dispatch({ type: "prepend", messages: page.messages });
     } catch (error) {
@@ -745,7 +784,7 @@ export function App(): React.JSX.Element {
       loadingOlderRef.current = false;
       setLoadingOlder(false);
     }
-  }, [client, hasMore, oldestSeq]);
+  }, [captureAnchor, client, hasMore, oldestSeq]);
 
   const sending = sessionId !== null && sendingFor === sessionId;
   const runningTasks = tasks.filter((task) => task.status === "running").length;
@@ -1362,9 +1401,34 @@ export function App(): React.JSX.Element {
                       </button>
                     </div>
                   ) : null}
-                  {/* role=log 让读屏把新回复当"新到达的内容"播报，而不是要求用户自己翻 */}
-                  <ul className="thread" role="log" aria-live="polite" aria-relevant="additions">
-                    {state.messages.map((m) => (
+                  {/*
+                    role=log 让读屏把新回复当"新到达的内容"播报，而不是要求用户自己翻。
+                    虚拟化之后屏外的行不在 DOM 里，读屏拿不到"一共有多少条"，
+                    所以每一行都带 aria-setsize / aria-posinset 告诉它自己在整个列表里的位置，
+                    否则读屏会说"第 3 条，共 3 条"——用户以为上面没有历史了。
+                  */}
+                  <ul
+                    className="thread"
+                    role="log"
+                    aria-live="polite"
+                    aria-relevant="additions"
+                    ref={virtual.listRef}
+                    data-testid="thread"
+                    // 已载入的总条数（含屏外）。虚拟化之后 DOM 里的 .msg 只有窗口那几十个，
+                    // 分页是否真的多拉了一页不能靠数 DOM，得看这个数
+                    data-total={state.messages.length}
+                  >
+                    {/*
+                      上下占位块撑起被省略的高度，滚动条长度与真实内容一致。
+                      aria-hidden：它们不是内容，读屏不该念"空列表项"。
+                      高度写内联样式而不是 class：数值每帧都在变，写 CSS 变量还要多一次样式重算。
+                    */}
+                    <li
+                      className="thread__pad"
+                      aria-hidden="true"
+                      style={{ height: virtual.range.paddingTop }}
+                    />
+                    {state.messages.slice(virtual.range.start, virtual.range.end).map((m, index) => (
                       <MessageRow
                         key={m.id}
                         message={m}
@@ -1380,8 +1444,16 @@ export function App(): React.JSX.Element {
                                 avatar: null,
                               })
                         }
+                        // 整个列表里的位置，供读屏播报"第 42 条，共 2000 条"
+                        posInSet={virtual.range.start + index + 1}
+                        setSize={state.messages.length}
                       />
                     ))}
+                    <li
+                      className="thread__pad"
+                      aria-hidden="true"
+                      style={{ height: virtual.range.paddingBottom }}
+                    />
                     <TypingIndicator names={typingNames} />
                   </ul>
                 </>

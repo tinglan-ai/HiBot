@@ -423,6 +423,14 @@ body {
   min-height: 0;
   overflow-y: auto;
   padding: var(--space-6) 0;
+  /*
+   * 关掉浏览器自带的滚动锚定，位置补偿由 useVirtualList 显式做。
+   *
+   * 虚拟滚动的上下占位块每滚一行就变一次高度，原生锚定会把它当成"上方内容变了"再补一次，
+   * 与我们的补偿叠加，表现是快速上滚时画面自己往一个方向漂。两边只能留一边，
+   * 而虚拟窗口必须自己知道补偿量（它才知道哪一行换了高度），所以留我们的。
+   */
+  overflow-anchor: none;
 }
 
 /* 「加载更早」与消息列同宽居中：不放到 thread 里，避免它的高度计入消息间距 */
@@ -450,7 +458,21 @@ body {
   max-width: 760px;
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
+  /*
+   * 间距用每行自己的 margin，不用 flex 的 gap。
+   *
+   * 虚拟滚动要在上下各塞一个占位 li：gap 只出现在相邻元素之间，多两个元素就多两个间距，
+   * 窗口大小一变（滚一行）总高就跟着跳 20px，滚动条会抖。margin 挂在行身上，
+   * "行数 × 间距"恒定，padding 高度才能和真实内容一一对上。
+   */
+}
+
+/* 虚拟滚动的上下占位：撑起被省略内容的高度，让滚动条长度与真实内容一致 */
+.thread__pad {
+  flex: 0 0 auto;
+  padding: 0;
+  margin: 0;
+  list-style: none;
 }
 
 .msg {
@@ -458,14 +480,18 @@ body {
   flex-direction: column;
   gap: 4px;
   animation: rise var(--dur-base) var(--ease-out-quint);
+  /* 行间距由行自己带（见 .thread 的说明）：虚拟滚动的占位块不能被算进这个间距 */
+  margin-bottom: var(--space-5);
   /*
-   * 1000+ 条消息不卡的关键：让浏览器跳过屏外行的布局与绘制，滚到附近才渲染。
-   * 没有选虚拟列表——那要自己接管测高与定位，长消息高度不定时反而更抖；
-   * content-visibility 是 Chromium 原生能力，零依赖、不改 DOM 结构，滚动条按估算高度给。
-   * 记住每条渲染后的真实高度（auto），估算偏差只出现在从未展示过的行上。
+   * 这里**不再**用 content-visibility: auto。
+   *
+   * 它曾是长对话的临时手段（跳过屏外行的布局/绘制），但它与虚拟滚动的测量直接冲突：
+   * 被跳过的元素按 contain-intrinsic-size 报告尺寸，ResizeObserver 拿到的是估算值 96px，
+   * 而虚拟窗口正是靠这个尺寸定位的——一条几千字的回复会被当成 96px 高，
+   * 等它真滚进视口露出真实高度，窗口再补一次，用户看到的就是"跳一下"。
+   * 两者的目标重叠（都不想让屏外内容花渲染成本），保留虚拟化、去掉 CSS 那一层是唯一自洽的选择：
+   * 屏外的行现在根本不进 DOM，已经没有需要它跳过的东西。
    */
-  content-visibility: auto;
-  contain-intrinsic-size: auto 96px;
 }
 
 @keyframes rise {

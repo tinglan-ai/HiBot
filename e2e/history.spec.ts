@@ -105,7 +105,8 @@ test("首屏只显示最近 50 条；加载更早保持滚动位置；切回会�
     seedMessages(home, 130);
     const { app, win } = await launchApp(home);
     try {
-      await expect(win.locator(".msg")).toHaveCount(50, { timeout: 20_000 });
+      // 虚拟滚动之后 DOM 里只有窗口那几十个 .msg，总数看 data-total
+      await expect(win.locator("[data-testid=thread]")).toHaveAttribute("data-total", "50", { timeout: 20_000 });
       await expect(win.locator(".thread")).toContainText("第 130 条");
       // 第 80 条在第二页，首屏不该有
       await expect(win.locator(".thread")).not.toContainText("第 80 条");
@@ -118,8 +119,7 @@ test("首屏只显示最近 50 条；加载更早保持滚动位置；切回会�
       const before = await metrics(win);
       await expect(win.locator("[data-testid=load-earlier]")).toBeVisible();
       await win.locator("[data-testid=load-earlier]").click();
-      await expect(win.locator(".msg")).toHaveCount(100, { timeout: 10_000 });
-      await expect(win.locator(".thread")).toContainText("第 31 条");
+      await expect(win.locator("[data-testid=thread]")).toHaveAttribute("data-total", "100", { timeout: 10_000 });
 
       const after = await metrics(win);
       expect(after.scrollHeight).toBeGreaterThan(before.scrollHeight + 100);
@@ -128,16 +128,28 @@ test("首屏只显示最近 50 条；加载更早保持滚动位置；切回会�
       expect(anchorTop).toBeGreaterThanOrEqual(-40);
       expect(anchorTop).toBeLessThan(200);
 
-      // 再翻一页：从第 31 条往上补 1..30 条
+      // 第二页是 31..80，滚到顶就是第 31 条；虚拟化之后屏外的行不在 DOM 里，
+      // 所以"新插进来的那批"只能靠滚上去看，不能靠数 DOM
       await chat.evaluate((el) => {
         el.scrollTop = 0;
       });
+      await expect(win.locator(".thread")).toContainText("第 31 条", { timeout: 10_000 });
+      // 第 30 条属于还没拉的第三页
+      await expect(win.locator(".thread")).not.toContainText("第 30 条");
+
+      // 再翻一页：从第 31 条往上补 1..30 条
       await win.locator("[data-testid=load-earlier]").click();
-      await expect(win.locator(".msg")).toHaveCount(130, { timeout: 10_000 });
+      await expect(win.locator("[data-testid=thread]")).toHaveAttribute("data-total", "130", { timeout: 10_000 });
       await expect(win.locator("[data-testid=load-earlier]")).toHaveCount(0);
+      // 第三次前插后视线仍在第 31 条附近：锚点补偿不能把它冲掉
       const anchor31 = await offsetFromTop(win, "第 31 条");
       expect(anchor31).toBeGreaterThanOrEqual(-40);
       expect(anchor31).toBeLessThan(200);
+      // 一路滚到最上面能看到真正的第一条：130 条全都真的在
+      await chat.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await expect(win.locator(".thread")).toContainText("第 1 条", { timeout: 10_000 });
 
       // 切走再切回：每个 session 的 scrollTop 要记住
       await chat.evaluate((el) => {
@@ -147,14 +159,14 @@ test("首屏只显示最近 50 条；加载更早保持滚动位置；切回会�
       await win.locator("[data-testid=open-sessions]").click();
       await win.locator("[data-testid=session-new]").click();
       await expect(win.locator("[data-testid=composer]")).toBeEnabled({ timeout: 10_000 });
-      await expect(win.locator(".msg")).toHaveCount(0);
+      await expect(win.locator("[data-testid=thread]")).toHaveCount(0);
 
       await win.locator("[data-testid=open-sessions]").click();
       const firstSession = win.locator("[data-testid=session-item]").filter({ hasText: "长对话" });
       await expect(firstSession).toHaveCount(1);
       await firstSession.click();
       // 切回只拉最近 50 条（分页状态不跨会话保留），位置恢复到离开时
-      await expect(win.locator(".msg")).toHaveCount(50, { timeout: 10_000 });
+      await expect(win.locator("[data-testid=thread]")).toHaveAttribute("data-total", "50", { timeout: 10_000 });
       const restored = await metrics(win);
       expect(Math.abs(restored.scrollTop - saved.scrollTop)).toBeLessThan(80);
     } finally {
@@ -172,7 +184,7 @@ test("上翻后新消息不抢底，点「回到最新」回到底部", async ()
     seedMessages(home, 80);
     const { app, win } = await launchApp(home);
     try {
-      await expect(win.locator(".msg")).toHaveCount(50, { timeout: 20_000 });
+      await expect(win.locator("[data-testid=thread]")).toHaveAttribute("data-total", "50", { timeout: 20_000 });
       const chat = win.locator("[data-testid=chat-scroll]");
       await chat.evaluate((el) => {
         el.scrollTop = 0;
@@ -182,8 +194,14 @@ test("上翻后新消息不抢底，点「回到最新」回到底部", async ()
 
       await win.locator("[data-testid=composer]").fill("上翻时发的新消息");
       await win.locator("[data-testid=composer]").press("Enter");
-      await expect(win.locator(".thread")).toContainText("上翻时发的新消息", { timeout: 20_000 });
-      await expect.poll(async () => win.locator(".msg").count(), { timeout: 20_000 }).toBeGreaterThanOrEqual(51);
+      // 新消息在列表末尾，而视口还在顶部——虚拟化之后它不在窗口里，所以不能直接断言文本。
+      // 这里先确认它真的进了列表（data-total 涨了），滚到底再验证正文
+      await expect
+        .poll(
+          async () => Number(await win.locator("[data-testid=thread]").getAttribute("data-total")),
+          { timeout: 20_000 },
+        )
+        .toBeGreaterThanOrEqual(51);
 
       const after = await metrics(win);
       // 新消息没有把视口拽到底：scrollTop 基本不变，且仍在顶部附近
@@ -199,6 +217,8 @@ test("上翻后新消息不抢底，点「回到最新」回到底部", async ()
         }, { timeout: 10_000 })
         .toBeLessThan(50);
       await expect(win.locator("[data-testid=back-to-latest]")).toHaveCount(0);
+      // 回到底部之后，最后那条真的在窗口里（虚拟化的"回到最新"要能滚到最后一条）
+      await expect(win.locator(".thread")).toContainText("上翻时发的新消息", { timeout: 10_000 });
     } finally {
       await app.close();
     }
