@@ -9,12 +9,20 @@ import type {
 } from "@hibot/protocol";
 import { type ApprovalView, createClient } from "./lib/client.js";
 import { errorText } from "./lib/error.js";
+import { isEditableElement, matches, parseShortcut, platformOf } from "./lib/keys.js";
+import {
+  applyMotionPreference,
+  readMotionPreference,
+  writeMotionPreference,
+  type MotionPreference,
+} from "./lib/motion.js";
 import { applyMention, matchMentionTargets, mentionQueryAt, type MentionTarget } from "./lib/mentions.js";
 import { canRetryAgain, planSendFailure, retryLabel, type RetryAction } from "./lib/retry.js";
 import { sessionTitle } from "./lib/sessions.js";
 import { formatLastActive } from "./lib/time.js";
 import { chatReducer, initialChatState } from "./state/chat.js";
 import { ArchiveIcon } from "./components/ui/icons.js";
+import { KeymapOverlay } from "./components/keymap-overlay.js";
 import { ErrorBar } from "./features/chat/components/error-bar.js";
 import { useApprovalNotifications } from "./hooks/use-approval-notifications.js";
 import { ApprovalCard } from "./features/approvals/components/approval-card.js";
@@ -79,6 +87,17 @@ export function App(): React.JSX.Element {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 「对话」面板：同一个 Bot 下的多个会话（一个话题一个），false = 面板关着
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  /** Ctrl+K 进来时把焦点放进面板的搜索框；从顶栏点进来时按普通顺序走 */
+  const [sessionsFocusSearch, setSessionsFocusSearch] = useState(false);
+  /** 快捷键速查浮层（Ctrl+/） */
+  const [keymapOpen, setKeymapOpen] = useState(false);
+  /**
+   * 动效偏好（HIB-129）。
+   *
+   * 初值从 localStorage 读。首帧的 `data-motion` 由 main.tsx 在挂载前就打好——
+   * 等这个 effect 会晚一帧，面板淡入已经播出去了。这里负责的是"改了之后跟着变"。
+   */
+  const [motion, setMotion] = useState<MotionPreference>(() => readMotionPreference(window.localStorage));
   // 新建群聊弹层。群里至少要有两个 Bot——一个人不叫群聊
   const [groupOpen, setGroupOpen] = useState(false);
   // 任务中心：面板关着也要 5 秒拉一次，否则用户发现不了"它还在跑"
@@ -507,6 +526,81 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     void refreshApprovals();
   }, [refreshApprovals]);
+
+  /**
+   * 有没有任何浮层开着。
+   *
+   * 全局快捷键要用"最新值"判断，但监听只挂一次（否则每开一个面板都要重挂 document 监听）。
+   * 放 ref 而不是进依赖：它是判断条件，不是渲染输入。
+   */
+  const overlayOpenRef = useRef(false);
+  overlayOpenRef.current =
+    keymapOpen ||
+    sessionsOpen ||
+    settingsOpen ||
+    tasksOpen ||
+    approvalsOpen ||
+    archivedOpen ||
+    groupOpen ||
+    botFormTarget !== null ||
+    archiveTarget !== null;
+
+  /** 偏好变了：落到 <html data-motion>（CSS 靠它关动画）并持久化 */
+  useEffect(() => {
+    applyMotionPreference(document, motion);
+    writeMotionPreference(window.localStorage, motion);
+  }, [motion]);
+
+  /** 打开「对话」面板并定位到搜索框（Ctrl+K 与顶栏按钮共用一条路径） */
+  const openSessions = useCallback((focusSearch: boolean) => {
+    setSessionsFocusSearch(focusSearch);
+    setSessionsOpen(true);
+  }, []);
+
+  /**
+   * 全局快捷键。
+   *
+   * 挂在 document 的捕获阶段：输入框里的 keydown 会冒泡到 window，但有些元素
+   * （比如按 Esc 收起 @ 联想）会 stopPropagation。用捕获阶段保证"全局键"不会被
+   * 某个局部处理器吃掉——这正是一处漏拦、整个键就没反应的老问题。
+   *
+   * Esc 分三层，从里到外：草稿 → 浮层 → 什么都不做。弹层自己那套 Esc（useDialogFocus）
+   * 监听的是冒泡阶段，所以有浮层时这里不处理 Esc，交给浮层，不会一次关两层。
+   */
+  useEffect(() => {
+    const platform = platformOf(window.hibot.platform);
+    const openKeymap = parseShortcut("Ctrl+/");
+    const openSearch = parseShortcut("Ctrl+K");
+
+    function onKey(event: KeyboardEvent): void {
+      // 输入法组词时的按键属于候选词，不能当快捷键
+      if (event.isComposing || event.keyCode === 229) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const context = {
+        platform,
+        editable: isEditableElement(
+          target === null ? null : { tagName: target.tagName, isContentEditable: target.isContentEditable },
+        ),
+      };
+
+      // 速查浮层自己开着时，Ctrl+/ 是关掉它；其余情况只有主界面才响应
+      if (openKeymap !== null && matches(event, openKeymap, context)) {
+        if (!keymapOpen && overlayOpenRef.current) return;
+        event.preventDefault();
+        setKeymapOpen(!keymapOpen);
+        return;
+      }
+      // 已有浮层开着时不抢 Ctrl+K：那时候用户要的是面板里的搜索框，不是再开一层
+      if (openSearch !== null && matches(event, openSearch, context) && !overlayOpenRef.current) {
+        event.preventDefault();
+        openSessions(true);
+        return;
+      }
+    }
+
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [keymapOpen, openSessions]);
 
   /** 从通知点进来：聚焦由 hook 负责，这里只管把「需要你」打开并拉最新待办 */
   const openApprovalsFromNotification = useCallback(() => {
@@ -1178,9 +1272,9 @@ export function App(): React.JSX.Element {
           <button
             type="button"
             className="btn btn--ghost btn--sm topbar__sessions"
-            onClick={() => setSessionsOpen(true)}
+            onClick={() => openSessions(false)}
             disabled={currentAgent === null}
-            title="切换对话"
+            title="切换对话（Ctrl+K 打开并搜索）"
             data-testid="open-sessions"
           >
             <span className="topbar__sessions-label">对话</span>
@@ -1440,6 +1534,12 @@ export function App(): React.JSX.Element {
                     key={target.id}
                     id={`mention-${target.id}`}
                     role="option"
+                    /*
+                     * setsize/posinset：读屏念"小周，2 之 1"才知道候选一共有几个、
+                     * 自己在第几个。只给 role="option" 的话它只会念名字。
+                     */
+                    aria-setsize={mentionMatches.length}
+                    aria-posinset={index + 1}
                     aria-selected={index === Math.min(mentionIndex, mentionMatches.length - 1)}
                     className={`mentions__item${
                       index === Math.min(mentionIndex, mentionMatches.length - 1)
@@ -1514,16 +1614,39 @@ export function App(): React.JSX.Element {
                     });
                     return;
                   }
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    setMentionHidden(true);
-                    return;
-                  }
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     if (activeMention !== null) pickMention(activeMention);
                     return;
                   }
+                }
+
+                /**
+                 * Esc 在输入框里逐层退：候选 → 草稿。
+                 *
+                 * 顺序必须是这个：候选开着时按 Esc 是"我不要这个联想"，草稿还该留着。
+                 * 清草稿不关任何面板——输入框本来就不在弹层里，这里拦下之后不再往上抛，
+                 * 也就不会误触别处的 Esc（弹层那套挂在 document 上，靠冒泡阶段）。
+                 */
+                if (e.key === "Escape") {
+                  if (mentionOpen) {
+                    e.preventDefault();
+                    setMentionHidden(true);
+                    return;
+                  }
+                  if (draft !== "") {
+                    e.preventDefault();
+                    setDraft("");
+                    draftRef.current = "";
+                    setCaret(0);
+                    setMentionHidden(false);
+                    setMentionIndex(0);
+                    // 草稿按会话分开存：清空要连那份一起清，否则切走再切回又冒出来
+                    const sid = activeSessionRef.current;
+                    if (sid !== null) draftsRef.current.delete(sid);
+                    return;
+                  }
+                  return;
                 }
 
                 if (e.key === "Enter" && !e.shiftKey) {
@@ -1605,6 +1728,7 @@ export function App(): React.JSX.Element {
           agent={currentAgent}
           agents={agents}
           currentSessionId={sessionId}
+          focusSearch={sessionsFocusSearch}
           onClose={closeSessions}
           onSelect={switchSession}
           onNew={newSession}
@@ -1627,9 +1751,15 @@ export function App(): React.JSX.Element {
         />
       ) : null}
 
+      {keymapOpen ? (
+        <KeymapOverlay platform={platformOf(window.hibot.platform)} onClose={() => setKeymapOpen(false)} />
+      ) : null}
+
       {settingsOpen ? (
         <SettingsPanel
           client={client}
+          motion={motion}
+          onMotionChange={setMotion}
           onClose={closeSettings}
           onSaved={() => {
             void client

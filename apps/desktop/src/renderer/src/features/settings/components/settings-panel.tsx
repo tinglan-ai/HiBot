@@ -12,6 +12,7 @@ import {
   validateModelForm,
 } from "../../../lib/settings.js";
 import { errorText } from "../../../lib/error.js";
+import { type MotionPreference } from "../../../lib/motion.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { ModelNameField } from "./model-name-field.js";
 
@@ -23,10 +24,15 @@ import { ModelNameField } from "./model-name-field.js";
  */
 export function SettingsPanel({
   client,
+  motion,
+  onMotionChange,
   onClose,
   onSaved,
 }: {
   client: HibotClient;
+  /** 动效偏好。状态放在 App：它要在应用启动时就落到 <html>，不能等设置面板打开 */
+  motion: MotionPreference;
+  onMotionChange: (next: MotionPreference) => void;
   onClose: () => void;
   /** 保存成功后通知主界面刷新"配没配"，首屏引导要跟着变 */
   onSaved: () => void;
@@ -373,6 +379,27 @@ export function SettingsPanel({
                 {keyLabel(keyTail)}
               </span>
             )}
+          </label>
+
+          {/*
+            动效开关（HIB-129）。
+            语义是"取或"：系统开了减少动效，或者这里勾上，任一成立就不动。
+            所以它不显示"系统当前是什么"——那个由操作系统决定，勾掉这里也不该假装能覆盖系统。
+          */}
+          <label className="settings__field settings__field--check">
+            <input
+              type="checkbox"
+              className="settings__checkbox"
+              checked={motion === "reduced"}
+              onChange={(event) => onMotionChange(event.target.checked ? "reduced" : "system")}
+              data-testid="settings-reduced-motion"
+            />
+            <span>
+              <span className="settings__label">减少动效</span>
+              <span className="settings__hint">
+                关掉面板展开、光标闪烁这类动画。系统里已经开启"减少动态效果"时同样生效。
+              </span>
+            </span>
           </label>
 
         </div>

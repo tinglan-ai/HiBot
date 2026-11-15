@@ -32,6 +32,7 @@ export function SessionsPanel({
   agent,
   agents,
   currentSessionId,
+  focusSearch = false,
   onClose,
   onSelect,
   onNew,
@@ -45,6 +46,8 @@ export function SessionsPanel({
   /** 全部 Bot：群聊行要显示人数，搜索命中要写清是哪位同事说的 */
   agents: AgentSummary[];
   currentSessionId: string | null;
+  /** 打开时把焦点放进搜索框（Ctrl+K 进来的路径）：用户的意图是"搜一句话" */
+  focusSearch?: boolean;
   onClose: () => void;
   onSelect: (session: SessionSummary) => void;
   /** 新建对话。成功返回 null（面板自己收起来），失败返回给用户看的人话 */
@@ -79,7 +82,20 @@ export function SessionsPanel({
   const [notice, setNotice] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
   // 搜索请求序号：新查询一出现就作废在飞的旧请求，旧结果不许覆盖新结果
   const searchSeqRef = useRef(0);
+  const searchRef = useRef<HTMLInputElement>(null);
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+
+  /**
+   * Ctrl+K 进来时把焦点放进搜索框。
+   *
+   * useDialogFocus 会把焦点给"第一个可聚焦元素"——这里恰好也是搜索框，
+   * 但那是巧合：以后在它前面加一个按钮，Ctrl+K 就会落到别处。
+   * 显式声明意图，两条路径就不会悄悄分叉。
+   */
+  useEffect(() => {
+    if (!focusSearch) return;
+    searchRef.current?.focus();
+  }, [focusSearch]);
 
   /** 重拉列表并把最新一份交给 App 校正顶栏标题。改名/删除之后都走它 */
   const reload = useCallback(async (): Promise<void> => {
@@ -295,6 +311,7 @@ export function SessionsPanel({
 
         <div className="sessions__head">
           <input
+            ref={searchRef}
             className="settings__input sessions__search"
             type="search"
             value={query}
