@@ -19,6 +19,7 @@ import {
 import { createMockProvider, type LlmEvent, type LlmProvider } from "@hibot/llm";
 import { createJobService, type PermissionTier } from "@hibot/tools";
 import { buildApp } from "../src/app.js";
+import { createAvatarStore } from "../src/avatars.js";
 import { createEventBus } from "../src/events.js";
 import { createLogger } from "../src/logger.js";
 import { createModelRuntime, type ModelRuntime } from "../src/model-runtime.js";
@@ -67,6 +68,7 @@ export function makeHost(options: HostOptions = {}) {
   // 又不会给每次跑测试攒一堆日志文件
   const logger = createLogger({ dir: join(dataDir, "logs"), level: "silent" });
   const jobs = createJobService();
+  const avatars = createAvatarStore(join(dataDir, "blobs"));
 
   const app = buildApp({
     token: TOKEN,
@@ -76,6 +78,7 @@ export function makeHost(options: HostOptions = {}) {
     sessions,
     agents,
     personaVersions,
+    avatars,
     messages,
     approvals,
     grants,
@@ -106,6 +109,7 @@ export function makeHost(options: HostOptions = {}) {
     secrets,
     logger,
     jobs,
+    avatars,
     db,
     workspaceRoot,
     dataDir,

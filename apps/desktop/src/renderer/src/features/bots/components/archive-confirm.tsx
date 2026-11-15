@@ -2,6 +2,7 @@ import type {
   AgentSummary,
 } from "@hibot/protocol";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+import { BotAvatar } from "./bot-avatar.js";
 
 /**
  * 归档确认层。
@@ -39,7 +40,7 @@ export function ArchiveConfirm({
         onKeyDown={keepFocusInside}
       >
         <h2 className="settings__title" id="archive-title">
-          归档「{agent.emoji} {agent.name}」？
+          归档「<BotAvatar agent={agent} size={20} /> {agent.name}」？
         </h2>
         <p className="settings__intro">它从左栏收起来，聊天记录保留，可在已归档里恢复。归档不是删除。</p>
         {error === null ? null : (

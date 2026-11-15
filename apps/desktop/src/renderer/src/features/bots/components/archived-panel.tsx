@@ -4,6 +4,7 @@ import type {
 } from "@hibot/protocol";
 import { formatArchivedAt } from "../../../lib/time.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+import { BotAvatar } from "./bot-avatar.js";
 
 /**
  * 「已归档」弹层。
@@ -65,9 +66,7 @@ export function ArchivedPanel({
           <ul className="panel__list">
             {agents.map((agent) => (
               <li className="archived" data-testid="archived-item" key={agent.id}>
-                <span className="archived__emoji" aria-hidden="true">
-                  {agent.emoji}
-                </span>
+                <BotAvatar agent={agent} size={20} />
                 <span className="archived__name">{agent.name}</span>
                 <span className="archived__meta">{formatArchivedAt(agent.archivedAt ?? null, now)}</span>
                 <button

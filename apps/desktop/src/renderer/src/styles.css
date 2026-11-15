@@ -140,6 +140,20 @@ body {
   white-space: nowrap;
 }
 
+/* 头像和名字在同一行，名字才是可截断的那一段 */
+.topbar__bot-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.topbar__bot-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .topbar__bot:hover:not(:disabled) { color: var(--color-text-primary); }
 .topbar__bot:disabled { cursor: default; }
 
@@ -425,6 +439,9 @@ body {
 }
 
 .msg__role {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
 }
@@ -1218,6 +1235,185 @@ body {
   max-width: 520px;
 }
 
+/* ---------- 头像（预设 SVG / 上传图 / emoji 兜底） ---------- */
+/*
+ * 尺寸由 JSX 的 width/height 内联给：同一个组件在左栏是 18px、消息署名 16px、
+ * 表单预览 64px，写死在某一个 class 里反而要复制好几套。
+ */
+.bot-avatar {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  line-height: 1;
+  color: var(--brand-500);
+}
+
+.bot-avatar svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.bot-avatar__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.bot-avatar__emoji {
+  line-height: 1;
+}
+
+/* ---------- 头像选择（Bot 表单） ---------- */
+.avatar-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.avatar-picker__preview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.avatar-picker__summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.avatar-picker__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.avatar-picker__grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.avatar-picker__preset {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 2px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font: inherit;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint);
+}
+
+.avatar-picker__preset:hover {
+  background: var(--color-hover);
+}
+
+.avatar-picker__preset:focus-visible {
+  outline: 2px solid var(--brand-400);
+  outline-offset: 2px;
+}
+
+.avatar-picker__preset--active {
+  border-color: var(--color-brand-solid);
+  background: color-mix(in srgb, var(--brand-500) 14%, transparent);
+  color: var(--color-brand-solid);
+}
+
+.avatar-picker__preset-icon {
+  display: block;
+  width: 32px;
+  height: 32px;
+}
+
+.avatar-picker__preset-icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.avatar-picker__preset-label {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 10px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avatar-picker__upload {
+  align-self: flex-start;
+}
+
+/* ---------- 上传头像的圆形裁剪 ---------- */
+.settings__panel--avatar {
+  max-width: 380px;
+}
+
+.avatar-crop__file {
+  display: none;
+}
+
+.avatar-crop__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+/* 预览框就是最终圆形：overflow:hidden + 圆角，用户看到的边界就是 canvas clip 的边界 */
+.avatar-crop__viewport {
+  position: relative;
+  width: 280px;
+  height: 280px;
+  max-width: 100%;
+  margin: 0 auto var(--space-3);
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-bg);
+  cursor: grab;
+  touch-action: none;
+}
+
+.avatar-crop__viewport:active {
+  cursor: grabbing;
+}
+
+.avatar-crop__image {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+}
+
+.avatar-crop__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.avatar-crop__slider {
+  flex: 1;
+  accent-color: var(--color-brand-solid);
+}
+
+.avatar-crop__rechoose {
+  margin-bottom: var(--space-2);
+}
+
 .bot-emoji {
   display: flex;
   flex-wrap: wrap;
@@ -1878,6 +2074,12 @@ body {
   color: var(--color-text-primary);
   font-size: 12px;
   white-space: nowrap;
+}
+
+.group-chip__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .group-chip__tag {
