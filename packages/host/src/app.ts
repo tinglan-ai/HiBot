@@ -112,6 +112,15 @@ export interface BuildAppOptions {
   dbVersion?: number;
   /** 头像 blob。测试可以不注入；不注入时头像接口整体不挂载 */
   avatars?: AvatarStore;
+  /**
+   * 【仅测试】让 GET /v1/agents 的前 N 次请求返回 500。
+   *
+   * 存在的唯一理由是 E2E 要复现债务表点名的"假空态"：
+   * 启动时 listAgents 失败一次，左栏会停在「没有 Bot」，而它其实只是没拉到。
+   * 生产路径永不传这个字段（startHost 只从环境变量 HIBOT_FAIL_AGENTS 读，
+   * 而那个变量没有任何产品代码会设置）。
+   */
+  agentsFailures?: number;
 }
 
 /** 审批等不到决定时的兜底（与 turn.ts 的 TTL 一致） */
@@ -467,6 +476,14 @@ export function buildApp(options: BuildAppOptions): Hono {
     personaVersions,
     avatars,
   } = options;
+
+  /**
+   * 【仅测试】GET /v1/agents 还要失败几次。
+   *
+   * 放成闭包里的计数器而不是环境变量读一次：E2E 要的是"第一次失败、重试成功"，
+   * 读一次环境变量就做不到第二次正常返回，那测出来的重试按钮也就没被验证过。
+   */
+  let agentsFailuresLeft = options.agentsFailures ?? 0;
 
   /**
    * 人格为空时的保底设定。
@@ -941,7 +958,14 @@ export function buildApp(options: BuildAppOptions): Hono {
     });
   }
 
-  app.get(`${API_PREFIX}/agents`, (c) => c.json({ agents: summarizeAgents(agents.list()) }));
+  app.get(`${API_PREFIX}/agents`, (c) => {
+    // 测试专用的失败注入：只影响前 N 次，重试就能成功——这正是"重试入口有没有用"的前提
+    if (agentsFailuresLeft > 0) {
+      agentsFailuresLeft -= 1;
+      return c.json(makeProblem("INTERNAL", { detail: "测试注入的失败：读不到 Bot 列表。" }), 500);
+    }
+    return c.json({ agents: summarizeAgents(agents.list()) });
+  });
 
   /**
    * 已归档的 Bot。
@@ -1977,7 +2001,15 @@ export function buildApp(options: BuildAppOptions): Hono {
   // ── 模型设置 ────────────────────────────────────────────────
   // 三个接口都不返回明文密钥：界面只能看到"配没配"和尾号（《05》§3）。
 
-  app.get(`${API_PREFIX}/settings/model`, (c) => c.json(model.settings()));
+  /**
+   * 模型设置。
+   *
+   * 注入 provider 时（开发 / E2E / 强制 mock）额外标 injected=true：
+   * 那种情况下"用户没配网关"不代表不能聊，首屏据此决定要不要弹启动向导。
+   */
+  app.get(`${API_PREFIX}/settings/model`, (c) =>
+    c.json({ ...model.settings(), injected: options.provider !== undefined }),
+  );
 
   app.put(`${API_PREFIX}/settings/model`, async (c) => {
     const parsed = SaveModelSettingsInput.safeParse(await c.req.json().catch(() => ({})));

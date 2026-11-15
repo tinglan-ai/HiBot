@@ -102,6 +102,13 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
     isDefault,
   });
 
+  /**
+   * 界面视图。
+   *
+   * 不带 injected：那是"宿主怎么装配的"（测试/E2E 注入替身 vs 用户自己配），
+   * 不是网关配置的一部分，只有 app.ts 知道。由路由层补这个字段，
+   * 这里的返回值就是纯粹的配置视图——单测里那个 toEqual 也才继续有意义。
+   */
   const toModelSettings = (p: ProviderConfig): ModelSettings => ({
     configured: usable(p),
     baseURL: p.baseURL,

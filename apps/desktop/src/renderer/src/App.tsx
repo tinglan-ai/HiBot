@@ -22,7 +22,16 @@ import { sessionTitle } from "./lib/sessions.js";
 import { formatLastActive } from "./lib/time.js";
 import { chatReducer, initialChatState } from "./state/chat.js";
 import { ArchiveIcon } from "./components/ui/icons.js";
+import { EmptyState, ErrorState, Skeleton } from "./components/feedback.js";
 import { KeymapOverlay } from "./components/keymap-overlay.js";
+import { OnboardingWizard } from "./features/onboarding/onboarding-wizard.js";
+import {
+  normalizeResume,
+  readOnboarding,
+  shouldShowOnboarding,
+  writeOnboarding,
+  type OnboardingDraft,
+} from "./features/onboarding/onboarding-state.js";
 import { ErrorBar } from "./features/chat/components/error-bar.js";
 import { useApprovalNotifications } from "./hooks/use-approval-notifications.js";
 import { useVirtualList, type VirtualAnchor } from "./hooks/use-virtual-list.js";
@@ -144,6 +153,33 @@ export function App(): React.JSX.Element {
   const [archivedOpen, setArchivedOpen] = useState(false);
   // null = 还没问过宿主。未配置时首屏要给引导，否则用户对着一个"能打字但发不出去"的框发愣
   const [modelReady, setModelReady] = useState<boolean | null>(null);
+  /**
+   * 模型是宿主注入的（开发/E2E 的 mock）。
+   *
+   * 与 modelReady 分开：注入时"用户没配网关"不代表不能聊，首屏据此不弹启动向导。
+   * 老宿主不返回这个字段，undefined 当 false——行为与以前一致。
+   */
+  const [modelInjected, setModelInjected] = useState(false);
+  /**
+   * 左栏列表的加载状态（HIB-052）。
+   *
+   * 债务表点名的那条假空态就出在这里：listAgents 失败一次之后 agents 仍是空数组，
+   * 而界面把"空数组"画成「没有 Bot」——数据其实在库里，只是这次没拉到。
+   * 所以失败必须单独记一份，并且给重试入口。
+   */
+  const [agentsLoading, setAgentsLoading] = useState(true);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
+  /**
+   * 启动向导的进度。
+   *
+   * 初值从 localStorage 读（密钥不在这里，只有"已配置"这个事实，见 onboarding-state）。
+   * 每次改都写回去：用户随时可能直接关掉窗口，等到"下一步"再存就已经晚了。
+   */
+  const [onboarding, setOnboarding] = useState<OnboardingDraft>(() =>
+    readOnboarding(window.localStorage),
+  );
+  /** 向导是否开着。开着时主界面照常挂载（SSE 要一直连），只是被盖住 */
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   /**
    * 当前会话是否贴底。放 ref 而不是 state：滚动事件很密，每次 setState 都会重渲染整个聊天区；
@@ -422,41 +458,156 @@ export function App(): React.JSX.Element {
     [client, loadSession, rememberDraft, rememberScroll],
   );
 
-  // 1) 健康探测 + 拉 Bot 列表 + 载入第一个 Bot 的会话
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
+  /**
+   * 拉 Bot 列表并载入第一个。
+   *
+   * 抽成可重入的 callback 而不是写在 effect 里：左栏的「重试」按钮要能再调一次。
+   * 失败时**保留**上一次的列表（第一次就是空），并单独记 agentsError——
+   * 把"没拉到"画成"没有 Bot"就是债务表那条假空态。
+   */
+  const loadAgents = useCallback(
+    async (preferId: string | null): Promise<void> => {
+      setAgentsLoading(true);
+      setAgentsError(null);
       try {
-        await client.health();
         const list = await client.listAgents();
-        if (cancelled) return;
         setAgents(list);
         setConn("online");
         // 归档列表顺手拉一次：左栏那个「已归档（N）」的数字不能等用户点开才准
         void client
           .listArchivedAgents()
-          .then((rows) => {
-            if (!cancelled) setArchived(rows);
-          })
+          .then(setArchived)
           .catch(() => {
             // 拉不到就先空着：这是个次要数字，不该拖住首屏，点开面板时会再拉一次
           });
-        const first = list[0];
-        if (first) await selectAgent(first);
-        // 拉不到就当未知（不显示引导），不要让一个次要请求拖垮首屏
-        const modelSettings = await client.getModelSettings().catch(() => null);
-        if (!cancelled) setModelReady(modelSettings?.configured ?? null);
+        // 已经选中过就不抢：用户可能正在看某个 Bot，重试只是把列表补回来
+        const first = list.find((a) => a.id === preferId) ?? list[0];
+        if (first !== undefined) await selectAgent(first);
       } catch (error) {
-        if (!cancelled) {
-          setConn("offline");
-          dispatch({ type: "error", message: errorText(error) });
-        }
+        setAgentsError(errorText(error));
+      } finally {
+        setAgentsLoading(false);
       }
+    },
+    [client, selectAgent],
+  );
+
+  /**
+   * 拉"模型配没配"。
+   *
+   * 与 Bot 列表分开：一个是核心数据，一个是首屏引导要用的判断；
+   * 后者失败只当未知（不弹向导、也不报错），不该让一个次要请求把左栏打成错误态。
+   */
+  const loadModelSettings = useCallback(async (): Promise<void> => {
+    try {
+      const settings = await client.getModelSettings();
+      setModelReady(settings.configured);
+      setModelInjected(settings.injected === true);
+    } catch {
+      setModelReady(null);
+    }
+  }, [client]);
+
+  // 1) 健康探测 + 拉 Bot 列表 + 拉模型配置。失败的路径由 loadAgents 自己记
+  useEffect(() => {
+    void (async () => {
+      try {
+        await client.health();
+      } catch (error) {
+        setConn("offline");
+        setAgentsLoading(false);
+        setAgentsError(errorText(error));
+        dispatch({ type: "error", message: errorText(error) });
+        return;
+      }
+      await loadAgents(null);
+      await loadModelSettings();
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [client, selectAgent]);
+  }, [client, loadAgents, loadModelSettings]);
+
+  /**
+   * 向导该不该弹：每次模型状态 / Bot 列表 / 进度变了都重算。
+   *
+   * 放在 effect 里而不是渲染期算：它要读 localStorage 的进度并可能回写
+   * （normalizeResume 会把"停在第三步但 Bot 已没了"退回第二步）。
+   */
+  useEffect(() => {
+    if (modelReady === null) return;
+    const normalized = normalizeResume(
+      onboarding,
+      onboarding.botId === null ? false : agents.some((a) => a.id === onboarding.botId),
+    );
+    if (normalized !== onboarding) setOnboarding(normalized);
+    const show = shouldShowOnboarding({
+      draft: normalized,
+      modelReady,
+      hasBot: agents.length > 0,
+      injectedModel: modelInjected,
+    });
+    // 只自动打开，不自动关闭：用户在向导里点「跳过」由 skipOnboarding 关
+    if (show && !normalized.finished && !normalized.skipped) setOnboardingOpen(true);
+  }, [agents, modelInjected, modelReady, onboarding]);
+
+  /** 向导进度变了就落盘。密钥不在 draft 里，白名单写入见 onboarding-state.ts */
+  useEffect(() => {
+    writeOnboarding(window.localStorage, onboarding);
+  }, [onboarding]);
+
+  /**
+   * 向导里配好的 Bot：换掉左栏里那一条。
+   *
+   * 不追加新的一项——向导配的是宿主自带的默认 Bot（见 OnboardingWizard 的 bot 注释），
+   * 再追加一次会让左栏出现两只同 id 的条目。
+   */
+  const replaceOnboardingBot = useCallback((agent: AgentSummary) => {
+    setAgents((list) => list.map((a) => (a.id === agent.id ? agent : a)));
+  }, []);
+
+  /** 走完向导：标记完成并进主界面 */
+  const finishOnboarding = useCallback(() => {
+    // 参数名避开 App 顶层的 draft（聊天输入框）：同名会让这个回调看起来在改输入框
+    setOnboarding((progress) => ({ ...progress, finished: true, skipped: false }));
+    setOnboardingOpen(false);
+  }, []);
+
+  /**
+   * 第三步的示例句发出去了：切到那个会话再收起向导。
+   *
+   * 不切的话主界面停在第二步选中 Bot 时建的那个空会话上——用户点完示例句
+   * 看到的是一片空白，而消息其实已经发成功、回复正在另一个会话里流式输出。
+   * 这是"操作成功了但界面说没成功"，比报错更让人困惑。
+   */
+  const finishOnboardingWithSession = useCallback(
+    (agentId: string, session: SessionSummary) => {
+      const target = agents.find((a) => a.id === agentId) ?? null;
+      if (target === null) {
+        // 列表里没有（极端情况：向导期间 Bot 被别处归档了）：只收向导，不硬切到一个不存在的会话
+        finishOnboarding();
+        return;
+      }
+      // 先把"这个 Bot 的当前会话"改成刚建的那个，再载入：左栏的活跃时间与顶栏标题都读这份
+      setAgents((list) =>
+        list.map((a) => (a.id === agentId ? { ...a, sessionId: session.id, lastActiveAt: Date.now() } : a)),
+      );
+      const seq = (loadSeqRef.current += 1);
+      // 不 await：收起向导不该等历史拉回来，SSE 已经在推这条回复了
+      void loadSession(target, session.id, seq, session);
+      finishOnboarding();
+    },
+    [agents, finishOnboarding, loadSession],
+  );
+
+  /**
+   * 跳过向导。
+   *
+   * 明确记 skipped 而不是 finished：两者在界面上是一回事（都进主界面），
+   * 但语义不同——"跳过"意味着模型很可能没配好，首屏仍要如实提示"先接上模型"。
+   * 装作配好了才是真正的误导。
+   */
+  const skipOnboarding = useCallback(() => {
+    setOnboarding((progress) => ({ ...progress, skipped: true }));
+    setOnboardingOpen(false);
+  }, []);
 
   /** 重拉归档列表。归档/恢复之后都调它，别让左栏的数字和面板里的列表各说各话 */
   const refreshArchived = useCallback(async () => {
@@ -909,7 +1060,13 @@ export function App(): React.JSX.Element {
   // 动作与当前这条错误对得上才显示：旧错误的重试按钮挂在新错误上是更糟的误导
   const visibleRetry = retryPlan !== null && retryPlan.error === state.error ? retryPlan : null;
   // 一个 Bot 都不剩（把最后一个归档掉了）：主区域要说清下一步，别继续吊着"跟 HiBot 说点什么"
-  const noBot = agents.length === 0 && conn === "online";
+  /**
+   * 一只 Bot 都没有（把最后一个归档掉了）。
+   *
+   * 必须排除"列表没拉到"：那种情况左栏已经给了错误态与重试入口，
+   * 消息区再说"没有可聊的同事"就是在重复那个假空态。
+   */
+  const noBot = agents.length === 0 && conn === "online" && agentsError === null;
 
   /**
    * 贴底，**但只在用户本来就贴着底时**。
@@ -1445,8 +1602,34 @@ export function App(): React.JSX.Element {
                 </li>
               );
             })}
-            {agents.length === 0 ? (
-              <li className="bot-list__empty">{conn === "online" ? "还没有 Bot，新建一个开始" : "正在载入…"}</li>
+            {/*
+              四种状态必须分开（HIB-052）：拉取中 / 拉取失败 / 真的没有 / 有内容。
+              以前只有"空"与"载入中"两种，listAgents 失败一次就永久停在「没有 Bot」——
+              数据其实在库里，用户却以为自己的同事全没了（债务表点名的那条假空态）。
+            */}
+            {agentsError !== null ? (
+              <li>
+                <ErrorState
+                  title="没能读到你的同事"
+                  detail={agentsError}
+                  onRetry={() => void loadAgents(currentAgentId)}
+                  retrying={agentsLoading}
+                  testId="bot-list-error"
+                  retryTestId="bot-list-retry"
+                />
+              </li>
+            ) : agentsLoading && agents.length === 0 ? (
+              <li>
+                <Skeleton lines={4} label="正在读取同事列表" testId="bot-list-skeleton" />
+              </li>
+            ) : agents.length === 0 ? (
+              <li>
+                <EmptyState
+                  title="还没有同事"
+                  hint="点下面的「+ 新建 Bot」，或者走一遍启动向导。"
+                  testId="bot-list-empty"
+                />
+              </li>
             ) : null}
           </ul>
           <div className="sidebar__footer">
@@ -1480,27 +1663,44 @@ export function App(): React.JSX.Element {
               data-testid="chat-scroll"
             >
               {state.messages.length === 0 ? (
+                /*
+                  三种空态必须分得开（HIB-052）：没有 Bot / 没配模型 / 真的还没聊过。
+                  以前"没配模型"和"没有 Bot"都混在一句话里，用户按提示去新建 Bot
+                  却发现新建完还是聊不了——因为他真正缺的是一个模型。
+                  外层 .empty 负责"居中在正文区"的定位，三个分支共用它。
+                */
                 <div className="empty">
                   {noBot ? (
-                    <>
-                      <p className="empty__title" data-testid="bot-empty">
-                        现在没有可聊的 Bot
-                      </p>
-                      <p className="empty__hint">
-                        点左下角「+ 新建 Bot」建一个；之前归档过的，可以在「已归档」里请回来。
-                      </p>
-                    </>
+                    <EmptyState
+                      title="现在没有可聊的同事"
+                      hint="点左下角「+ 新建 Bot」建一个；之前归档过的，可以在「已归档」里请回来。"
+                      action={{
+                        label: "新建 Bot",
+                        onClick: () => setBotFormTarget({ mode: "create" }),
+                        testId: "bot-empty-create",
+                      }}
+                      testId="bot-empty"
+                      titleClassName="empty__title"
+                    />
+                  ) : modelReady === false ? (
+                    <EmptyState
+                      title="先接上你自己的模型"
+                      hint="填上网关地址、模型名和 API Key，就能开始了。密钥只加密存在这台机器上，界面只显示尾号。"
+                      action={{
+                        label: "去配模型",
+                        onClick: () => setSettingsOpen(true),
+                        testId: "model-empty-settings",
+                      }}
+                      testId="model-empty"
+                      titleClassName="empty__title"
+                    />
                   ) : (
-                    <>
-                      <p className="empty__title">
-                        {modelReady === false ? "先接上你自己的模型" : `跟「${currentAgent?.name ?? "HiBot"}」说点什么`}
-                      </p>
-                      <p className="empty__hint">
-                        {modelReady === false
-                          ? "点右上角「设置」，填上网关地址、模型名和 API Key。密钥只存在这台机器上。"
-                          : "我可以读写文件、执行命令，动你电脑上的东西前会先问你"}
-                      </p>
-                    </>
+                    <EmptyState
+                      title={`跟「${currentAgent?.name ?? "HiBot"}」说点什么`}
+                      hint="我可以读写文件、执行命令，动你电脑上的东西前会先问你。"
+                      testId="chat-empty"
+                      titleClassName="empty__title"
+                    />
                   )}
                 </div>
               ) : (
@@ -1844,6 +2044,30 @@ export function App(): React.JSX.Element {
           currentAgent={currentAgent}
           onClose={() => setGroupOpen(false)}
           onCreate={createGroup}
+        />
+      ) : null}
+
+      {/*
+        启动向导（HIB-053）。
+        盖在主界面之上而不是替换它：SSE 订阅、会话载入都在主界面里跑，
+        第三步发出去的消息要靠它们渲染——换成"向导页 / 主界面页"二选一，
+        用户点完示例句会进到一个还没连上的界面，看着像没发出去。
+      */}
+      {onboardingOpen ? (
+        <OnboardingWizard
+          client={client}
+          draft={onboarding}
+          bot={
+            onboarding.botId === null
+              ? (agents[0] ?? null)
+              : (agents.find((a) => a.id === onboarding.botId) ?? (agents[0] ?? null))
+          }
+          onChange={setOnboarding}
+          // agentId 由向导给：第二步中途关掉再打开时 draft.botId 还是 null，这里猜不出来
+          onSent={finishOnboardingWithSession}
+          onFinish={finishOnboarding}
+          onSkip={skipOnboarding}
+          onBotUpdated={replaceOnboardingBot}
         />
       ) : null}
 

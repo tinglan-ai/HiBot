@@ -10,6 +10,7 @@ import { formatLastActive } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { ExportIcon, RenameIcon, TrashIcon } from "../../../components/ui/icons.js";
+import { EmptyState, ErrorState, Skeleton } from "../../../components/feedback.js";
 import { BotAvatar } from "../../bots/components/bot-avatar.js";
 
 /**
@@ -64,6 +65,8 @@ export function SessionsPanel({
   // null = 还没拉到。空数组是"确实一个都没有"，两者不能混：拉到之前说"还没有对话"是在说假话
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** 正在拉列表：重试按钮要能显示"重试中…"并禁用，防止连点发出两个一样的请求 */
+  const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   // 搜索词与结果。hits 为 null = 还没出结果，空数组 = 确实没找到：两者不能混，
   // 搜索中的那一瞬写「没找到」是在说假话
@@ -97,15 +100,28 @@ export function SessionsPanel({
     searchRef.current?.focus();
   }, [focusSearch]);
 
-  /** 重拉列表并把最新一份交给 App 校正顶栏标题。改名/删除之后都走它 */
+  /**
+   * 重拉列表并把最新一份交给 App 校正顶栏标题。改名/删除之后都走它。
+   *
+   * 失败时**不清** sessions：把已经拉到的那份留着，比让整屏退回"正在读取对话…"
+   * 更接近事实（用户看到的是上一次的真实列表，加一条错误提示与重试按钮）。
+   */
   const reload = useCallback(async (): Promise<void> => {
-    const rows = await client.listSessions(agent.id);
-    setSessions(rows);
-    onLoaded(rows);
+    setLoading(true);
+    try {
+      const rows = await client.listSessions(agent.id);
+      setSessions(rows);
+      setError(null);
+      onLoaded(rows);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setLoading(false);
+    }
   }, [agent.id, client, onLoaded]);
 
   useEffect(() => {
-    void reload().catch((err: unknown) => setError(errorText(err)));
+    void reload();
   }, [reload]);
 
   const trimmedQuery = query.trim();
@@ -423,10 +439,20 @@ export function SessionsPanel({
           </div>
         )}
 
+        {/*
+          拉取失败给的是错误态 + 重试入口，不是一行红字（HIB-052）。
+          债务表点名的"会话面板拉取失败也没有重试入口"就是这里：
+          以前只有一句话，用户除了关掉面板再打开没有别的办法。
+        */}
         {error === null ? null : (
-          <div className="settings__status settings__status--bad" role="alert" data-testid="sessions-error">
-            {error}
-          </div>
+          <ErrorState
+            title="没能读到你的对话"
+            detail={error}
+            onRetry={() => void reload()}
+            retrying={loading}
+            testId="sessions-error"
+            retryTestId="sessions-retry"
+          />
         )}
 
         {confirmDeleteId === null ? null : (
@@ -498,9 +524,13 @@ export function SessionsPanel({
             </ul>
           )
         ) : sessions === null ? (
-          <p className="panel__empty">正在读取对话…</p>
+          <Skeleton lines={3} label="正在读取对话" testId="sessions-skeleton" />
         ) : sessions.length === 0 ? (
-          <p className="panel__empty">还没有对话。点上面的「新建对话」开一个。</p>
+          <EmptyState
+            title="还没有对话"
+            hint="一个话题一个对话。点上面的「新建对话」开一个。"
+            testId="sessions-empty"
+          />
         ) : (
           <ul className="panel__list">
             {sessions.map((session) => {

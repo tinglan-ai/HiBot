@@ -158,6 +158,10 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
 
   // 显式注入 > 环境变量脚本 > 用户在设置里配的模型
   const injected = options.provider ?? providerFromEnv();
+  // 【仅测试】HIBOT_FAIL_AGENTS 让前几次 GET /v1/agents 返回 500。
+  // E2E 靠它复现"启动时拉列表失败"的假空态；产品代码从不设置这个变量，
+  // 也没有任何界面入口能打开它——它只是把一条真实存在的失败路径变成可复现的。
+  const agentsFailures = agentsFailuresFromEnv();
 
   const app = buildApp({
     token,
@@ -185,6 +189,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
     workspaceRoot,
     tier: options.tier ?? "workspace",
+    ...(agentsFailures > 0 ? { agentsFailures } : {}),
   });
 
   const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: options.port ?? 0 });
@@ -257,6 +262,20 @@ function providerFromEnv(): LlmProvider | undefined {
       }
     },
   };
+}
+
+/**
+ * 【仅测试】启动时让 /v1/agents 先失败几次。
+ *
+ * 只认正整数；坏值当 0（生产行为不变）。上限 5：再多也不是"一次网络抖动"了，
+ * 那会让人以为应用真的坏了。
+ */
+function agentsFailuresFromEnv(): number {
+  const raw = process.env.HIBOT_FAIL_AGENTS?.trim();
+  if (!raw) return 0;
+  const count = Number(raw);
+  if (!Number.isInteger(count) || count <= 0) return 0;
+  return Math.min(count, 5);
 }
 
 function defaultHome(): string {

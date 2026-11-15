@@ -13,6 +13,7 @@ import {
 import { formatGrantExpiry } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+import { EmptyState, ErrorState } from "../../../components/feedback.js";
 import { ApprovalCard, ApprovalFacts } from "./approval-card.js";
 
 /** 一次拉多少条已处理审批。50 条足够翻"上周它想动我什么"，再多面板自己就要滚很久 */
@@ -133,7 +134,16 @@ export function ApprovalsPanel({
         {tab === "pending" ? (
           <section data-testid="approvals-pending" aria-label="待处理">
             {pending.length === 0 ? (
-              <p className="panel__empty">没有需要你决定的事。</p>
+              /*
+                空态给一句"下一步能干什么"（HIB-052）。
+                只写「没有需要你决定的事」等于告诉用户"这儿现在没用"；
+                补一句它平时为什么会出现，用户才知道这个面板不是坏了。
+              */
+              <EmptyState
+                title="暂无待办"
+                hint="没有需要你点头的事。等 Bot 要动你的文件或跑命令时，卡片会出现在这里，也会弹系统通知。"
+                testId="approvals-empty"
+              />
             ) : (
               <ul className="panel__list">
                 {pending.map((item) => (
@@ -150,11 +160,22 @@ export function ApprovalsPanel({
           </section>
         ) : (
           <section data-testid="approvals-history" aria-label="已处理">
-            {historyError === null ? null : <p className="panel__empty">{historyError}</p>}
+            {/* 历史拉取失败同样要有重试入口：这里以前只把原因当正文显示，用户没有下一步 */}
+            {historyError === null ? null : (
+              <ErrorState
+                title="没能读到审批历史"
+                detail={historyError}
+                onRetry={() => void loadHistory()}
+                testId="approvals-history-error"
+                retryTestId="approvals-history-retry"
+              />
+            )}
             {history !== null && history.length === 0 && historyError === null ? (
-              <p className="panel__empty">
-                还没有处理过的审批。批准或拒绝之后，这里能查到是哪个 Bot 想做什么。
-              </p>
+              <EmptyState
+                title="还没有处理过的审批"
+                hint="批准或拒绝之后，这里能查到是哪个 Bot 想做什么。"
+                testId="approvals-history-empty"
+              />
             ) : null}
             {history !== null && history.length > 0 ? (
               <ul className="panel__list">

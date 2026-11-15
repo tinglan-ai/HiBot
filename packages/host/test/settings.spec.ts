@@ -188,7 +188,8 @@ describe("设置接口（HTTP）", () => {
     const res = await app.request("/v1/settings/model", { headers: auth });
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toEqual({ configured: false, baseURL: "", model: "", keyTail: null });
+    // injected 是"宿主装配方式"（这里注入了 mock provider），与密钥无关，故单独列出
+    expect(body).toEqual({ configured: false, baseURL: "", model: "", keyTail: null, injected: true });
     db.close();
   });
 

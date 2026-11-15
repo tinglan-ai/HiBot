@@ -3,6 +3,7 @@ import type { TaskSummary } from "@hibot/protocol";
 import { type HibotClient } from "../../../lib/client.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+import { EmptyState } from "../../../components/feedback.js";
 import {
   commandHead,
   groupTasks,
@@ -225,17 +226,16 @@ export function TasksPanel({
         </p>
 
         {tasks.length === 0 ? (
-          <div className="job__empty" data-testid="task-empty">
-            <p className="panel__empty">还没有任务。可以让 Bot 跑一个长命令试试，比如安装依赖或跑测试。</p>
-            <button
-              type="button"
-              className="btn btn--sm"
-              onClick={() => onUseExample(EXAMPLE_COMMAND)}
-              data-testid="task-empty-example"
-            >
-              填入示例命令
-            </button>
-          </div>
+          <EmptyState
+            title="还没有任务"
+            hint="超过 5 秒的命令会转到这里继续跑。可以让 Bot 跑一个长命令试试，比如安装依赖或跑测试。"
+            action={{
+              label: "填入示例命令",
+              onClick: () => onUseExample(EXAMPLE_COMMAND),
+              testId: "task-empty-example",
+            }}
+            testId="task-empty"
+          />
         ) : (
           <>
             <section className="job__group" data-testid="task-group-active">
