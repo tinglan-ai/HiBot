@@ -1550,7 +1550,12 @@ body {
   padding: 1px 5px;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
-  background: var(--color-bg);
+  /*
+   * 用 --code-bg 而不是 --color-bg：后者在暗色下就是页面底色，与面板底色几乎相同，
+   * 胶囊于是只剩一圈边框——"按键"的形状感没了，一行行的按键看起来像散落的文字。
+   * --code-bg 在亮色是 n-200、暗色是 #2a2320，两头都比所在面板更深一点，才是"凹进去的键"。
+   */
+  background: var(--code-bg, var(--n-200));
   color: var(--color-text-primary);
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   font-size: var(--text-xs);
