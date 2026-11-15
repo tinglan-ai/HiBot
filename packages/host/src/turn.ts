@@ -55,6 +55,11 @@ export interface AssistantTurnInput {
   model: string;
   systemPrompt?: string;
   historyLimit?: number;
+  /**
+   * 只把 seq ≤ 这个值的消息放进上下文。
+   * 内联重试用它截到被重试的那条用户消息：失败留下的半截回复不能当成"已经说过"喂回去。
+   */
+  historyUpToSeq?: number;
   signal?: AbortSignal;
 }
 
@@ -274,7 +279,11 @@ export async function runAssistantTurn(
   });
 
   // 组装上下文：系统提示 + 最近历史（含刚写入的用户消息）
-  const history = messages.listBySession(input.sessionId, input.historyLimit ?? RESUME_HISTORY_LIMIT);
+  const history = messages.listBySession(
+    input.sessionId,
+    input.historyLimit ?? RESUME_HISTORY_LIMIT,
+    input.historyUpToSeq,
+  );
   const state: TurnState = {
     sessionId: input.sessionId,
     messageId: assistant.id,
@@ -597,8 +606,11 @@ async function streamRound(
   return { text: roundText, calls };
 }
 
-/** 回合收尾：发 completed 并带上用量。 */
+/** 回合收尾：先落完成标记，再发 completed 并带上用量。 */
 function finishTurn(deps: RunTurnDeps, state: TurnState): void {
+  // 先落库再发事件：界面收到 completed 时重拉历史，必须能查到"这条已经完成"。
+  // 反过来的话重试接口会在一瞬间仍认为它没答完。
+  deps.messages.markCompleted(state.messageId);
   const { input, output, cached } = state.usage;
   const usage =
     input === 0 && output === 0 && cached === undefined

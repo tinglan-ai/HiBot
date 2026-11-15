@@ -10,10 +10,13 @@ import type {
 import { type ApprovalView, createClient } from "./lib/client.js";
 import { errorText } from "./lib/error.js";
 import { applyMention, matchMentionTargets, mentionQueryAt, type MentionTarget } from "./lib/mentions.js";
+import { canRetryAgain, planSendFailure, retryLabel, type RetryAction } from "./lib/retry.js";
 import { sessionTitle } from "./lib/sessions.js";
 import { formatLastActive } from "./lib/time.js";
 import { chatReducer, initialChatState } from "./state/chat.js";
 import { ArchiveIcon } from "./components/ui/icons.js";
+import { ErrorBar } from "./features/chat/components/error-bar.js";
+import { useApprovalNotifications } from "./hooks/use-approval-notifications.js";
 import { ApprovalCard } from "./features/approvals/components/approval-card.js";
 import { BotAvatar } from "./features/bots/components/bot-avatar.js";
 import { ApprovalsPanel } from "./features/approvals/components/approvals-panel.js";
@@ -28,6 +31,12 @@ import { SessionsPanel } from "./features/sessions/components/sessions-panel.js"
 import { SettingsPanel } from "./features/settings/components/settings-panel.js";
 
 type Conn = "connecting" | "online" | "offline";
+
+/** 错误条 + 它对应的动作。error 一起存：避免旧动作挂到一条新错误上 */
+interface RetryPlan {
+  error: string;
+  action: RetryAction;
+}
 
 export function App(): React.JSX.Element {
   const client = useMemo(() => createClient(window.hibot.origin, window.hibot.token), []);
@@ -109,6 +118,16 @@ export function App(): React.JSX.Element {
    * 前提是客户端别自己换号。
    */
   const pendingSendRef = useRef<{ text: string; id: string } | null>(null);
+  /**
+   * 每条会话最近一条用户消息的 id。
+   *
+   * 流式失败时错误事件不带 sessionId，也没有"这条是回复哪句话"的信息；
+   * 要提供「重新生成」只能靠发送时收到的 message.created 记下这一笔。
+   */
+  const lastUserMessageRef = useRef<Map<string, string>>(new Map());
+  // 错误条的动作与错误一起存：state.error 被别的原因改写时，旧动作不能还挂在上面
+  const [retryPlan, setRetryPlan] = useState<RetryPlan | null>(null);
+  const [retrying, setRetrying] = useState(false);
   /**
    * 输入框里还没发出去的字，按会话分开存。
    *
@@ -424,6 +443,19 @@ export function App(): React.JSX.Element {
     void refreshApprovals();
   }, [refreshApprovals]);
 
+  /** 从通知点进来：聚焦由 hook 负责，这里只管把「需要你」打开并拉最新待办 */
+  const openApprovalsFromNotification = useCallback(() => {
+    setApprovalsOpen(true);
+    void refreshApprovals();
+  }, [refreshApprovals]);
+  // 窗口不在前台时，新审批弹一次系统通知；同一审批只弹一次（HIB-065）
+  useApprovalNotifications(pending, openApprovalsFromNotification);
+
+  // 错误被别处清掉（新回合开始 / 重连恢复）时，旧的重试动作不能还挂在界面上
+  useEffect(() => {
+    if (state.error === null) setRetryPlan(null);
+  }, [state.error]);
+
   /**
    * 后台任务轮询。
    *
@@ -500,6 +532,18 @@ export function App(): React.JSX.Element {
         } else if (event.type === "message.completed") {
           streamingRef.current.delete(event.sessionId);
         }
+        // 用户消息的 id 是「重新生成」的入口：流式失败时错误事件不带它，只能发送时记
+        if (event.type === "message.created" && event.message.role === "user") {
+          lastUserMessageRef.current.set(event.sessionId, event.message.id);
+        }
+        // 模型流报错时本回合还没走完（不会走发送的 catch），错误条也需要「重新生成」
+        if (event.type === "error") {
+          const activeSid = sendingForRef.current;
+          const messageId = activeSid === null ? undefined : lastUserMessageRef.current.get(activeSid);
+          if (activeSid !== null && messageId !== undefined) {
+            setRetryPlan({ error: event.message, action: { kind: "regenerate", messageId } });
+          }
+        }
         if ("sessionId" in event && event.sessionId !== activeSessionRef.current) return;
         dispatch({ type: "event", event });
       },
@@ -533,17 +577,75 @@ export function App(): React.JSX.Element {
   }, [state.messages, state.error]);
 
   const sending = sessionId !== null && sendingFor === sessionId;
+  // 动作与当前这条错误对得上才显示：旧错误的重试按钮挂在新错误上是更糟的误导
+  const visibleRetry = retryPlan !== null && retryPlan.error === state.error ? retryPlan : null;
   const runningJobs = jobs.filter((job) => job.status === "running").length;
   // 一个 Bot 都不剩（把最后一个归档掉了）：主区域要说清下一步，别继续吊着"跟 HiBot 说点什么"
   const noBot = agents.length === 0 && conn === "online";
 
+  /** 贴底。重试成功后显式调用：用户刚点完按钮，应该立刻看到新回复 */
+  const scrollToBottom = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  }, []);
+
+  /**
+   * 发送失败后查一下宿主是否已经收下了这条用户消息。
+   *
+   * 查不到（宿主没起来/网络断了）就返回 null——那种情况只能用同一幂等键重发。
+   */
+  const findPersistedUserMessage = useCallback(
+    async (sid: string, clientMessageId: string): Promise<string | null> => {
+      try {
+        const list = await client.listMessages(sid);
+        return list.find((m) => m.role === "user" && m.clientMessageId === clientMessageId)?.id ?? null;
+      } catch {
+        return null;
+      }
+    },
+    [client],
+  );
+
+  /**
+   * 真正的网络发送。错误原样交给调用方：首发失败要把草稿还回去并给错误条，
+   * 重试失败要更新同一条错误条，两者的处理不一样。
+   */
+  const deliver = useCallback(
+    async (
+      sid: string,
+      text: string,
+      clientMessageId: string,
+    ): Promise<{ ok: true } | { ok: false; error: unknown }> => {
+      // ref 和 state 一起动：selectAgent 只认得了 ref（异步回调里读 state 是旧闭包）
+      sendingForRef.current = sid;
+      setSendingFor(sid);
+      // 左栏的"最后活跃"跟着这一次发送走，别等下一次启动才发现它已经聊天了
+      setAgents((list) => list.map((a) => (a.sessionId === sid ? { ...a, lastActiveAt: Date.now() } : a)));
+      try {
+        await client.sendMessage(sid, text, clientMessageId);
+        pendingSendRef.current = null;
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error };
+      } finally {
+        // 等待期间可能切到别的 Bot 又发了消息，别把别人的"发送中"清掉
+        if (sendingForRef.current === sid) sendingForRef.current = null;
+        setSendingFor((cur) => (cur === sid ? null : cur));
+        // POST 返回就代表这一回合结束了（成功或异常）。error 事件不带 sessionId 时
+        // message.completed 可能永远不来，不主动清就会留下一条永远指向旧消息的记录
+        streamingRef.current.delete(sid);
+        inputRef.current?.focus();
+      }
+    },
+    [client],
+  );
+
   const send = useCallback(async () => {
     const text = draft.trim();
-    if (!text || sessionId === null || loadingSession || sendingFor === sessionId) return;
+    if (!text || sessionId === null || loadingSession || sendingForRef.current !== null) return;
     const sid = sessionId;
-    // ref 和 state 一起动：selectAgent 只认得了 ref（异步回调里读 state 是旧闭包）
-    sendingForRef.current = sid;
-    setSendingFor(sid);
     setDraft("");
     draftRef.current = "";
     draftsRef.current.delete(sid);
@@ -555,28 +657,88 @@ export function App(): React.JSX.Element {
     const previous = pendingSendRef.current;
     const clientMessageId = previous?.text === text ? previous.id : crypto.randomUUID();
     pendingSendRef.current = { text, id: clientMessageId };
-    // 左栏的"最后活跃"跟着这一次发送走，别等下一次启动才发现它已经聊天了
-    setAgents((list) => list.map((a) => (a.sessionId === sid ? { ...a, lastActiveAt: Date.now() } : a)));
+    const result = await deliver(sid, text, clientMessageId);
+    if (result.ok) {
+      dispatch({ type: "clear_error" });
+      setRetryPlan(null);
+      scrollToBottom();
+      return;
+    }
+    // 等待期间可能已经切到别的会话：A 的报错与草稿不能出现在 B 的界面上
+    if (activeSessionRef.current !== sid) return;
+    const message = errorText(result.error);
+    dispatch({ type: "error", message });
+    // 失败不该顺手把用户刚打的字清掉：他什么都没写错。用户已经开始写新的就不覆盖
+    setDraft((cur) => (cur === "" ? text : cur));
+    const persistedMessageId = await findPersistedUserMessage(sid, clientMessageId);
+    if (activeSessionRef.current !== sid) return;
+    setRetryPlan({
+      error: message,
+      action: planSendFailure({ text, clientMessageId, persistedMessageId }),
+    });
+  }, [deliver, draft, findPersistedUserMessage, loadingSession, scrollToBottom, sessionId]);
+
+  /**
+   * 错误条上的动作。
+   *
+   * 重试失败只更新同一条错误条（不叠第二条 toast，也不把已产出的内容清掉）；
+   * 4xx 这类"再点也没用"的失败不再给按钮。
+   */
+  const retry = useCallback(async () => {
+    if (retrying || retryPlan === null || sendingForRef.current !== null) return;
+    const sid = activeSessionRef.current;
+    if (sid === null) return;
+    const plan = retryPlan;
+    setRetrying(true);
     try {
-      await client.sendMessage(sid, text, clientMessageId);
-      pendingSendRef.current = null;
-    } catch (error) {
-      // 等待期间可能已经切到别的会话：A 的报错与草稿不能出现在 B 的界面上
-      if (activeSessionRef.current === sid) {
-        dispatch({ type: "error", message: errorText(error) });
-        // 失败不该顺手把用户刚打的字清掉：他什么都没写错。用户已经开始写新的就不覆盖
-        setDraft((cur) => (cur === "" ? text : cur));
+      if (plan.action.kind === "send") {
+        const result = await deliver(sid, plan.action.text, plan.action.clientMessageId);
+        if (result.ok) {
+          dispatch({ type: "clear_error" });
+          setRetryPlan(null);
+          scrollToBottom();
+          return;
+        }
+        if (activeSessionRef.current !== sid) return;
+        const message = errorText(result.error);
+        dispatch({ type: "error", message });
+        // 这次失败可能说明服务器其实已经收下了：再查一次，能重跑就切到「重新生成」
+        const persistedMessageId = await findPersistedUserMessage(sid, plan.action.clientMessageId);
+        if (activeSessionRef.current !== sid) return;
+        setRetryPlan({
+          error: message,
+          action: planSendFailure({
+            text: plan.action.text,
+            clientMessageId: plan.action.clientMessageId,
+            persistedMessageId,
+          }),
+        });
+        return;
+      }
+      // 重新生成：用户消息不再插一遍，只让宿主重跑助手回合
+      sendingForRef.current = sid;
+      setSendingFor(sid);
+      try {
+        await client.retryMessage(sid, plan.action.messageId);
+        dispatch({ type: "clear_error" });
+        setRetryPlan(null);
+        scrollToBottom();
+      } catch (error) {
+        if (activeSessionRef.current !== sid) return;
+        const message = errorText(error);
+        dispatch({ type: "error", message });
+        // 已有回复的 409 再点也还是 409：只保留原因，不再给按钮
+        setRetryPlan(canRetryAgain(error) ? { error: message, action: plan.action } : null);
+      } finally {
+        if (sendingForRef.current === sid) sendingForRef.current = null;
+        setSendingFor((cur) => (cur === sid ? null : cur));
+        streamingRef.current.delete(sid);
+        inputRef.current?.focus();
       }
     } finally {
-      // 等待期间可能切到别的 Bot 又发了消息，别把别人的"发送中"清掉
-      if (sendingForRef.current === sid) sendingForRef.current = null;
-      setSendingFor((cur) => (cur === sid ? null : cur));
-      // POST 返回就代表这一回合结束了（成功或异常）。error 事件不带 sessionId 时
-      // message.completed 可能永远不来，不主动清就会留下一条永远指向旧消息的记录
-      streamingRef.current.delete(sid);
-      inputRef.current?.focus();
+      setRetrying(false);
     }
-  }, [client, draft, loadingSession, sendingFor, sessionId]);
+  }, [client, deliver, findPersistedUserMessage, retrying, retryPlan, scrollToBottom]);
 
   // 中断不等于回滚：已经出现的字和已经执行的工具都留着，这就是真实发生的事情
   const stop = useCallback(async () => {
@@ -1014,9 +1176,16 @@ export function App(): React.JSX.Element {
 
             {/* role=alert：这条红字是流式/失败状态的变化，读屏用户不会自己"看到"它 */}
             {state.error ? (
-              <div className="error" role="alert">
-                {state.error}
-              </div>
+              <ErrorBar
+                error={state.error}
+                retryLabel={visibleRetry === null ? null : retryLabel(visibleRetry.action)}
+                retrying={retrying}
+                onRetry={() => void retry()}
+                onClose={() => {
+                  dispatch({ type: "clear_error" });
+                  setRetryPlan(null);
+                }}
+              />
             ) : null}
           </div>
 

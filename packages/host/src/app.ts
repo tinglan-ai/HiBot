@@ -282,6 +282,13 @@ function toApprovalDto(
   });
 }
 
+/** 群聊里一个人都回不了时的统一说法：不是错误，但用户必须知道下一步做什么 */
+function noRespondersProblem(): ReturnType<typeof makeProblem> {
+  return makeProblem("CONFLICT", {
+    detail: "这个会话里的 Bot 都被归档了。先恢复它们，或者新建一个对话。",
+  });
+}
+
 /**
  * 只构造 Hono 应用，不监听。
  * 拆出来的理由：单元测试可以直接 `app.request(...)`，不需要真的开端口。
@@ -402,6 +409,111 @@ export function buildApp(options: BuildAppOptions): Hono {
       tier,
       awaitApproval,
     };
+  }
+
+  /** 这个会话里还能回话的参与者：已归档/已删掉的 Bot 不在列表里，没法执行工具 */
+  function liveResponders(sessionId: string): AgentRow[] {
+    return sessions
+      .participants(sessionId)
+      .map((id) => agents.get(id))
+      .filter((a): a is AgentRow => a !== null);
+  }
+
+  /**
+   * 每个人用哪个网关：Bot 自己的优先，没选就默认网关（多网关在 model-runtime 里）。
+   *
+   * 发消息与内联重试共用：两处各写一遍的话，某天只改了一边，
+   * "重试走的网关和首发不一样"这种问题很难在界面上看出来。
+   */
+  function resolveReplyPlans(
+    responders: AgentRow[],
+    totalResponders: number,
+  ):
+    | { plans: Array<{ agent: AgentRow; provider: LlmProvider; model: string }> }
+    | { detail: string } {
+    const resolved = responders.map((agent) => ({ agent, model: pickModel(agent) }));
+    const unconfigured = resolved.filter((p) => p.model === null).map((p) => p.agent.name);
+    if (unconfigured.length > 0) {
+      return {
+        detail:
+          unconfigured.length === totalResponders
+            ? "还没有配置模型。点右上角「设置」，填上网关地址、模型名和 API Key。"
+            : `这些同事的网关还没配好：${unconfigured.join("、")}。到「设置」里给它们选一个网关，或换个默认网关。`,
+      };
+    }
+    return {
+      plans: resolved.flatMap((p) =>
+        p.model === null ? [] : [{ agent: p.agent, provider: p.model.provider, model: p.model.model }],
+      ),
+    };
+  }
+
+  /**
+   * 依次跑这一轮的回复。
+   *
+   * 发消息与内联重试必须走同一份：群聊参与者提示、打字指示、"停止"拦截,
+   * 以及"成功/报错/中断都要灭灯"这些行为不能两处各写一份、慢慢漂开。
+   */
+  async function runReplies(input: {
+    sessionId: string;
+    userText: string;
+    responders: AgentRow[];
+    plans: ReadonlyArray<{ agent: AgentRow; provider: LlmProvider; model: string }>;
+    signal: AbortSignal;
+    /** 重新生成：上下文只截到被重试的那条用户消息，别把失败留下的半截回复喂回去 */
+    historyUpToSeq?: number;
+  }): Promise<string[]> {
+    const { sessionId, userText, responders, plans, signal } = input;
+    const participantsForHistory = responders.map((a) => ({ id: a.id, name: a.name }));
+    // 被点名时告诉模型"这轮只点了谁"：它看得见群里其他人，才可能说"让 X 来答"
+    const mentionNote =
+      plans.length < responders.length
+        ? `这一轮用户点名了：${plans.map((p) => p.agent.name).join("、")}，只有被点名的人回话。`
+        : "";
+    const groupNote =
+      responders.length > 1
+        ? `\n\n【群聊】这是一个群聊，参与者：${participantsForHistory.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。${mentionNote}`
+        : "";
+
+    const assistantMessageIds: string[] = [];
+    for (const plan of plans) {
+      const { agent, provider, model: modelName } = plan;
+      // 用户点了停止：已经在跑的那一轮会正常收尾，后面的不再开口
+      if (signal.aborted) break;
+
+      /**
+       * 实际生效的档位：Bot 的档位只能收紧，不能放大（《10-架构/04》§3.1）。
+       *
+       * 取更严的那个而不是直接信 agent.tier：全局档位是宿主启动时的安全边界，
+       * 一个 Bot 的配置不该能把它撬开。反过来，Bot 设成只读就必须真的是只读——
+       * 以前这个字段存了、能改，但一次都没被读过。
+       */
+      const effectiveTier: PermissionTier =
+        tierRank(agent.tier) < tierRank(options.tier) ? agent.tier : options.tier;
+
+      // 先亮"正在输入"再落 assistant 消息：顺序反过来的话，界面上会先冒出一个空气泡
+      bus.emit({ type: "agent.typing", sessionId, agentId: agent.id, active: true });
+      try {
+        const { assistantMessageId } = await runAssistantTurn(turnDeps(effectiveTier), {
+          sessionId,
+          authorAgentId: agent.id,
+          authorName: agent.name,
+          ...(responders.length > 1 ? { groupParticipants: participantsForHistory } : {}),
+          userText,
+          provider,
+          // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
+          model: modelName,
+          systemPrompt: `${composeSystemPrompt(agent, options.systemPrompt)}${groupNote}`,
+          ...(input.historyUpToSeq !== undefined ? { historyUpToSeq: input.historyUpToSeq } : {}),
+          signal,
+        });
+        assistantMessageIds.push(assistantMessageId);
+      } finally {
+        // 成功、报错、用户停止都要灭灯：漏掉这条，那只 Bot 会永远显示在打字
+        bus.emit({ type: "agent.typing", sessionId, agentId: agent.id, active: false });
+      }
+    }
+    return assistantMessageIds;
   }
 
   /**
@@ -1147,18 +1259,8 @@ export function buildApp(options: BuildAppOptions): Hono {
      * 单聊只有一个；群聊按参与者顺序依次回（主 Bot 先）。已归档的参与者跳过：
      * 它不在列表里，也没法执行工具——让它"占一个回复位"只会让用户白等。
      */
-    const responders = sessions
-      .participants(sessionId)
-      .map((id) => agents.get(id))
-      .filter((a): a is AgentRow => a !== null);
-    if (responders.length === 0) {
-      return c.json(
-        makeProblem("CONFLICT", {
-          detail: "这个会话里的 Bot 都被归档了。先恢复它们，或者新建一个对话。",
-        }),
-        409,
-      );
-    }
+    const responders = liveResponders(sessionId);
+    if (responders.length === 0) return c.json(noRespondersProblem(), 409);
 
     /**
      * @ 点名：群聊里被点到的人回话，其他人不抢答。
@@ -1175,29 +1277,17 @@ export function buildApp(options: BuildAppOptions): Hono {
         ? responders.filter((a) => mentionedIds.includes(a.id))
         : responders;
 
-    /**
-     * 每个人用哪个网关：Bot 自己的优先，没选就默认网关（多网关在 model-runtime 里）。
-     *
-     * 先全部解析成功再落用户消息：否则中途发现第二只 Bot 的网关没配，第一只已经回了半场，
-     * 用户看到的是"群里只有一个人在"——那是假象，不是产品行为。
-     */
-    const plans = active.map((agent) => ({ agent, resolved: pickModel(agent) }));
-    const unconfigured = plans.filter((p) => p.resolved === null).map((p) => p.agent.name);
-    if (unconfigured.length > 0) {
-      return c.json(
-        makeProblem("MODEL_NOT_CONFIGURED", {
-          detail:
-            unconfigured.length === responders.length
-              ? "还没有配置模型。点右上角「设置」，填上网关地址、模型名和 API Key。"
-              : `这些同事的网关还没配好：${unconfigured.join("、")}。到「设置」里给它们选一个网关，或换个默认网关。`,
-        }),
-        409,
-      );
+    // 先全部解析成功再落用户消息：否则中途发现第二只 Bot 的网关没配，第一只已经回了半场，
+    // 用户看到的是"群里只有一个人在"——那是假象，不是产品行为。
+    const planned = resolveReplyPlans(active, responders.length);
+    if ("detail" in planned) {
+      return c.json(makeProblem("MODEL_NOT_CONFIGURED", { detail: planned.detail }), 409);
     }
+    const plans = planned.plans;
 
     logger.info("回合开始", {
       sessionId,
-      models: plans.map((p) => p.resolved?.model),
+      models: plans.map((p) => p.model),
       responders: plans.length,
       mentioned: mentionedIds.length > 0,
     });
@@ -1233,59 +1323,13 @@ export function buildApp(options: BuildAppOptions): Hono {
         },
       );
 
-      const participantsForHistory = responders.map((a) => ({ id: a.id, name: a.name }));
-      // 被点名时告诉模型"这轮只点了谁"：它看得见群里其他人，才可能说"让 X 来答"
-      const mentionNote =
-        active.length < responders.length
-          ? `这一轮用户点名了：${active.map((a) => a.name).join("、")}，只有被点名的人回话。`
-          : "";
-      const groupNote =
-        responders.length > 1
-          ? `\n\n【群聊】这是一个群聊，参与者：${participantsForHistory.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。${mentionNote}`
-          : "";
-
-      const assistantMessageIds: string[] = [];
-      for (const plan of plans) {
-        const { agent, resolved } = plan;
-        // 上面已确认每个 active 的网关都解得出；这里只是给类型收窄
-        if (resolved === null) continue;
-        // 用户点了停止：已经在跑的那一轮会正常收尾，后面的不再开口
-        if (controller.signal.aborted) break;
-
-        /**
-         * 实际生效的档位：Bot 的档位只能收紧，不能放大（《10-架构/04》§3.1）。
-         *
-         * 取更严的那个而不是直接信 agent.tier：全局档位是宿主启动时的安全边界，
-         * 一个 Bot 的配置不该能把它撬开。反过来，Bot 设成只读就必须真的是只读——
-         * 以前这个字段存了、能改，但一次都没被读过。
-         */
-        const effectiveTier: PermissionTier =
-          tierRank(agent.tier) < tierRank(options.tier) ? agent.tier : options.tier;
-
-        // 先亮"正在输入"再落 assistant 消息：顺序反过来的话，界面上会先冒出一个空气泡
-        bus.emit({ type: "agent.typing", sessionId, agentId: agent.id, active: true });
-        try {
-          const { assistantMessageId } = await runAssistantTurn(
-            turnDeps(effectiveTier),
-            {
-              sessionId,
-              authorAgentId: agent.id,
-              authorName: agent.name,
-              ...(responders.length > 1 ? { groupParticipants: participantsForHistory } : {}),
-              userText: parsed.data.text,
-              provider: resolved.provider,
-              // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
-              model: resolved.model,
-              systemPrompt: `${composeSystemPrompt(agent, options.systemPrompt)}${groupNote}`,
-              signal: controller.signal,
-            },
-          );
-          assistantMessageIds.push(assistantMessageId);
-        } finally {
-          // 成功、报错、用户停止都要灭灯：漏掉这条，那只 Bot 会永远显示在打字
-          bus.emit({ type: "agent.typing", sessionId, agentId: agent.id, active: false });
-        }
-      }
+      const assistantMessageIds = await runReplies({
+        sessionId,
+        userText: parsed.data.text,
+        responders,
+        plans,
+        signal: controller.signal,
+      });
 
       const lastMessageId = assistantMessageIds.at(-1) ?? "";
       logger.info("回合结束", {
@@ -1306,11 +1350,121 @@ export function buildApp(options: BuildAppOptions): Hono {
           409,
         );
       }
-      throw error;
+      // 不能把裸异常丢给 Hono：那会变成一句 "Internal Server Error"，
+      // 而错误条正是要靠这句话告诉用户"网关挂了"还是"额度用完了"。
+      // safeModelErrorDetail 会先擦掉可能回显的密钥再截断。
+      const detail = safeModelErrorDetail(error instanceof Error ? error.message : String(error));
+      logger.warn("回合异常结束", { sessionId, detail });
+      return c.json(makeProblem("MODEL_UNAVAILABLE", { detail: `回复失败：${detail}` }), 500);
     } finally {
       // 只删自己的控制器：并发入口已经拦住了，但这条兜底让"谁的回合谁清理"始终成立
       if (running.get(sessionId) === controller) running.delete(sessionId);
       // 这一轮结束后，把同会话里"已批准但没执行"的断点接上（例如决定与回合抢跑时留下的）
+      recoverApprovedCheckpoints(sessionId);
+    }
+  });
+
+  /**
+   * 重新生成一条用户消息的回复（HIB-060 的内联「重新生成」）。
+   *
+   * 和 POST /messages 的区别只有一个：用户消息已经落库，这次不再插一遍。
+   * 为什么不能简单地再发一次同一条消息：写/删这类工具调用会被执行两次，
+   * 而客户端又拿不到"上次到底跑没跑"的确定答案——只有宿主自己按库里的消息判。
+   *
+   * 什么时候允许：这条是活会话里的用户消息、它后面没有任何**已完成**的助手回复。
+   * 失败留下的半截 assistant 消息不算完成，所以可以重跑；已经有回复的给 409，
+   * 避免同一句话被回答两遍。
+   */
+  app.post(`${API_PREFIX}/sessions/:id/messages/:messageId/retry`, async (c) => {
+    const sessionId = c.req.param("id");
+    if (!findLiveSession(sessionId)) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
+    }
+    const messageId = c.req.param("messageId");
+    const message = messages.get(messageId);
+    // 别的会话的消息也当不存在：不能靠错误信息探出另一个会话里有什么
+    if (message === null || message.sessionId !== sessionId) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "这条消息不在这个会话里。" }), 404);
+    }
+    if (message.role !== "user") {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "只有用户消息可以重新生成。" }), 400);
+    }
+    if (messages.hasCompletedAssistantAfter(sessionId, message.seq)) {
+      return c.json(
+        makeProblem("CONFLICT", { detail: "这条消息已经有回复了，不用重新生成。" }),
+        409,
+      );
+    }
+    const userText = message.parts
+      .filter((part) => part.kind === "text")
+      .map((part) => part.content)
+      .join("");
+    if (userText.trim() === "") {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "这条消息没有可重试的文本。" }), 400);
+    }
+    // 挂起的回合还占着这条会话：现在再跑一遍会和断点续跑抢同一份消息流
+    if (journal.listBySession(sessionId).length > 0) {
+      return c.json(
+        makeProblem("CONFLICT", {
+          detail: "这个会话有一个停在这里等审批的回合，先处理那条审批再重试。",
+        }),
+        409,
+      );
+    }
+    if (running.has(sessionId)) {
+      return c.json(
+        makeProblem("CONFLICT", {
+          detail: "这个会话还在回复上一条消息。等它结束，或者先点「停止」。",
+        }),
+        409,
+      );
+    }
+
+    const responders = liveResponders(sessionId);
+    if (responders.length === 0) return c.json(noRespondersProblem(), 409);
+    // 重放原来的点名语义：原话里 @ 了谁，这次还是只让谁回
+    const mentionedIds = parseMentions(
+      userText,
+      responders.map((a) => ({ id: a.id, name: a.name })),
+    );
+    const active =
+      mentionedIds.length > 0
+        ? responders.filter((a) => mentionedIds.includes(a.id))
+        : responders;
+    const planned = resolveReplyPlans(active, responders.length);
+    if ("detail" in planned) {
+      return c.json(makeProblem("MODEL_NOT_CONFIGURED", { detail: planned.detail }), 409);
+    }
+
+    const startedTurnAt = Date.now();
+    logger.info("重新生成", { sessionId, messageId, responders: planned.plans.length });
+
+    const controller = new AbortController();
+    running.set(sessionId, controller);
+    try {
+      const assistantMessageIds = await runReplies({
+        sessionId,
+        userText,
+        responders,
+        plans: planned.plans,
+        signal: controller.signal,
+        historyUpToSeq: message.seq,
+      });
+      const lastMessageId = assistantMessageIds.at(-1) ?? "";
+      logger.info("重新生成结束", {
+        sessionId,
+        messageId,
+        durationMs: Date.now() - startedTurnAt,
+        replies: assistantMessageIds.length,
+      });
+      return c.json({ messageId: lastMessageId });
+    } catch (error) {
+      // 与发消息一致：错误条要读到人话原因，而不是 Hono 的 "Internal Server Error"
+      const detail = safeModelErrorDetail(error instanceof Error ? error.message : String(error));
+      logger.warn("重新生成失败", { sessionId, messageId, detail });
+      return c.json(makeProblem("MODEL_UNAVAILABLE", { detail: `重新生成失败：${detail}` }), 500);
+    } finally {
+      if (running.get(sessionId) === controller) running.delete(sessionId);
       recoverApprovedCheckpoints(sessionId);
     }
   });
