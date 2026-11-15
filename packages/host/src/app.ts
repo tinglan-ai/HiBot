@@ -23,7 +23,7 @@ import {
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
-import type { AgentRow, ApprovalRow, JournalRow, MessageRow, PartRow, SessionRow } from "@hibot/store";
+import type { AgentRow, ApprovalRow, JournalRow, MessageRow, PartRow, SessionRow, TurnPlanRow } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import { AvatarValidationError, type AvatarStore } from "./avatars.js";
 import type { EventBus } from "./events.js";
@@ -50,6 +50,7 @@ import type {
   MessagesRepo,
   PersonaRepo,
   SessionsRepo,
+  TurnPlansRepo,
 } from "./ports.js";
 
 export interface BuildAppOptions {
@@ -65,6 +66,8 @@ export interface BuildAppOptions {
   audit: AuditRepo;
   /** 回合断点：重启后靠它把挂起的回合接着跑完（HIB-064） */
   journal: JournalRepo;
+  /** 群聊回合计划：重启后把没轮的参与者接着跑完（且不重跑已完成的） */
+  turnPlans: TurnPlansRepo;
   /** 显式注入的 provider（测试 / E2E / 强制 mock）。给了就永远用它，不再看用户配置 */
   provider?: LlmProvider;
   defaultModel: string;
@@ -100,6 +103,60 @@ const STALE_AGENT_DETAIL = "这个 Bot 刚在别处改过，刷新一下再改";
 
 /** 任务被清理后的统一说法（列表只留最近 20 个结束的 job） */
 const JOB_NOT_FOUND_DETAIL = "找不到这个后台任务，它可能已经结束并被清理了。";
+
+/**
+ * 群聊并行上限。
+ *
+ * 3 只同时开口是"用户读得过来"与"网关撑得住"的交点：再多会像几台电视一起响，
+ * 再少一只，N 个同事的等待时间又回到 N 倍。
+ */
+const GROUP_REPLY_CONCURRENCY = 3;
+
+/**
+ * 并发池：最多 limit 个任务同时跑。
+ *
+ * start 在任务真正跑之前同步调用（发 agent.typing true），finish 在任务结束后
+ * 无论成败都调（灭灯）。启动阶段先把前 limit 个任务的 start 全部发完再开跑：
+ * "几只 Bot 都在输入"必须先于任何一条回复出现，而不是第一个字都出来了第二只才亮灯。
+ *
+ * abort 后不再领取新任务；已经在跑的任务靠自己的 signal 收尾。
+ * 单个任务失败不打断其他参与者，失败原因按发生顺序收集给调用方记账。
+ */
+async function runInPool<T>(
+  tasks: readonly T[],
+  limit: number,
+  signal: AbortSignal,
+  start: (task: T) => void,
+  run: (task: T) => Promise<void>,
+  finish: (task: T) => void,
+): Promise<unknown[]> {
+  const failures: unknown[] = [];
+  if (signal.aborted || tasks.length === 0) return failures;
+  const width = Math.max(1, Math.min(limit, tasks.length));
+  const initial = tasks.slice(0, width);
+  // 先全部亮灯，再跑：两者之间有 await 的话，先跑的那只可能已经把回复写出来了
+  for (const task of initial) start(task);
+
+  let cursor = initial.length;
+  const workers = initial.map(async (first) => {
+    let task: T | undefined = first;
+    while (task !== undefined) {
+      try {
+        await run(task);
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        finish(task);
+      }
+      if (signal.aborted) return;
+      task = tasks[cursor];
+      cursor += 1;
+      if (task !== undefined) start(task);
+    }
+  });
+  await Promise.all(workers);
+  return failures;
+}
 
 /**
  * 用第一条消息当会话标题。
@@ -298,6 +355,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     grants,
     audit,
     journal,
+    turnPlans,
     defaultModel,
     model,
     logger,
@@ -1224,7 +1282,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     running.set(sessionId, controller);
     try {
       // 用户消息只落一次。群聊里如果每只 Bot 都落一遍，历史里会出现三条一模一样的提问。
-      appendUserMessage(
+      const userMessage = appendUserMessage(
         { sessions, messages, bus },
         {
           sessionId,
@@ -1239,52 +1297,114 @@ export function buildApp(options: BuildAppOptions): Hono {
         active.length < responders.length
           ? `这一轮用户点名了：${active.map((a) => a.name).join("、")}，只有被点名的人回话。`
           : "";
-      const groupNote =
-        responders.length > 1
-          ? `\n\n【群聊】这是一个群聊，参与者：${participantsForHistory.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。${mentionNote}`
-          : "";
+      const isGroup = responders.length > 1;
+      const groupNote = isGroup
+        ? `\n\n【群聊】这是一个群聊，参与者：${participantsForHistory.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。${mentionNote}`
+        : "";
+
+      // 上面已确认每个 active 的网关都解得出；这里只是给类型收窄并把计划定型
+      const replyPlans: Array<{
+        agent: AgentRow;
+        resolved: { provider: LlmProvider; model: string };
+      }> = [];
+      for (const plan of plans) {
+        if (plan.resolved === null) continue;
+        replyPlans.push({ agent: plan.agent, resolved: plan.resolved });
+      }
+
+      /**
+       * 实际生效的档位：Bot 的档位只能收紧，不能放大（《10-架构/04》§3.1）。
+       *
+       * 取更严的那个而不是直接信 agent.tier：全局档位是宿主启动时的安全边界，
+       * 一个 Bot 的配置不该能把它撬开。反过来，Bot 设成只读就必须真的是只读——
+       * 以前这个字段存了、能改，但一次都没被读过。
+       */
+      const effectiveTier = (agent: AgentRow): PermissionTier =>
+        tierRank(agent.tier) < tierRank(options.tier) ? agent.tier : options.tier;
+
+      /** 跑一只 Bot 的本轮回复。单聊、群聊、重启恢复共用同一份入参拼装。 */
+      const runReply = async (plan: {
+        agent: AgentRow;
+        resolved: { provider: LlmProvider; model: string };
+      }): Promise<string> => {
+        const { assistantMessageId } = await runAssistantTurn(turnDeps(effectiveTier(plan.agent)), {
+          sessionId,
+          authorAgentId: plan.agent.id,
+          authorName: plan.agent.name,
+          ...(isGroup ? { groupParticipants: participantsForHistory } : {}),
+          userText: parsed.data.text,
+          provider: plan.resolved.provider,
+          // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
+          model: plan.resolved.model,
+          systemPrompt: `${composeSystemPrompt(plan.agent, options.systemPrompt)}${groupNote}`,
+          signal: controller.signal,
+          // 群聊并发：历史只到本轮用户消息为止，绝不读同事正在写的半截回复
+          ...(isGroup ? { historyBeforeSeq: userMessage.seq } : {}),
+        });
+        return assistantMessageId;
+      };
 
       const assistantMessageIds: string[] = [];
-      for (const plan of plans) {
-        const { agent, resolved } = plan;
-        // 上面已确认每个 active 的网关都解得出；这里只是给类型收窄
-        if (resolved === null) continue;
-        // 用户点了停止：已经在跑的那一轮会正常收尾，后面的不再开口
-        if (controller.signal.aborted) break;
-
-        /**
-         * 实际生效的档位：Bot 的档位只能收紧，不能放大（《10-架构/04》§3.1）。
-         *
-         * 取更严的那个而不是直接信 agent.tier：全局档位是宿主启动时的安全边界，
-         * 一个 Bot 的配置不该能把它撬开。反过来，Bot 设成只读就必须真的是只读——
-         * 以前这个字段存了、能改，但一次都没被读过。
-         */
-        const effectiveTier: PermissionTier =
-          tierRank(agent.tier) < tierRank(options.tier) ? agent.tier : options.tier;
-
-        // 先亮"正在输入"再落 assistant 消息：顺序反过来的话，界面上会先冒出一个空气泡
-        bus.emit({ type: "agent.typing", sessionId, agentId: agent.id, active: true });
-        try {
-          const { assistantMessageId } = await runAssistantTurn(
-            turnDeps(effectiveTier),
-            {
-              sessionId,
-              authorAgentId: agent.id,
-              authorName: agent.name,
-              ...(responders.length > 1 ? { groupParticipants: participantsForHistory } : {}),
-              userText: parsed.data.text,
-              provider: resolved.provider,
-              // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
-              model: resolved.model,
-              systemPrompt: `${composeSystemPrompt(agent, options.systemPrompt)}${groupNote}`,
-              signal: controller.signal,
-            },
-          );
-          assistantMessageIds.push(assistantMessageId);
-        } finally {
-          // 成功、报错、用户停止都要灭灯：漏掉这条，那只 Bot 会永远显示在打字
-          bus.emit({ type: "agent.typing", sessionId, agentId: agent.id, active: false });
+      if (!isGroup) {
+        // 单聊保持串行语义：只有一只 Bot，没有并行的必要，行为与以前一致
+        for (const plan of replyPlans) {
+          if (controller.signal.aborted) break;
+          // 先亮"正在输入"再落 assistant 消息：顺序反过来的话，界面上会先冒出一个空气泡
+          bus.emit({ type: "agent.typing", sessionId, agentId: plan.agent.id, active: true });
+          try {
+            assistantMessageIds.push(await runReply(plan));
+          } finally {
+            // 成功、报错、用户停止都要灭灯：漏掉这条，那只 Bot 会永远显示在打字
+            bus.emit({ type: "agent.typing", sessionId, agentId: plan.agent.id, active: false });
+          }
         }
+      } else {
+        /**
+         * 群聊：最多 GROUP_REPLY_CONCURRENCY 只同时开口。
+         *
+         * 先落回合计划再开跑：进程在回复中途被杀时，重启靠它知道还剩谁没回。
+         * 完成一只记一只，全部跑完才 done；有失败或被跳过就 failed——
+         * 不无限重试，日志与错误要让人看见，而不是假装大家都答过了。
+         */
+        const planRow = turnPlans.create({
+          sessionId,
+          userMessageId: userMessage.id,
+          responderIds: replyPlans.map((p) => p.agent.id),
+        });
+        const failures = await runInPool(
+          replyPlans,
+          GROUP_REPLY_CONCURRENCY,
+          controller.signal,
+          (plan) => bus.emit({ type: "agent.typing", sessionId, agentId: plan.agent.id, active: true }),
+          async (plan) => {
+            const assistantMessageId = await runReply(plan);
+            assistantMessageIds.push(assistantMessageId);
+            // 完成一只记一只：重启恢复只补没记上的人
+            turnPlans.markCompleted(planRow.id, plan.agent.id);
+          },
+          (plan) => bus.emit({ type: "agent.typing", sessionId, agentId: plan.agent.id, active: false }),
+        );
+        const after = turnPlans.get(planRow.id);
+        if (failures.length > 0) {
+          turnPlans.markFailed(planRow.id);
+          logger.error("群聊有参与者回复失败", {
+            sessionId,
+            planId: planRow.id,
+            replies: assistantMessageIds.length,
+            detail: failures.map((e) => (e instanceof Error ? e.message : String(e))).slice(0, 3),
+          });
+        } else if (after?.status === "running") {
+          // 用户停止：没轮到的参与者不再补跑（用户明确不听了），落 failed 而不是永远 running
+          turnPlans.markFailed(planRow.id);
+          logger.info("群聊回合被中断，剩余参与者不再补跑", {
+            sessionId,
+            planId: planRow.id,
+            completed: after.completedIds.length,
+            total: after.responderIds.length,
+          });
+        }
+        // 一只失败也要让 HTTP 知道：部分成功不是成功，不能回 200 让用户以为都答完了
+        if (failures.length > 0) throw failures[0];
       }
 
       const lastMessageId = assistantMessageIds.at(-1) ?? "";
@@ -1702,6 +1822,195 @@ export function buildApp(options: BuildAppOptions): Hono {
   }
 
   /**
+   * 启动恢复：上一次进程死在群聊回合中间时，把没轮到的参与者接着跑完。
+   *
+   * completed_ids 是"已经完整跑完这一轮"的事实：恢复时绝不重跑——
+   * 那不仅是重复发言，还是重复花模型的钱。恢复失败标 failed 并留日志，
+   * 下次启动不再反复试。
+   */
+  async function resumeTurnPlan(plan: TurnPlanRow): Promise<void> {
+    if (running.has(plan.sessionId)) {
+      // 同一会话已有恢复/回合在跑：保留 running，下次启动再补，别抢同一条消息流
+      logger.warn("群聊回合暂不恢复：会话还在回复另一条消息", {
+        planId: plan.id,
+        sessionId: plan.sessionId,
+      });
+      return;
+    }
+    const session = findLiveSession(plan.sessionId);
+    if (!session) {
+      turnPlans.markFailed(plan.id);
+      logger.warn("群聊回合不恢复：会话已删除或归档", { planId: plan.id, sessionId: plan.sessionId });
+      return;
+    }
+    const userMessage = messages.get(plan.userMessageId);
+    const userText =
+      userMessage?.parts.filter((p) => p.kind === "text").map((p) => p.content).join("") ?? "";
+    if (!userMessage || userText === "") {
+      turnPlans.markFailed(plan.id);
+      logger.error("群聊回合不恢复：找不到原始用户消息", {
+        planId: plan.id,
+        sessionId: plan.sessionId,
+        userMessageId: plan.userMessageId,
+      });
+      return;
+    }
+
+    const remainingIds = plan.responderIds.filter((id) => !plan.completedIds.includes(id));
+    if (remainingIds.length === 0) {
+      // 完成名单已齐、状态还是 running：上一位完成者在写状态前被杀。补成 done，不重跑任何人。
+      for (const id of plan.completedIds) turnPlans.markCompleted(plan.id, id);
+      return;
+    }
+
+    /**
+     * 停在等审批的参与者不能重新开一轮：turn_journal 已经存了它的完整现场，
+     * 用户一点决定就从断点接着跑。这里再 runAssistantTurn 会生成第二条消息和
+     * 第二张审批卡，用户点完还会发现同一件事被问了两遍。
+     *
+     * 这些参与者按"由断点接管"记进 completed：它们的续跑由 journal 负责，
+     * 计划不需要再盯着；审批的挂起/失败会通过 /v1/approvals 正常暴露。
+     */
+    const waitingOnJournal = new Set<string>();
+    try {
+      for (const row of journal.listBySession(plan.sessionId)) {
+        if (row.agentId !== null) waitingOnJournal.add(row.agentId);
+      }
+    } catch (error) {
+      // 断点读不出来时不能赌"重新跑一遍"：那可能让同一只 Bot 同时有两条在途回合
+      turnPlans.markFailed(plan.id);
+      logger.error("群聊回合不恢复：读取审批断点失败", {
+        planId: plan.id,
+        sessionId: plan.sessionId,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    const journalHandled = remainingIds.filter((id) => waitingOnJournal.has(id));
+    if (journalHandled.length > 0) {
+      for (const id of journalHandled) turnPlans.markCompleted(plan.id, id);
+      logger.info("群聊回合恢复：参与者由审批断点接管", {
+        planId: plan.id,
+        sessionId: plan.sessionId,
+        agents: journalHandled,
+      });
+    }
+    const recoverableIds = remainingIds.filter((id) => !waitingOnJournal.has(id));
+    if (recoverableIds.length === 0) return;
+
+    // 参与者名单用库里的名字（归档的 Bot 也查得到名字，历史署名不能说"某位同事"）
+    const groupParticipants = sessions
+      .participants(plan.sessionId)
+      .map((id) => agents.getAny(id))
+      .filter((a): a is AgentRow => a !== null)
+      .map((a) => ({ id: a.id, name: a.name }));
+    const groupNote = `\n\n【群聊】这是一个群聊，参与者：${groupParticipants.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。`;
+
+    const tasks: Array<{ agent: AgentRow; resolved: { provider: LlmProvider; model: string } }> = [];
+    const skipped: string[] = [];
+    for (const id of recoverableIds) {
+      const agent = agents.get(id);
+      if (agent === null) {
+        skipped.push(id);
+        continue;
+      }
+      const resolved = pickModel(agent);
+      if (resolved === null) {
+        skipped.push(id);
+        continue;
+      }
+      tasks.push({ agent, resolved });
+    }
+    if (skipped.length > 0) {
+      // Bot 被归档 / 网关没了：跳过并结束这个 plan，不无限重试
+      turnPlans.markFailed(plan.id);
+      logger.error("群聊回合恢复跳过部分参与者：Bot 已归档或网关不可用", {
+        planId: plan.id,
+        sessionId: plan.sessionId,
+        skipped,
+      });
+    }
+
+    const controller = new AbortController();
+    running.set(plan.sessionId, controller);
+    try {
+      const failures = await runInPool(
+        tasks,
+        GROUP_REPLY_CONCURRENCY,
+        controller.signal,
+        (task) =>
+          bus.emit({ type: "agent.typing", sessionId: plan.sessionId, agentId: task.agent.id, active: true }),
+        async (task) => {
+          const effectiveTier: PermissionTier =
+            tierRank(task.agent.tier) < tierRank(options.tier) ? task.agent.tier : options.tier;
+          await runAssistantTurn(turnDeps(effectiveTier), {
+            sessionId: plan.sessionId,
+            authorAgentId: task.agent.id,
+            authorName: task.agent.name,
+            groupParticipants,
+            userText,
+            provider: task.resolved.provider,
+            model: task.resolved.model,
+            systemPrompt: `${composeSystemPrompt(task.agent, options.systemPrompt)}${groupNote}`,
+            signal: controller.signal,
+            // 恢复也只能看到本轮用户消息之前的历史：崩溃时留下的半截回复同样不能进上下文
+            historyBeforeSeq: userMessage.seq,
+          });
+          turnPlans.markCompleted(plan.id, task.agent.id);
+        },
+        (task) =>
+          bus.emit({ type: "agent.typing", sessionId: plan.sessionId, agentId: task.agent.id, active: false }),
+      );
+      if (failures.length > 0) {
+        turnPlans.markFailed(plan.id);
+        logger.error("群聊回合恢复失败", {
+          planId: plan.id,
+          sessionId: plan.sessionId,
+          detail: failures.map((e) => (e instanceof Error ? e.message : String(e))).slice(0, 3),
+        });
+      } else {
+        logger.info("群聊回合已补跑剩余参与者", {
+          planId: plan.id,
+          sessionId: plan.sessionId,
+          resumed: tasks.map((task) => task.agent.id),
+          skipped: skipped.length,
+        });
+      }
+      const after = turnPlans.get(plan.id);
+      if (after?.status === "running" && skipped.length === 0) {
+        // 全部成功但状态没落 done：给最后一只的完成写一次兜底（markCompleted 幂等）
+        for (const id of after.completedIds) turnPlans.markCompleted(plan.id, id);
+      }
+    } catch (error) {
+      turnPlans.markFailed(plan.id);
+      logger.error("群聊回合恢复失败", {
+        planId: plan.id,
+        sessionId: plan.sessionId,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      if (running.get(plan.sessionId) === controller) running.delete(plan.sessionId);
+    }
+  }
+
+  /** 启动时扫一遍没跑完的群聊回合计划。一个计划失败不阻塞其他会话。 */
+  function recoverTurnPlans(): void {
+    let rows: TurnPlanRow[];
+    try {
+      rows = turnPlans.listRunning();
+    } catch (error) {
+      // 一条坏计划不该让宿主起不来；恢复要完整名单，但启动扫描可以跳过并留日志
+      logger.error("启动恢复扫描群聊回合计划失败", {
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    for (const plan of rows) {
+      void resumeTurnPlan(plan);
+    }
+  }
+
+  /**
    * 审批决定。这是唯一能放行工具的入口，所以幂等与状态校验都在这里做。
    *
    * 出口有三条：
@@ -1788,6 +2097,9 @@ export function buildApp(options: BuildAppOptions): Hono {
   // 启动时把“审批已批准、但工具还没执行”的断点接上。必须在所有函数定义之后调用：
   // 恢复本身会走 resumeApproval → turnDeps，依赖上面的闭包。
   recoverApprovedCheckpoints();
+  // 群聊回合计划也要在所有函数定义之后恢复。放在断点恢复之后：
+  // 断点续跑会先占住会话，计划恢复发现会话忙就保留到下次启动，不会抢同一条消息流。
+  recoverTurnPlans();
 
   return app;
 }

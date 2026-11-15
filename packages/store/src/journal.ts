@@ -49,9 +49,8 @@ export interface JournalRow {
   /**
    * 群聊参与者；单聊为 null。
    *
-   * 注意：这里只是"群里有哪些人"，不是"原 HTTP 回合里排在当前 Bot 后面还要回复的
-   * 队列"。所以重启续跑只能接上挂起的这一只 Bot，其余参与者不会自动接着回话。
-   * 这是已知限制（需要把剩余的 responder 队列也落进断点才能补齐）。
+   * 这里只是"群里有哪些人"，用于历史署名；"这一轮谁已经回完、还剩谁"由
+   * turn_plans 单独维护（journal 只描述挂起的这一只 Bot 的现场）。
    */
   participants: ParticipantSnapshot[] | null;
   createdAt: number;

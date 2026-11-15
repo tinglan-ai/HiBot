@@ -29,6 +29,7 @@ export {
 export { createPersonaRepo, type PersonaVersionRow } from "./persona.js";
 export { newId } from "./ids.js";
 export { createSessionsRepo, type SessionRow } from "./sessions.js";
+export { createTurnPlansRepo, type TurnPlanRow, type TurnPlanStatus } from "./turn-plans.js";
 export {
   createMessagesRepo,
   type MessageRow,

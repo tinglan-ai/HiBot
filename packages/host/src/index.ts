@@ -10,6 +10,7 @@ import {
   createMessagesRepo,
   createPersonaRepo,
   createSessionsRepo,
+  createTurnPlansRepo,
   defaultMigrationsDir,
   migrate,
   openDb,
@@ -111,6 +112,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const personaVersions = createPersonaRepo(db);
   // 回合断点：等审批时落现场，重启后靠它续跑（HIB-064）
   const journal = createJournalRepo(db);
+  // 群聊回合计划：重启后补齐没轮到的参与者，已回完的人不重跑
+  const turnPlans = createTurnPlansRepo(db);
   // 上一个进程的等待者已经不存在了，但"等待者没了"不等于"这个回合没救了"：
   // 有断点的转 suspended，决定一到就从断点续跑；没断点的才真的只能标超时。
   approvals.reclaimPending();
@@ -145,6 +148,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     grants,
     audit,
     journal,
+    turnPlans,
     logger,
     jobs,
     ...(injected ? { provider: injected } : {}),

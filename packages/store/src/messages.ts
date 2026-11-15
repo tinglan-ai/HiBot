@@ -116,6 +116,34 @@ const toMessage = (r: RawMessage): MessageRow => ({
   createdAt: r.created_at,
 });
 
+const toPart = (r: RawPart): PartRow => ({
+  id: r.id,
+  messageId: r.message_id,
+  kind: r.kind,
+  ordinal: r.ordinal,
+  content: r.content,
+  createdAt: r.created_at,
+});
+
+/** 一批消息的片段按 message_id 分组；列表、按 id 取都走同一条路，避免两套拼装逻辑漂开。 */
+function withParts(messages: RawMessage[], db: Db): Array<MessageRow & { parts: PartRow[] }> {
+  if (messages.length === 0) return [];
+  const ids = messages.map((m) => m.id);
+  const placeholders = ids.map(() => "?").join(",");
+  const parts = allRows<RawPart>(
+    db,
+    `SELECT * FROM message_parts WHERE message_id IN (${placeholders}) ORDER BY ordinal ASC`,
+    ...ids,
+  );
+  const byMessage = new Map<string, PartRow[]>();
+  for (const p of parts) {
+    const list = byMessage.get(p.message_id) ?? [];
+    list.push(toPart(p));
+    byMessage.set(p.message_id, list);
+  }
+  return messages.map((m) => ({ ...toMessage(m), parts: byMessage.get(m.id) ?? [] }));
+}
+
 export function createMessagesRepo(db: Db) {
   function nextSeq(sessionId: string): number {
     const row = db
@@ -212,41 +240,36 @@ export function createMessagesRepo(db: Db) {
       runStatement(db, "UPDATE message_parts SET content = ? WHERE id = ?", content, partId);
     },
 
-    listBySession(sessionId: string, limit = 100): Array<MessageRow & { parts: PartRow[] }> {
+    /**
+     * 会话历史（含片段），按 seq 正序。
+     *
+     * beforeSeq 是"只看到这一条为止"的截断点：群聊里一条用户消息会并发唤醒多只 Bot，
+     * 每只都必须只看到本轮之前的历史。不加这个参数的话，先开始的那只已经写进库的
+     * 半截回复会被后开始的那只读到——它会把同事没说完的话当成完整发言接着编。
+     */
+    listBySession(
+      sessionId: string,
+      limit = 100,
+      beforeSeq = Number.MAX_SAFE_INTEGER,
+    ): Array<MessageRow & { parts: PartRow[] }> {
       const messages = allRows<RawMessage>(
         db,
         `SELECT * FROM (
-           SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?
+           SELECT * FROM messages WHERE session_id = ? AND seq <= ? ORDER BY seq DESC LIMIT ?
          ) ORDER BY seq ASC`,
         sessionId,
+        beforeSeq,
         limit,
       );
 
-      if (messages.length === 0) return [];
+      return withParts(messages, db);
+    },
 
-      const ids = messages.map((m) => m.id);
-      const placeholders = ids.map(() => "?").join(",");
-      const parts = allRows<RawPart>(
-        db,
-        `SELECT * FROM message_parts WHERE message_id IN (${placeholders}) ORDER BY ordinal ASC`,
-        ...ids,
-      );
-
-      const byMessage = new Map<string, PartRow[]>();
-      for (const p of parts) {
-        const list = byMessage.get(p.message_id) ?? [];
-        list.push({
-          id: p.id,
-          messageId: p.message_id,
-          kind: p.kind,
-          ordinal: p.ordinal,
-          content: p.content,
-          createdAt: p.created_at,
-        });
-        byMessage.set(p.message_id, list);
-      }
-
-      return messages.map((m) => ({ ...toMessage(m), parts: byMessage.get(m.id) ?? [] }));
+    /** 按 id 取一条消息和它的片段。重启恢复要从用户消息里读回原始文本。 */
+    get(id: string): (MessageRow & { parts: PartRow[] }) | null {
+      const raw = getRow<RawMessage>(db, "SELECT * FROM messages WHERE id = ?", id);
+      if (!raw) return null;
+      return withParts([raw], db)[0] ?? null;
     },
 
     /**

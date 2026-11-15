@@ -55,6 +55,14 @@ export interface AssistantTurnInput {
   model: string;
   systemPrompt?: string;
   historyLimit?: number;
+  /**
+   * 历史只取 seq <= 这个值的消息（通常是本轮用户消息的 seq）。
+   *
+   * 群聊并行时必须传：每只 Bot 的上下文只能含本轮之前已完成的助手消息。
+   * 不传的话，先开跑的那只写进库的半截回复会被后开跑的那只当成完整发言读进去——
+   * 模型会顺着同事没说完的半句话编，而且用户看到的是两段互相打架的回答。
+   */
+  historyBeforeSeq?: number;
   signal?: AbortSignal;
 }
 
@@ -274,7 +282,11 @@ export async function runAssistantTurn(
   });
 
   // 组装上下文：系统提示 + 最近历史（含刚写入的用户消息）
-  const history = messages.listBySession(input.sessionId, input.historyLimit ?? RESUME_HISTORY_LIMIT);
+  const history = messages.listBySession(
+    input.sessionId,
+    input.historyLimit ?? RESUME_HISTORY_LIMIT,
+    input.historyBeforeSeq,
+  );
   const state: TurnState = {
     sessionId: input.sessionId,
     messageId: assistant.id,
@@ -332,9 +344,8 @@ export interface ResumeTurnInput {
  * 返回非 null 表示这一趟已经跑完；断点是在那次工具真正执行完（写完审计与
  * tool.call.finished）之后才删的，不是一进函数就删。
  *
- * 已知限制（群聊）：断点只描述挂起的这一只 Bot 的回合。宿主重启后从断点续跑完
- * 当前这只 Bot，原 HTTP 回合里排在它后面的参与者不会自动接上——journal 里没有
- * 存那份"剩下谁还要回复"的队列。这是已知缺口，不假装已经修好。
+ * 群聊里"剩下谁还要回复"不在断点里，而在 turn_plans：断点只描述挂起的这一只，
+ * 整轮的参与者名单与完成进度由回合计划维护，启动时先补计划、再补这条断点。
  */
 export async function resumeTurn(
   deps: RunTurnDeps,
