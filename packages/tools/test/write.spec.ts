@@ -105,6 +105,24 @@ describe("edit_file", () => {
       editFileTool.execute({ path: "nope.txt", old_string: "a", new_string: "b" }, ctx()),
     ).rejects.toThrow(ToolError);
   });
+
+  it("new_string 里的 $& 按字面量写入，不被当替换模板", async () => {
+    writeFileSync(join(root, "dollar-amp.txt"), "VALUE\n", "utf8");
+    await editFileTool.execute({ path: "dollar-amp.txt", old_string: "VALUE", new_string: "[$&]" }, ctx());
+    expect(readFileSync(join(root, "dollar-amp.txt"), "utf8")).toBe("[$&]\n");
+  });
+
+  it("new_string 里的 $1 按字面量写入", async () => {
+    writeFileSync(join(root, "dollar-one.txt"), "VALUE\n", "utf8");
+    await editFileTool.execute({ path: "dollar-one.txt", old_string: "VALUE", new_string: "[$1]" }, ctx());
+    expect(readFileSync(join(root, "dollar-one.txt"), "utf8")).toBe("[$1]\n");
+  });
+
+  it("new_string 里的 $$ 按字面量写入，不会塌缩成 $", async () => {
+    writeFileSync(join(root, "dollar-dollar.txt"), "VALUE\n", "utf8");
+    await editFileTool.execute({ path: "dollar-dollar.txt", old_string: "VALUE", new_string: "[$$]" }, ctx());
+    expect(readFileSync(join(root, "dollar-dollar.txt"), "utf8")).toBe("[$$]\n");
+  });
 });
 
 describe("delete_path", () => {
@@ -134,6 +152,62 @@ describe("delete_path", () => {
 
   it("删不存在的东西时报错", async () => {
     await expect(deletePathTool.execute({ path: "ghost" }, ctx())).rejects.toThrow(/不存在/);
+  });
+
+  it("path 为 . 且 recursive 时拒绝，工作区根原样保留", async () => {
+    writeFileSync(join(root, "keep.txt"), "不能删", "utf8");
+    await expect(deletePathTool.execute({ path: ".", recursive: true }, ctx())).rejects.toMatchObject({
+      code: "PATH_DENIED",
+    });
+    expect(readFileSync(join(root, "keep.txt"), "utf8")).toBe("不能删");
+  });
+
+  it("递归删除目标内部有 .git 时拒绝，不碰仓库历史", async () => {
+    mkdirSync(join(root, "repo", ".git"), { recursive: true });
+    writeFileSync(join(root, "repo", ".git", "config"), "[core]\n", "utf8");
+    await expect(deletePathTool.execute({ path: "repo", recursive: true }, ctx())).rejects.toThrow(/敏感目录/);
+    expect(existsSync(join(root, "repo", ".git", "config"))).toBe(true);
+  });
+
+  it("node_modules 这类普通目录仍可递归删除", async () => {
+    mkdirSync(join(root, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(join(root, "node_modules", "pkg", "index.js"), "x", "utf8");
+    const r = await deletePathTool.execute({ path: "node_modules", recursive: true }, ctx());
+    expect(r.content).toContain("已删除目录");
+    expect(existsSync(join(root, "node_modules"))).toBe(false);
+  });
+});
+
+describe("工作区外路径的批准标记", () => {
+  it("full 档带批准标记时真的写到工作区外", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "hibot-write-outside-"));
+    const target = join(outside, "approved.txt");
+    try {
+      const r = await writeFileTool.execute(
+        { path: target, content: "越界写入" },
+        { workspaceRoot: root, tier: "full", outsideApproved: true, signal: new AbortController().signal },
+      );
+      expect(r.content).toContain("已创建");
+      expect(readFileSync(target, "utf8")).toBe("越界写入");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("workspace 档即使带了标记也不放行工作区外写入", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "hibot-write-outside-"));
+    const target = join(outside, "denied.txt");
+    try {
+      await expect(
+        writeFileTool.execute(
+          { path: target, content: "不该写进去" },
+          { workspaceRoot: root, tier: "workspace", outsideApproved: true, signal: new AbortController().signal },
+        ),
+      ).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
+      expect(existsSync(target)).toBe(false);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
 

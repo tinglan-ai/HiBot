@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { z } from "zod";
-import { assertWritable, isFile } from "./sandbox.js";
+import { assertWritable, hitsDenyDir, isFile, isInside } from "./sandbox.js";
 import { ToolError, type ToolDefinition, type ToolResult } from "./types.js";
 
 /** 备份目录：在工作区根下，list_dir 会跳过（以 . 开头）。 */
@@ -80,15 +80,49 @@ function countLineChange(before: string, after: string): { added: number; remove
   return { added: Math.max(0, endB - start + 1), removed: Math.max(0, endA - start + 1) };
 }
 
-function countEntries(dir: string, depth = 0): number {
-  if (depth > 12) return 0;
-  let total = 0;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    total += 1;
-    if (total >= MAX_COUNT_ENTRIES) return total;
-    if (entry.isDirectory()) total += countEntries(join(dir, entry.name), depth + 1);
+/**
+ * 递归删除绝不能吞掉的目录。
+ *
+ * .git/.ssh/.gnupg 由 hitsDenyDir 兜底，这里补上云凭据和密钥目录：
+ * 删一个 build 目录不该顺手把仓库历史、SSH key、AWS 凭据一起带走。
+ */
+const UNTOUCHABLE_DIRS = new Set([".git", ".ssh", ".gnupg", ".aws", ".docker", ".kube", "secret", "secrets"]);
+
+/**
+ * 数条目，同时找出目录树里不能删的目录。
+ *
+ * 原来是纯计数；递归删除前的安全检查必须和计数共用同一次遍历，
+ * 否则几十万文件的目录要被完整扫两遍。命中禁读目录立即返回，计数只是附带信息。
+ */
+function inspectDir(dir: string): { count: number; blocked: string | null } {
+  let count = 0;
+  const stack: Array<{ path: string; depth: number }> = [{ path: dir, depth: 0 }];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === undefined || current.depth > 12) continue;
+    let entries;
+    try {
+      entries = readdirSync(current.path, { withFileTypes: true });
+    } catch {
+      // 读不了的子目录删的时候也会报错；这里先跳过，交给 rmSync 给出真实原因
+      continue;
+    }
+    for (const entry of entries) {
+      count = Math.min(count + 1, MAX_COUNT_ENTRIES);
+      if (!entry.isDirectory()) continue;
+      const full = join(current.path, entry.name);
+      if (hitsDenyDir(full) || UNTOUCHABLE_DIRS.has(entry.name.toLowerCase())) {
+        return { count, blocked: full };
+      }
+      if (count < MAX_COUNT_ENTRIES) stack.push({ path: full, depth: current.depth + 1 });
+    }
   }
-  return total;
+  return { count, blocked: null };
+}
+
+/** 本次调用是否获准越过工作区：档位必须是 full，且宿主带上了审批标记。 */
+function mayWriteOutside(ctx: { tier: string; outsideApproved?: boolean }): boolean {
+  return ctx.tier === "full" && ctx.outsideApproved === true;
 }
 
 // ── write_file ────────────────────────────────────────────────
@@ -115,7 +149,7 @@ export const writeFileTool: ToolDefinition<z.infer<typeof WriteFileInput>> = {
   timeoutMs: 20_000,
   outputBudgetChars: 2_000,
   async execute(input, ctx): Promise<ToolResult> {
-    const abs = assertWritable(ctx.workspaceRoot, input.path);
+    const abs = assertWritable(ctx.workspaceRoot, input.path, mayWriteOutside(ctx));
     const dir = dirname(abs);
     if (!existsSync(dir)) {
       // 不自动建目录：模型写错路径时（比如少了一层）建出一堆空目录比报错更糟
@@ -164,7 +198,7 @@ export const editFileTool: ToolDefinition<z.infer<typeof EditFileInput>> = {
   timeoutMs: 20_000,
   outputBudgetChars: 2_000,
   async execute(input, ctx): Promise<ToolResult> {
-    const abs = assertWritable(ctx.workspaceRoot, input.path);
+    const abs = assertWritable(ctx.workspaceRoot, input.path, mayWriteOutside(ctx));
     if (!existsSync(abs)) throw new ToolError("NOT_FOUND", `找不到这个文件：${input.path}`);
     if (!isFile(abs)) throw new ToolError("BAD_ARGS", `这不是文件：${input.path}`);
 
@@ -184,7 +218,8 @@ export const editFileTool: ToolDefinition<z.infer<typeof EditFileInput>> = {
       );
     }
 
-    const after = before.replace(input.old_string, input.new_string);
+    // 用回调而不是字符串模板：new_string 里的 $&、$$ 不能被当成正则替换语法
+    const after = before.replace(input.old_string, () => input.new_string);
     const backup = backupExisting(ctx.workspaceRoot, abs);
     atomicWrite(abs, after);
 
@@ -215,7 +250,14 @@ export const deletePathTool: ToolDefinition<z.infer<typeof DeletePathInput>> = {
   timeoutMs: 30_000,
   outputBudgetChars: 500,
   async execute(input, ctx): Promise<ToolResult> {
-    const abs = assertWritable(ctx.workspaceRoot, input.path);
+    const abs = assertWritable(ctx.workspaceRoot, input.path, mayWriteOutside(ctx));
+    // path="." 解析出来就是工作区根；".." 这类上级目录更不能删——rmSync 会把整个工作区连 .git 一起带走
+    if (isInside(abs, ctx.workspaceRoot)) {
+      throw new ToolError("PATH_DENIED", "不能删除工作区根目录或它的上级目录。请指定一个具体的子目录。");
+    }
+    if (UNTOUCHABLE_DIRS.has(basename(abs).toLowerCase())) {
+      throw new ToolError("PATH_DENIED", `这个目录不能直接删除：${input.path}。请先确认里面没有需要保留的凭据或版本历史。`);
+    }
     if (!existsSync(abs)) throw new ToolError("NOT_FOUND", `要删的东西不存在：${input.path}`);
 
     const rel = toPosix(relative(ctx.workspaceRoot, abs));
@@ -225,19 +267,26 @@ export const deletePathTool: ToolDefinition<z.infer<typeof DeletePathInput>> = {
       return { content: `已删除 ${rel}`, meta: { filesChanged: [abs] } };
     }
 
-    const entries = countEntries(abs);
+    const { count, blocked } = inspectDir(abs);
+    if (blocked !== null) {
+      const shown = toPosix(relative(ctx.workspaceRoot, blocked)) || blocked;
+      throw new ToolError(
+        "PATH_DENIED",
+        `递归删除会连敏感目录一起删掉：${shown}。请先单独处理它，或把删除目标缩小到具体文件。`,
+      );
+    }
     if (input.recursive !== true) {
       const top = readdirSync(abs);
       if (top.length > 0) {
         throw new ToolError(
           "BAD_ARGS",
-          `目录不是空的（${entries} 项）。要整个删掉就把 recursive 设成 true——那会单独请用户确认。`,
+          `目录不是空的（${count} 项）。要整个删掉就把 recursive 设成 true——那会单独请用户确认。`,
         );
       }
     }
     rmSync(abs, { recursive: true, force: false });
     return {
-      content: `已删除目录 ${rel}（共 ${entries >= MAX_COUNT_ENTRIES ? "超过 " : ""}${entries} 项）`,
+      content: `已删除目录 ${rel}（共 ${count >= MAX_COUNT_ENTRIES ? "超过 " : ""}${count} 项）`,
       meta: { filesChanged: [abs] },
     };
   },

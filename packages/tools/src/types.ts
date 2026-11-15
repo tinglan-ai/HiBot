@@ -107,6 +107,14 @@ export interface ToolContext {
   /** 当前生效的档位快照，运行中不变 */
   tier: PermissionTier;
   signal: AbortSignal;
+  /**
+   * 本次调用已由用户批准越过工作区边界。
+   *
+   * 只有 full 档、且审批流程真的拿到用户同意时才由宿主置 true；
+   * workspace / readonly 档永远不会带这个标记。工具层据此放行工作区外路径，
+   * 默认（不传）仍然按工作区边界硬拒绝。
+   */
+  outsideApproved?: boolean;
   /** 后台命令服务。没有它时 run_command 只能同步跑（测试里可以省略） */
   jobs?: JobService;
 }

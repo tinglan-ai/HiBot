@@ -55,18 +55,47 @@ export function hitsDenyDir(target: string): boolean {
   return parts.some((s) => DENY_DIR_SEGMENTS.includes(s));
 }
 
+/** 密钥类文件名：可以读，但每次都要问，且不提供"记住"。 */
+const SECRET_FILE_NAMES = new Set([
+  ".env",
+  ".npmrc",
+  ".git-credentials",
+  ".netrc",
+  "_netrc",
+  ".pypirc",
+  "credentials",
+  "credentials.json",
+  "auth.json",
+]);
+
+/** 带私钥/证书的文件后缀。 */
+const SECRET_SUFFIXES = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"];
+
+/**
+ * 放在固定目录里的凭据文件（云厂商、容器、K8s）。
+ *
+ * 单独按路径后缀判，因为只看 basename 的话 `credentials` / `config.json` 太常见，
+ * 会把普通文件也拦下来。路径统一转成正斜杠再比，Windows 反斜杠也命中。
+ */
+const SECRET_PATH_SUFFIXES = [
+  "/.aws/credentials",
+  "/.docker/config.json",
+  "/.kube/config",
+  "/.config/gcloud/application_default_credentials.json",
+];
+
 /** 密钥类文件：可以读，但每次都要问，且不提供"记住"。 */
 export function looksLikeSecret(target: string): boolean {
-  const name = normCase(basename(target));
+  const normalized = normCase(target).replaceAll("\\", "/");
+  const name = basename(normalized);
   return (
     name === ".env" ||
     name.startsWith(".env.") ||
-    name.endsWith(".pem") ||
-    name.endsWith(".key") ||
-    name.endsWith(".p12") ||
-    name.startsWith("id_rsa") ||
-    name === "credentials" ||
-    /(^|[\\/])secrets?([\\/]|$)/i.test(target)
+    SECRET_FILE_NAMES.has(name) ||
+    SECRET_SUFFIXES.some((suffix) => name.endsWith(suffix)) ||
+    /^id_(rsa|dsa|ecdsa|ed25519)(\.|$)/.test(name) ||
+    SECRET_PATH_SUFFIXES.some((suffix) => normalized === suffix.slice(1) || normalized.endsWith(suffix)) ||
+    /(^|[\\/])secrets?([\\/]|$)/i.test(normalized)
   );
 }
 
@@ -93,11 +122,19 @@ export function isSystemDir(target: string): boolean {
   });
 }
 
-/** 统一的路径准入检查。抛 ToolError 表示硬拒绝（不弹审批）。 */
-export function assertReadable(workspaceRoot: string, rawPath: string): string {
+/**
+ * 统一的路径准入检查。抛 ToolError 表示硬拒绝（不弹审批）。
+ *
+ * outsideApproved 只由宿主在 full 档且用户已批准本次越界时传 true；
+ * 其它情况一律按工作区边界拒绝（工具不能靠调用方漏判来兜底）。
+ */
+export function assertReadable(workspaceRoot: string, rawPath: string, outsideApproved = false): string {
   const p = resolveInWorkspace(workspaceRoot, rawPath);
   if (hitsDenyDir(p)) {
     throw new ToolError("PATH_DENIED", `这个目录不允许读取：${p}`);
+  }
+  if (!outsideApproved && !isInside(workspaceRoot, p)) {
+    throw new ToolError("PATH_OUTSIDE", `这个路径在工作区外：${p}`);
   }
   return p;
 }
@@ -105,13 +142,13 @@ export function assertReadable(workspaceRoot: string, rawPath: string): string {
 /**
  * 写类工具的准入检查。
  *
- * 与 assertReadable 的区别不是"多查了什么"，而是**必须查越界**：
- * 读错位置最多是信息泄漏，写错位置是数据损坏。所以这里先判 realpath 后的归属，
- * 再判禁读目录（.git 里写一个文件能让仓库处于奇怪状态）。
+ * 读错位置最多是信息泄漏，写错位置是数据损坏，所以默认必须查越界；
+ * 只有宿主在 full 档且用户批准过本次越界时才传 outsideApproved=true。
+ * 然后判禁读目录（.git 里写一个文件能让仓库处于奇怪状态）。
  */
-export function assertWritable(workspaceRoot: string, rawPath: string): string {
+export function assertWritable(workspaceRoot: string, rawPath: string, outsideApproved = false): string {
   const p = resolveInWorkspace(workspaceRoot, rawPath);
-  if (!isInside(workspaceRoot, p)) {
+  if (!outsideApproved && !isInside(workspaceRoot, p)) {
     throw new ToolError("PATH_OUTSIDE", `这个路径在工作区外：${p}`);
   }
   if (hitsDenyDir(p)) {

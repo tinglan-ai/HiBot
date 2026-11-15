@@ -119,4 +119,19 @@ describe("search_files", () => {
     expect(r.content).not.toContain("secret-123");
     expect(r.content).not.toContain(".env:");
   });
+
+  it("npm / docker 凭据文件也不出现在结果里", async () => {
+    const ws = makeWorkspace();
+    mkdirSync(join(ws, ".docker"), { recursive: true });
+    writeFileSync(join(ws, ".npmrc"), "//registry.npmjs.org/:_authToken=secret-npm\n");
+    writeFileSync(join(ws, ".docker", "config.json"), '{"auths":{"x":"secret-docker"}}\n');
+    writeFileSync(join(ws, "notes.md"), "authToken 在 .npmrc 里，auths 在 docker config 里\n");
+
+    const r = await searchFilesTool.execute({ content: "authToken|auths" }, ctxOf(ws));
+    expect(r.content).toContain("notes.md:1:");
+    expect(r.content).not.toContain("secret-npm");
+    expect(r.content).not.toContain("secret-docker");
+    expect(r.content).not.toContain(".npmrc:");
+    expect(r.content).not.toContain(".docker/config.json:");
+  });
 });

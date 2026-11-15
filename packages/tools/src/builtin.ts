@@ -25,7 +25,7 @@ export const readFileTool: ToolDefinition<z.infer<typeof ReadFileInput>> = {
   timeoutMs: 10_000,
   outputBudgetChars: 32_000,
   async execute(input, ctx): Promise<ToolResult> {
-    const abs = assertReadable(ctx.workspaceRoot, input.path);
+    const abs = assertReadable(ctx.workspaceRoot, input.path, ctx.tier === "full" && ctx.outsideApproved === true);
     if (!isFile(abs)) throw new ToolError("NOT_FOUND", `找不到这个文件：${input.path}`);
 
     const handle = await open(abs, "r");
