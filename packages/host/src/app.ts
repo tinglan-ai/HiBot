@@ -150,6 +150,17 @@ const TASK_OUTPUT_LOST_NOTE = "宿主重启前的输出不再可读";
 const GROUP_REPLY_CONCURRENCY = 3;
 
 /**
+ * 实际生效的档位：Bot 的档位只能收紧，不能放大（《10-架构/04》§3.1）。
+ *
+ * 取更严的那个而不是直接信 agent.tier：全局档位是宿主启动时的安全边界，
+ * 一个 Bot 的配置不该能把它撬开。反过来，Bot 设成只读就必须真的是只读——
+ * 以前这个字段存了、能改，但一次都没被读过。
+ */
+function effectiveTier(globalTier: PermissionTier, agent: AgentRow): PermissionTier {
+  return tierRank(agent.tier) < tierRank(globalTier) ? agent.tier : globalTier;
+}
+
+/**
  * 并发池：最多 limit 个任务同时跑。
  *
  * start 在任务真正跑之前同步调用（发 agent.typing true），finish 在任务结束后
@@ -620,16 +631,6 @@ export function buildApp(options: BuildAppOptions): Hono {
       ? `\n\n【群聊】这是一个群聊，参与者：${participantsForHistory.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。${mentionNote}`
       : "";
 
-    /**
-     * 实际生效的档位：Bot 的档位只能收紧，不能放大（《10-架构/04》§3.1）。
-     *
-     * 取更严的那个而不是直接信 agent.tier：全局档位是宿主启动时的安全边界，
-     * 一个 Bot 的配置不该能把它撬开。反过来，Bot 设成只读就必须真的是只读——
-     * 以前这个字段存了、能改，但一次都没被读过。
-     */
-    const effectiveTier = (agent: AgentRow): PermissionTier =>
-      tierRank(agent.tier) < tierRank(options.tier) ? agent.tier : options.tier;
-
     /** 跑一只 Bot 的本轮回复。单聊、群聊、重启恢复共用同一份入参拼装。 */
     const runReply = async (plan: {
       agent: AgentRow;
@@ -637,7 +638,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       model: string;
     }): Promise<string> => {
       const { agent, provider, model: modelName } = plan;
-      const { assistantMessageId } = await runAssistantTurn(turnDeps(effectiveTier(agent)), {
+      const { assistantMessageId } = await runAssistantTurn(turnDeps(effectiveTier(options.tier, agent)), {
         sessionId,
         authorAgentId: agent.id,
         authorName: agent.name,
@@ -2355,9 +2356,7 @@ export function buildApp(options: BuildAppOptions): Hono {
         (task) =>
           bus.emit({ type: "agent.typing", sessionId: plan.sessionId, agentId: task.agent.id, active: true }),
         async (task) => {
-          const effectiveTier: PermissionTier =
-            tierRank(task.agent.tier) < tierRank(options.tier) ? task.agent.tier : options.tier;
-          await runAssistantTurn(turnDeps(effectiveTier), {
+          await runAssistantTurn(turnDeps(effectiveTier(options.tier, task.agent)), {
             sessionId: plan.sessionId,
             authorAgentId: task.agent.id,
             authorName: task.agent.name,

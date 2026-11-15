@@ -294,17 +294,6 @@ export function createClient(origin: string, token: string): HibotClient {
     return (await res.json()) as T;
   }
 
-  // 协议消息形状（与 DomainEvent.message.created 保持一致，只用于历史接口的收窄）
-  interface RawMessage {
-    id: string;
-    sessionId: string;
-    role: MessageView["role"];
-    authorAgentId: string | null;
-    createdAt: number;
-    clientMessageId?: string | null;
-    parts: Array<{ id: string; kind: PartView["kind"]; content: string }>;
-  }
-
   return {
     health: () => json<HealthResponse>("/v1/health"),
 
