@@ -70,5 +70,26 @@ export type ProviderList = z.infer<typeof ProviderList>;
 export const ModelTestResult = z.object({
   ok: z.boolean(),
   message: z.string(),
+  /**
+   * 这次探测花了多少毫秒（HIB-124：用户要判断"网关是慢还是不通"）。
+   * 没有发请求的失败（没填地址、找不到网关）没有这个字段——0ms 会假装测过。
+   */
+  latencyMs: z.number().int().nonnegative().optional(),
 });
 export type ModelTestResult = z.infer<typeof ModelTestResult>;
+
+/**
+ * 某个网关能看到的模型清单。
+ *
+ * fetchedAt 与 fromCache 一起给界面：用户要知道"这是刚问网关要的，还是本机一小时前的"，
+ * 否则点开下拉看到少了一个模型会以为网关坏了。
+ */
+export const ProviderModels = z.object({
+  /** 网关 data[].id，已去重、保持返回顺序 */
+  models: z.array(z.string()),
+  /** 拉取时间（epoch ms） */
+  fetchedAt: z.number(),
+  /** true = 命中本机缓存，本次没有访问网关 */
+  fromCache: z.boolean(),
+});
+export type ProviderModels = z.infer<typeof ProviderModels>;

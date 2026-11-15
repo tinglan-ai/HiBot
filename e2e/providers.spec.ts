@@ -49,7 +49,11 @@ test("配两个网关，Bot 各用各的；新增/测试/挑网关都在界面�
   const gatewayA = await startGateway("A 网关的回话");
   const gatewayB = await startGateway("B 网关的回话");
   const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
-  const app = await electron.launch({ args: [appRoot], env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home } });
+  // userData 也放进临时目录：共用默认目录时，另一个正在跑的 HiBot 会占着单实例锁，E2E 会静默退出
+  const app = await electron.launch({
+    args: [appRoot, `--user-data-dir=${join(home, "user-data")}`],
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home },
+  });
 
   try {
     const win = await app.firstWindow();
@@ -73,9 +77,17 @@ test("配两个网关，Bot 各用各的；新增/测试/挑网关都在界面�
     await expect(win.locator("[data-testid=settings-provider]").first()).toContainText("1111");
     await expect(win.locator("[data-testid=settings-panel]")).not.toContainText("sk-a-key-1111");
 
+    // 模型清单：宿主代拉网关的 /models，点一下按钮就能拿到（datalist 本身不展开断言，状态行足够）
+    await win.locator("[data-testid=settings-model-fetch]").click();
+    await expect(win.locator("[data-testid=settings-model-meta]")).toContainText("刚刚获取 · 1 个模型", {
+      timeout: 15_000,
+    });
+
     // 测试连接：宿主代发，界面只拿结论
     await win.locator("[data-testid=settings-test]").click();
     await expect(win.locator("[data-testid=settings-status]")).toContainText("连上了", { timeout: 15_000 });
+    // HIB-124：延迟与结论一起显示，用户能分清"网关慢"和"网关不通"
+    await expect(win.locator("[data-testid=settings-status]")).toContainText(/延迟 \d+ ms/);
 
     // 第二个网关
     await win.locator("[data-testid=settings-provider-add]").click();
@@ -97,6 +109,9 @@ test("配两个网关，Bot 各用各的；新增/测试/挑网关都在界面�
     await win.locator("[data-testid=current-bot]").click();
     await expect(win.locator("[data-testid=bot-provider]")).toBeVisible({ timeout: 10_000 });
     await win.locator("[data-testid=bot-provider]").selectOption({ label: "B 网关（m-b）" });
+    // Bot 设置的模型覆盖输入复用同一份清单：选网关后就能拉 B 网关的模型
+    await win.locator("[data-testid=bot-model-fetch]").click();
+    await expect(win.locator("[data-testid=bot-model-meta]")).toContainText("1 个模型", { timeout: 15_000 });
     await win.locator("[data-testid=bot-save]").click();
     await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0, { timeout: 10_000 });
 

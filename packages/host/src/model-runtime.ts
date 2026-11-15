@@ -45,10 +45,10 @@ export interface ModelRuntime {
   /** conflict：删的是默认网关，或这是最后一个网关（至少留一个，否则设置页会空白） */
   removeProvider(id: string): { ok: true } | { ok: false; code: "not_found" | "conflict"; message: string };
   setDefaultProvider(id: string): { ok: true } | { ok: false; code: "not_found"; message: string };
-  /** null = 默认网关 */
-  testProvider(id: string | null): Promise<{ ok: boolean; message: string }>;
+  /** null = 默认网关。latencyMs 只在真的发了请求时才有（HIB-124） */
+  testProvider(id: string | null): Promise<{ ok: boolean; message: string; latencyMs?: number }>;
   /** 旧接口：测默认网关 */
-  testConnection(): Promise<{ ok: boolean; message: string }>;
+  testConnection(): Promise<{ ok: boolean; message: string; latencyMs?: number }>;
   resolve(agent?: { providerId?: string | null; model?: string | null }): ResolvedModel | null;
 }
 
@@ -173,7 +173,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
     if (prepared.obsoleteKeyId !== null) secrets.remove(prepared.obsoleteKeyId);
   };
 
-  const probe = async (id: string | null): Promise<{ ok: boolean; message: string }> => {
+  const probe = async (id: string | null): Promise<{ ok: boolean; message: string; latencyMs?: number }> => {
     const config = readProvidersConfig(dataDir);
     const target = id === null ? defaultOf(config) : (config.providers.find((p) => p.id === id) ?? null);
     if (target === null) {
@@ -183,25 +183,29 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
     const apiKey = target.keyId === null ? null : secrets.get(target.keyId);
     if (apiKey === null) return { ok: false, message: "还没填 API Key" };
 
+    const startedAt = Date.now();
     try {
       // 用 /models 探测而不是 /chat/completions：不花 token，也能同时验证地址和密钥
       const res = await doFetch(`${target.baseURL}/models`, {
         headers: { authorization: `Bearer ${apiKey}` },
         signal: AbortSignal.timeout(options.testTimeoutMs ?? 10_000),
       });
+      const latencyMs = Date.now() - startedAt;
       if (!res.ok) {
         return {
           ok: false,
           message:
             res.status === 401 || res.status === 403 ? `密钥不对（HTTP ${res.status}）` : `网关返回 HTTP ${res.status}`,
+          latencyMs,
         };
       }
       const body = (await res.json().catch(() => null)) as { data?: unknown[] } | null;
       const count = Array.isArray(body?.data) ? body.data.length : 0;
-      return { ok: true, message: count > 0 ? `连上了，这个 Key 能看到 ${count} 个模型` : "连上了" };
+      return { ok: true, message: count > 0 ? `连上了，这个 Key 能看到 ${count} 个模型` : "连上了", latencyMs };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      return { ok: false, message: `连不上：${detail}` };
+      // 连不上也给出耗时：用户能分清"立刻被拒"还是"等了 10 秒才超时"
+      return { ok: false, message: `连不上：${detail}`, latencyMs: Date.now() - startedAt };
     }
   };
 

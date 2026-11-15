@@ -395,6 +395,9 @@ describe("多网关配置", () => {
     const result = await rt.testProvider(other.id);
     expect(result.ok).toBe(true);
     expect(result.message).toContain("2 个模型");
+    // HIB-124：真的发了请求就要有耗时，界面靠它区分"慢"和"不通"
+    expect(typeof result.latencyMs).toBe("number");
+    expect(result.latencyMs).toBeGreaterThanOrEqual(0);
     // 地址、密钥都必须是"另一个"这条的
     expect(calls).toEqual([{ url: "https://b.example.com/v1/models", auth: "Bearer sk-b-2222" }]);
 

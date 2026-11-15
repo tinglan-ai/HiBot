@@ -18,6 +18,7 @@ import { formatLastActive } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { AvatarPicker } from "../avatar/avatar-picker.js";
+import { ModelNameField } from "../../settings/components/model-name-field.js";
 import { PersonaEditor } from "./persona-editor.js";
 
 /**
@@ -229,6 +230,8 @@ export function BotFormModal({
   // 历史时间走左栏同一套口径：用户刚在左栏见过「3 分钟前」，这里换成「14:03」他得换算一遍
   const now = Date.now();
   const submitLabel = editing === null ? "创建" : "保存";
+  // 没单独选网关 = 跟随默认网关：模型清单要问默认网关要，否则按钮永远灰着
+  const modelProviderId = providerId ?? providers?.defaultProviderId ?? null;
 
   return (
     <div className="settings" data-testid="bot-backdrop" onClick={requestClose}>
@@ -343,22 +346,20 @@ export function BotFormModal({
           </label>
         )}
 
-        <label className="settings__field">
-          <span className="settings__label">模型名（可留空）</span>
-          <input
-            className="settings__input"
-            maxLength={200}
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="留空 = 用网关默认的那个；填了就只用这个模型"
-            value={modelOverride}
-            onChange={(event) => {
-              setDirty(true);
-              setModelOverride(event.target.value);
-            }}
-            data-testid="bot-model"
-          />
-        </label>
+        <ModelNameField
+          client={client}
+          providerId={modelProviderId}
+          label="模型名（可留空）"
+          placeholder="留空 = 用网关默认的那个；填了就只用这个模型"
+          value={modelOverride}
+          onChange={(next) => {
+            setDirty(true);
+            setModelOverride(next);
+          }}
+          disabled={busy}
+          maxLength={200}
+          testId="bot-model"
+        />
 
         <div className="settings__field">
           {/* 人格已经不是单个 textarea 了（两个视图），label 用 span + 分组语义，不再 htmlFor */}

@@ -893,6 +893,18 @@ body {
   color: var(--color-text-secondary);
 }
 
+/* 模型名输入与「获取模型列表」并排：按钮是给这个输入框服务的，离远了看不出关系 */
+.settings__field-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings__field-row .settings__input {
+  flex: 1;
+  min-width: 0;
+}
+
 .settings__input {
   height: 36px;
   padding: 0 var(--space-3);
