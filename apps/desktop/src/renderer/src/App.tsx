@@ -788,10 +788,27 @@ export function App(): React.JSX.Element {
          * 改成锚点：prepend 之前记下 id 与它到视口顶的距离，插完按同一 id 摆回去。
          * 锚点那条恰好也被顶出列表（极端情况）时才退回高度差。
          */
+        /**
+         * 贴底的人**不走锚点**，直接跟到底。
+         *
+         * 这条分支以前处理完直接 return，跳过下面的贴底跟随，而锚点又把视线按
+         * "原来顶端那条"摆回去——用户明明在请求期间滚回了底部，落地却停在几十条
+         * 旧消息中间，且「回到最新」也没亮。
+         *
+         * 光在锚点之后补一次 scrollToEnd 不够：scrollToAnchor 会留下一个待纠偏的锚点，
+         * 下一次提交（新插进来的 50 行被测出真实高度）又把人拽回去，实测卡在距底 232px
+         * 再也不动。所以贴底时**根本不设锚点**——这是意图层面的二选一，不是先后顺序。
+         */
+        if (stickToBottomRef.current) {
+          scrollToEnd();
+          setShowJumpToLatest(false);
+          return;
+        }
         const anchor = pendingScroll.anchor;
         if (anchor === null || !scrollToAnchor(anchor)) {
           scrollTo(pendingScroll.prevScrollTop + (el.scrollHeight - pendingScroll.prevHeight));
         }
+        if (state.messages.length > 0) setShowJumpToLatest(true);
       } else if (pendingScroll.kind === "restore") {
         scrollTo(pendingScroll.scrollTop);
         stickToBottomRef.current = pendingScroll.atBottom;
@@ -809,7 +826,14 @@ export function App(): React.JSX.Element {
     } else if (state.messages.length > 0) {
       setShowJumpToLatest(true);
     }
-  }, [scrollTo, scrollToAnchor, scrollToEnd, state.messages]);
+    /**
+     * 审批卡也是"新内容"，但它渲染在 .chat 之外（.approvals，max-height 40vh）。
+     *
+     * 它插进来时压缩的是 .chat 的高度，state.messages 一个字节都没变，
+     * 所以这个 effect 以前根本不会重跑：贴底用户的最后一条回复被挤出可视区，
+     * 而且没有任何提示。把 approvals.length 加进依赖，贴底时重新贴一次。
+     */
+  }, [scrollTo, scrollToAnchor, scrollToEnd, state.messages, state.approvals.length]);
 
   // 错误条也在滚动区里：它出现时同样要贴底，否则用户看到"什么都没发生"
   useEffect(() => {
