@@ -34,7 +34,11 @@ export interface OpenAiCompatibleOptions {
   apiKey: string;
   /** 注入 fetch，便于测试 */
   fetchImpl?: typeof fetch;
-  /** 单次请求超时（不含流式读取） */
+  /**
+   * 连接/响应头超时；流式读取阶段则作为**空闲超时**——连续这么久没有收到新数据才中断。
+   *
+   * 它不是整条请求的总时长：长回复只要持续有数据就不该被 60 秒截断。
+   */
   requestTimeoutMs?: number;
 }
 
@@ -78,11 +82,19 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
     id: options.id,
 
     async *chat(request: ChatRequest): AsyncGenerator<LlmEvent, void, void> {
-      const timeout = new AbortController();
-      const timer = setTimeout(() => timeout.abort(), options.requestTimeoutMs ?? 60_000);
+      const timeoutMs = options.requestTimeoutMs ?? 60_000;
+      const abort = new AbortController();
+      // 第一段是连接/响应头超时；拿到响应后换成读流的空闲超时（见 withIdleTimeout）
+      let connectTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => abort.abort(), timeoutMs);
+      const clearConnectTimer = (): void => {
+        if (connectTimer !== undefined) {
+          clearTimeout(connectTimer);
+          connectTimer = undefined;
+        }
+      };
 
       // 外部中断与内部超时合并
-      const onAbort = (): void => timeout.abort();
+      const onAbort = (): void => abort.abort();
       request.signal?.addEventListener("abort", onAbort, { once: true });
 
       let finishReason: string | null = null;
@@ -102,7 +114,7 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
             ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
             ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
           }),
-          signal: timeout.signal,
+          signal: abort.signal,
         });
 
         if (!res.ok || !res.body) {
@@ -118,9 +130,11 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
           return;
         }
 
+        // 响应头已到：连接超时到此为止，下面按"多久没有新数据"判超时
+        clearConnectTimer();
         const toolCalls = new Set<number>();
 
-        for await (const frame of parseSse(res.body)) {
+        for await (const frame of parseSse(withIdleTimeout(res.body, timeoutMs, () => abort.abort()))) {
           if (frame.data === "[DONE]") break;
 
           let chunk: Chunk;
@@ -176,7 +190,7 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
           yield { type: "tool_call_end", index };
         }
       } catch (error) {
-        const aborted = timeout.signal.aborted;
+        const aborted = abort.signal.aborted;
         yield {
           type: "error",
           code: aborted ? "TOOL_TIMEOUT" : "MODEL_UNAVAILABLE",
@@ -184,7 +198,7 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
           retryable: true,
         };
       } finally {
-        clearTimeout(timer);
+        clearConnectTimer();
         request.signal?.removeEventListener("abort", onAbort);
       }
 
@@ -192,6 +206,72 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
       yield { type: "done", finishReason };
     },
   };
+}
+
+/**
+ * 流式读取的空闲超时：每收到一个原始 chunk 就重置计时器；超过 ms 没有新数据才报错。
+ *
+ * 不能只靠 fetch 的 AbortSignal：部分测试/网关的 ReadableStream 不监听 signal，
+ * 所以这里同时 error 掉包装流并 abort 底层请求，两条路都断。
+ */
+function withIdleTimeout(
+  stream: ReadableStream<Uint8Array>,
+  timeoutMs: number,
+  onTimeout: () => void,
+): ReadableStream<Uint8Array> {
+  const reader = stream.getReader();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let finished = false;
+  let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+  const clear = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  const arm = (): void => {
+    clear();
+    timer = setTimeout(() => {
+      timer = null;
+      if (finished) return;
+      finished = true;
+      onTimeout();
+      controllerRef?.error(new Error("模型流空闲超时"));
+      void reader.cancel("idle timeout").catch(() => {});
+    }, timeoutMs);
+  };
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controllerRef = controller;
+      arm();
+    },
+    async pull(controller) {
+      try {
+        const result = await reader.read();
+        if (finished) return;
+        if (result.done) {
+          finished = true;
+          clear();
+          controller.close();
+          return;
+        }
+        arm();
+        controller.enqueue(result.value);
+      } catch (error) {
+        if (finished) return;
+        finished = true;
+        clear();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      finished = true;
+      clear();
+      await reader.cancel(reason);
+    },
+  });
 }
 
 async function safeText(res: Response): Promise<string> {

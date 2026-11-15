@@ -57,6 +57,24 @@ describe("路径沙箱", () => {
     expect(looksLikeSecret(join(root, "notes.md"))).toBe(false);
   });
 
+  it("常见凭据文件也在密钥黑名单里", () => {
+    for (const path of [
+      ".npmrc",
+      ".git-credentials",
+      ".netrc",
+      ".pypirc",
+      ".aws/credentials",
+      ".docker/config.json",
+      "credentials.json",
+      "auth.json",
+    ]) {
+      expect(looksLikeSecret(join(root, path)), path).toBe(true);
+    }
+    // 相对路径也要认：模型可能直接给这种写法
+    expect(looksLikeSecret(".aws/credentials")).toBe(true);
+    expect(looksLikeSecret(".docker/config.json")).toBe(true);
+  });
+
   it("相对路径以工作区为基准", () => {
     expect(resolveInWorkspace(root, "a.txt")).toBe(join(root, "a.txt"));
   });

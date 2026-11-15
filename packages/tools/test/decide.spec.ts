@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { readFileTool, runCommandTool, listDirTool } from "../src/builtin.js";
+import { deletePathTool } from "../src/builtin-write.js";
 import { decide } from "../src/decide.js";
 
 const root = mkdtempSync(join(tmpdir(), "hibot-decide-"));
@@ -35,15 +36,30 @@ describe("审批判定：路径", () => {
     expect(d.ruleId).toBe("path.outside");
   });
 
-  it("完全档下工作区外改为要审批，不是拒", () => {
-    const d = decide({ ...base, tool: readFileTool, args: { path: "C:/Windows/win.ini" }, tier: "full" });
-    // Windows 上命中系统目录 → 拒；这是"没有正当理由改系统目录"红线优先
-    if (process.platform === "win32") {
-      expect(d.verdict).toBe("deny");
-      expect(d.ruleId).toBe("path.system");
-    } else {
-      expect(["ask", "deny"]).toContain(d.verdict);
+  it("完全档下工作区外改为要审批，不是拒；批准后能真的读到", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "hibot-decide-outside-"));
+    const outsideFile = join(outside, "outside.txt");
+    writeFileSync(outsideFile, "outside-content", "utf8");
+    try {
+      const d = decide({ ...base, tool: readFileTool, args: { path: outsideFile }, tier: "full" });
+      expect(d.verdict).toBe("ask");
+      expect(d.ruleId).toBe("path.outside.full");
+
+      const r = await readFileTool.execute(
+        { path: outsideFile },
+        { workspaceRoot: root, tier: "full", outsideApproved: true, signal: new AbortController().signal },
+      );
+      expect(r.content).toContain("outside-content");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it("完全档下系统目录仍然拒", () => {
+    if (process.platform !== "win32") return;
+    const d = decide({ ...base, tool: readFileTool, args: { path: "C:/Windows/win.ini" }, tier: "full" });
+    expect(d.verdict).toBe("deny");
+    expect(d.ruleId).toBe("path.system");
   });
 
   it("密钥文件要审批，且不提供记住", () => {
@@ -56,7 +72,19 @@ describe("审批判定：路径", () => {
 
 describe("审批判定：命令", () => {
   it("递归删除必须审批，且不提供记住（《10-架构/04》§4.3）", () => {
-    for (const cmd of ["rm -rf build", "rmdir /s build", "del /s /q dist", "Remove-Item -Recurse -Force out"]) {
+    for (const cmd of [
+      "rm -rf build",
+      "rm -r -f build",
+      "rm --recursive build",
+      "rm --recursive --force build",
+      "rmdir /s build",
+      "del /s /q dist",
+      "Remove-Item -Recurse -Force out",
+      "find . -delete",
+      "find . -type f -delete",
+      "find . -exec rm {} \\;",
+      "xargs rm < files.txt",
+    ]) {
       const d = decide({ ...base, tool: runCommandTool, args: { command: cmd }, tier: "workspace" });
       expect(d.verdict, cmd).toBe("ask");
       expect(d.ruleId, cmd).toBe("cmd.recursive_delete");
@@ -155,5 +183,18 @@ describe("审批判定：越界绕不过去", () => {
     const d = decide({ ...base, tool: listDirTool, args: { path: ".git" }, tier: "full" });
     expect(d.verdict).toBe("deny");
     expect(d.ruleId).toBe("path.deny_dir");
+  });
+
+  it("delete_path 不能删工作区根或其上级，连审批机会都没有", () => {
+    for (const path of [".", ".."]) {
+      const d = decide({
+        ...base,
+        tool: deletePathTool,
+        args: { path, recursive: true },
+        tier: "full",
+      });
+      expect(d.verdict, path).toBe("deny");
+      expect(d.ruleId, path).toBe("path.workspace_root");
+    }
   });
 });

@@ -55,7 +55,7 @@ export const searchFilesTool: ToolDefinition<z.infer<typeof SearchFilesInput>> =
     const matchPath = pattern !== undefined && pattern.includes("/");
 
     const rawRoot = input.path ?? ".";
-    const root = assertReadable(ctx.workspaceRoot, rawRoot);
+    const root = assertReadable(ctx.workspaceRoot, rawRoot, ctx.tier === "full" && ctx.outsideApproved === true);
     if (!isDir(root)) throw new ToolError("NOT_FOUND", `找不到这个目录：${rawRoot}`);
 
     const hits: string[] = [];

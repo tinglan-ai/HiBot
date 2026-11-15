@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   auth,
@@ -188,6 +191,102 @@ describe("工具调用", () => {
 
     await pending;
     expect(workspaceRoot.length).toBeGreaterThan(0);
+  });
+
+  it("完全档：批准后真的写到工作区外", async () => {
+    const outsideDir = mkdtempSync(join(tmpdir(), "hibot-host-outside-"));
+    const target = join(outsideDir, "approved.txt");
+    try {
+      const provider = scriptedProvider([
+        toolCallEvents("call-out", "write_file", { path: target, content: "批准后写入" }),
+        textEvents("写完了"),
+      ]);
+      const { app, bus, agents, db } = makeHost({ provider, tier: "full" });
+      // 全局档位是上限，Bot 自己是 workspace 时有效档位会被收紧；这个用例要测满档
+      agents.update("default", { tier: "full" });
+      const events: string[] = [];
+      bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+      const sessionId = await createSession(app);
+      const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ text: "写到工作区外", clientMessageId: "t-out" }),
+      });
+
+      const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+      const approvalId = approvalIdOf(all);
+      await app.request(`/v1/approvals/${approvalId}/decide`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ decision: "once" }),
+      });
+      await pending;
+
+      expect(readFileSync(target, "utf8")).toBe("批准后写入");
+      db.close();
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it("工作区档：工作区外写入直接拒绝，不弹审批", async () => {
+    const outsideDir = mkdtempSync(join(tmpdir(), "hibot-host-outside-"));
+    const target = join(outsideDir, "denied.txt");
+    try {
+      const provider = scriptedProvider([
+        toolCallEvents("call-denied", "write_file", { path: target, content: "不该写入" }),
+        textEvents("没写"),
+      ]);
+      const { app, bus, messages, db } = makeHost({ provider, tier: "workspace" });
+      const events: string[] = [];
+      bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+      const sessionId = await createSession(app);
+      await app.request(`/v1/sessions/${sessionId}/messages`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ text: "写到工作区外", clientMessageId: "t-denied" }),
+      });
+
+      expect(events.join("")).not.toContain("event: approval.requested");
+      const assistant = messages.listBySession(sessionId).find((m) => m.role === "assistant");
+      const toolPart = assistant?.parts.find((p) => p.kind === "tool_call");
+      expect(JSON.parse(toolPart?.content ?? "{}").status).toBe("denied");
+      expect(existsSync(target)).toBe(false);
+      db.close();
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it("delete_path 递归删除的审批描述写明动作与目标", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-del", "delete_path", { path: "build", recursive: true }),
+      textEvents("不删了"),
+    ]);
+    const { app, bus, approvals, db } = makeHost({ provider });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+    const sessionId = await createSession(app);
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "删掉 build 目录", clientMessageId: "t-del-desc" }),
+    });
+    const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+    expect(all).toContain('"description":"递归删除：build"');
+
+    const approvalId = approvalIdOf(all);
+    await app.request(`/v1/approvals/${approvalId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "deny" }),
+    });
+    await pending;
+    expect(approvals.get(approvalId)?.status).toBe("denied");
+    db.close();
   });
 
   it("未知工具返回可用工具清单，而不是崩掉", async () => {

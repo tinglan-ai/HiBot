@@ -36,14 +36,25 @@ const ask = (reason: string, ruleId: string, grantScope: GrantScope | null = "ex
 });
 const deny = (reason: string, ruleId: string): Decision => ({ verdict: "deny", reason, ruleId });
 
-/** 命令里的递归删除。Windows 的 del/rmdir、PowerShell 的 Remove-Item、POSIX 的 rm 都要覆盖。 */
+/**
+ * 命令里的递归删除。Windows 的 del/rmdir、PowerShell 的 Remove-Item、POSIX 的 rm 都要覆盖。
+ *
+ * 这只是**启发式**：变量展开、脚本封装、base64 拼出来的命令都可能绕过它，
+ * 真正的边界靠后续沙箱和系统权限。这里的目标是让常见写法至少弹一次审批，
+ * 不做完整 shell 解析器（那东西永远写不完，还会给人虚假的安全感）。
+ */
 const RECURSIVE_DELETE = [
-  /\brm\s+(-[a-z]*[rf][a-z]*\s+)+/i,
+  // rm 的递归开关：-r / -R / -rf / -fr / --recursive
+  /\brm\b[^|;&\n]*\s(?:-[a-z]*r[a-z]*|--recursive)\b/i,
   /\brmdir\s+[^|]*\/s/i,
   /\brd\s+[^|]*\/s/i,
   /\bdel\s+[^|]*\/s/i,
   /\bRemove-Item\b[^|]*-Recurse/i,
-  /\brm\s+-[a-z]*r/i,
+  // find 的 -delete 与 -exec rm
+  /\bfind\b[^|;&\n]*\s-delete\b/i,
+  /\bfind\b[^|;&\n]*\s-(?:exec|execdir)\s+rm\b/i,
+  // xargs 把文件列表交给 rm（单文件删除不递归，但同样不可撤销）
+  /\bxargs\b[^|;&\n]*\brm\b/i,
 ];
 
 /** 破坏性但合法（可能确实要清理构建产物）——问，不拒。 */
@@ -128,6 +139,10 @@ export function decide(input: DecideInput): Decision {
 
   for (const rawPath of pathArgs(args)) {
     const abs = resolveInWorkspace(workspaceRoot, rawPath);
+    // 删除工作区根（或它的上级）是不可审批的红线：连 .git/.ssh 一起没了
+    if (tool.name === "delete_path" && isInside(abs, workspaceRoot)) {
+      return deny("不能删除工作区根目录或它的上级目录", "path.workspace_root");
+    }
     if (hitsDenyDir(abs)) return deny(`这个目录不允许访问：${abs}`, "path.deny_dir");
     if (!isInside(workspaceRoot, abs)) {
       if (isSystemDir(abs)) return deny(`系统目录不允许访问：${abs}`, "path.system");

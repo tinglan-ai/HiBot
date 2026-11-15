@@ -15,6 +15,53 @@ function fakeFetch(sseBody: string, status = 200): typeof fetch {
     )) as unknown as typeof fetch;
 }
 
+/** 按固定间隔吐 chunk 的流；close=false 表示吐完也不结束，用来测空闲超时。 */
+function trickleFetch(chunks: readonly string[], gapMs: number, close: boolean): typeof fetch {
+  return (async (_input: unknown, init?: RequestInit) => {
+    const signal = init?.signal;
+    const encoder = new TextEncoder();
+    let stopped = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        let index = 0;
+        const push = (): void => {
+          if (stopped) return;
+          if (signal?.aborted) {
+            try {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            } catch {
+              /* 流已经结束 */
+            }
+            return;
+          }
+          if (index >= chunks.length) {
+            if (close) {
+              try {
+                controller.close();
+              } catch {
+                /* 消费方已经取消 */
+              }
+            }
+            return;
+          }
+          try {
+            controller.enqueue(encoder.encode(chunks[index]));
+          } catch {
+            return;
+          }
+          index += 1;
+          setTimeout(push, gapMs);
+        };
+        setTimeout(push, gapMs);
+      },
+      cancel() {
+        stopped = true;
+      },
+    });
+    return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+  }) as unknown as typeof fetch;
+}
+
 async function collect(provider: ReturnType<typeof createOpenAiCompatibleProvider>): Promise<LlmEvent[]> {
   const events: LlmEvent[] = [];
   for await (const e of provider.chat({ model: "m", messages: [{ role: "user", content: "hi" }] })) {
@@ -100,6 +147,43 @@ describe("OpenAI 兼容适配器", () => {
     const events = await collect(provider);
     const err = events.find((e) => e.type === "error");
     expect(err).toMatchObject({ code: "MODEL_RATE_LIMITED", retryable: true });
+    expect(events.at(-1)?.type).toBe("done");
+  });
+
+  it("持续有数据的长回复不会被 requestTimeoutMs 截断（它是空闲超时）", async () => {
+    const frames = Array.from({ length: 8 }, (_, i) => `data: {"choices":[{"delta":{"content":"${i}"}}]}\n\n`);
+    frames.push("data: [DONE]\n\n");
+    const events = await collect(
+      createOpenAiCompatibleProvider({
+        id: "t",
+        baseURL: "http://x",
+        apiKey: "k",
+        requestTimeoutMs: 100,
+        // 每 25ms 一个 chunk，总时长约 225ms：远超 100ms，但任意两次数据间隔都小于 100ms
+        fetchImpl: trickleFetch(frames, 25, true),
+      }),
+    );
+
+    expect(events.some((e) => e.type === "error")).toBe(false);
+    const texts = events.filter((e) => e.type === "text_delta").map((e) => (e as { text: string }).text);
+    expect(texts.join("")).toBe("01234567");
+    expect(events.at(-1)?.type).toBe("done");
+  });
+
+  it("流式读取超过 requestTimeoutMs 没有新数据就中止", async () => {
+    const events = await collect(
+      createOpenAiCompatibleProvider({
+        id: "t",
+        baseURL: "http://x",
+        apiKey: "k",
+        requestTimeoutMs: 100,
+        // 只吐一个 chunk 然后永远不再发送：应该命中空闲超时
+        fetchImpl: trickleFetch(['data: {"choices":[{"delta":{"content":"x"}}]}\n\n'], 10, false),
+      }),
+    );
+
+    const err = events.find((e) => e.type === "error");
+    expect(err).toMatchObject({ code: "TOOL_TIMEOUT", retryable: true });
     expect(events.at(-1)?.type).toBe("done");
   });
 

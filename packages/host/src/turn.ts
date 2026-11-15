@@ -926,11 +926,15 @@ async function runOneTool(
   }
 
   try {
+    // full 档的越界审批只在这一刻生效：granted 是这次调用刚拿到的用户决定，
+    // grant.hit 是之前记住的同指纹授权。workspace 档永远不带这个标记。
+    const outsideApproved = deps.tier === "full" && (granted !== null || decision.ruleId === "grant.hit");
     const result = await tool.execute(parsed.data, {
       workspaceRoot: deps.workspaceRoot,
       tier: deps.tier,
       signal: ctx.signal,
       jobs: deps.jobs,
+      outsideApproved,
     });
     return finish(result, result.isError ? "error" : "ok", summarize(result));
   } catch (error) {
@@ -1046,6 +1050,10 @@ function previewArgs(raw: string): string {
 function describeCall(toolName: string, args: unknown): string {
   const a = args as Record<string, unknown>;
   if (toolName === "run_command") return `运行命令：${String(a["command"] ?? "")}`.slice(0, 400);
+  if (toolName === "delete_path" && typeof a["path"] === "string") {
+    // 递归删除必须在审批卡上直说：用户看到的不能只是"delete_path：."，那等于没提醒
+    return a["recursive"] === true ? `递归删除：${a["path"]}`.slice(0, 400) : `delete_path：${a["path"]}`.slice(0, 400);
+  }
   if (typeof a["path"] === "string") return `${toolName}：${a["path"]}`.slice(0, 400);
   return toolName;
 }
