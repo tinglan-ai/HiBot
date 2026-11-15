@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { personaSummary } from "../../../lib/agents.js";
+import { errorText } from "../../../lib/error.js";
 import {
   formatPersona,
   isPersonaDirty,
@@ -7,14 +9,32 @@ import {
   PERSONA_SECTIONS,
   type PersonaForm,
 } from "../../../lib/persona.js";
+import "./persona-editor.css";
+
+/** 两个 diff 区块同一套渲染：只列改动行，整篇贴出来用户还得自己找哪一行变了 */
+function renderDiff(before: string, after: string): React.JSX.Element {
+  return (
+    <ul>
+      {personaDiff(before, after)
+        .filter((line) => line.kind !== "same")
+        .map((line, index) => (
+          <li key={`${line.kind}-${index}`} className={`persona-diff-line persona-diff-line--${line.kind}`}>
+            <span aria-hidden="true">{line.kind === "add" ? "+" : "−"}</span>
+            {line.text}
+          </li>
+        ))}
+    </ul>
+  );
+}
 
 /**
- * 人格编辑器：表单式 / Markdown 两个视图编辑同一份数据。
+ * 人格编辑器：说话式 / 表单式 / Markdown 三个视图编辑同一份数据。
  *
- * 文档定的第三种"说话式"（说一句、模型改写）要调模型，是宿主接口的事，
- * 这一层先不假装有：两个视图已经能覆盖"改起来顺手"，第三个要等宿主开口。
+ * 文档定的默认是"说话式"：大多数用户没有能力直接写好一段人格，
+ * 但都会说"别那么客套"。说话式只负责生成草稿，真正写进 Bot 仍要经过保存：
+ * 模型改的东西是建议，不是用户授权过的改动。
  *
- * 为什么要有表单式：人格是一段自由文本，用户面对空白大框不知道该写什么，
+ * 为什么还要表单式：人格是一段自由文本，用户面对空白大框不知道该写什么，
  * 于是要么不写、要么抄模板。四个有名字的框把"该想什么"变成填空。
  * 代价是文本必须能被拆成四段——拆不出来的部分原样留在 extra 里，一个字都不丢。
  */
@@ -22,20 +42,32 @@ export function PersonaEditor({
   value,
   baseline,
   onChange,
+  onRewrite,
 }: {
   value: string;
   /** 打开弹层时的人格：用来回答"我到底改了什么" */
   baseline?: string;
   onChange: (next: string) => void;
+  /** 让模型按一句要求改写一份草稿。缺省时说话式不出现（纯前端测试等场景） */
+  onRewrite?: (instruction: string) => Promise<string>;
 }): React.JSX.Element {
   /**
-   * 默认停在原始 Markdown。
+   * 默认停在说话式。
    *
-   * 文档里的默认是"说话式"（说一句、模型改写），那一档还没做；这里不拿表单式冒充它——
-   * 表单式只能改四段，改不了人格里的自由段落，让老用户一开门就发现自己写的东西"少了"
-   * 比多一次点击贵得多。想填空的人点一下就进去。
+   * 没有 onRewrite 时退回原始 Markdown：没有改写能力的说话式只剩一个按不动的输入框，
+   * 那比多一次点击更让人困惑。
    */
-  const [view, setView] = useState<"form" | "markdown">("markdown");
+  const [view, setView] = useState<"chat" | "form" | "markdown">(onRewrite === undefined ? "markdown" : "chat");
+
+  /** 用户那句"更简洁一点"。按 Enter 也能提交——这是输入框，不是一段要保存的正文 */
+  const [instruction, setInstruction] = useState("");
+  const [rewriting, setRewriting] = useState(false);
+  /** 改写失败的内联提示。role=alert，读屏用户能听到 */
+  const [rewriteError, setRewriteError] = useState<string | null>(null);
+  /** 改写出来的草稿；null = 还没有。不能直接写进 value：用户点「用这一版」之前它只是建议 */
+  const [proposal, setProposal] = useState<string | null>(null);
+  /** "改完和现在差不多" / "已替换草稿" 这类一次性提示 */
+  const [rewriteNote, setRewriteNote] = useState<string | null>(null);
 
   /**
    * 解析结果按 value 缓存。
@@ -68,9 +100,53 @@ export function PersonaEditor({
     onChange(formatPersona({ ...parsed.form, [key]: text }, parsed.extra));
   };
 
+  async function askRewrite(): Promise<void> {
+    if (onRewrite === undefined || rewriting) return;
+    const text = instruction.trim();
+    if (text === "") return;
+    setRewriting(true);
+    setRewriteError(null);
+    setRewriteNote(null);
+    // 上一次的提案先撤掉：用户已经换了要求，旧 diff 再摆着只会让人对错版
+    setProposal(null);
+    try {
+      const next = await onRewrite(text);
+      // 改完和现在一样就不弹 diff：一份没有改动的对比，只会让用户怀疑自己是不是看漏了
+      if (!isPersonaDirty(value, next)) {
+        setRewriteNote("改完和现在差不多。");
+        return;
+      }
+      setProposal(next);
+    } catch (error) {
+      setRewriteError(errorText(error));
+    } finally {
+      setRewriting(false);
+    }
+  }
+
+  function applyProposal(): void {
+    if (proposal === null) return;
+    // 只换草稿：保存按钮仍要用户自己点，模型不能替他落库
+    onChange(proposal);
+    setProposal(null);
+    setRewriteNote("已替换草稿，记得点保存。");
+  }
+
   return (
     <div className="persona-editor" data-testid="persona-editor">
       <div className="persona-editor__views" role="tablist" aria-label="人格编辑方式">
+        {onRewrite === undefined ? null : (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "chat"}
+            className={`btn btn--ghost btn--sm${view === "chat" ? " btn--on" : ""}`}
+            onClick={() => setView("chat")}
+            data-testid="persona-view-chat"
+          >
+            说话式
+          </button>
+        )}
         <button
           type="button"
           role="tab"
@@ -93,7 +169,78 @@ export function PersonaEditor({
         </button>
       </div>
 
-      {view === "form" ? (
+      {view === "chat" ? (
+        <div className="persona-editor__chat">
+          {/* 先让用户确认"改的是哪份人格"：弹层里可能刚点过模板，摘要就是唯一的确认点 */}
+          <p className="persona-editor__summary" data-testid="persona-summary">
+            {personaSummary(value)}
+          </p>
+          <div className="persona-editor__ask">
+            <input
+              className="settings__input"
+              maxLength={500}
+              placeholder="更简洁一点，不要说套话"
+              value={instruction}
+              disabled={rewriting}
+              onChange={(event) => setInstruction(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                // 这里在弹层的 <form> 里：不拦下回车，用户会顺手把整个 Bot 提交了
+                event.preventDefault();
+                void askRewrite();
+              }}
+              data-testid="persona-instruction"
+            />
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => void askRewrite()}
+              disabled={rewriting || instruction.trim() === ""}
+              data-testid="persona-rewrite"
+            >
+              {rewriting ? "改写中…" : "帮我改"}
+            </button>
+          </div>
+
+          {rewriteError === null ? null : (
+            <div className="settings__status settings__status--bad" role="alert" data-testid="persona-rewrite-error">
+              {rewriteError}
+            </div>
+          )}
+          {rewriteNote === null ? null : (
+            <p className="persona-editor__note" role="status" data-testid="persona-rewrite-note">
+              {rewriteNote}
+            </p>
+          )}
+
+          {/*
+            「看看改了什么」：提案还没被采纳，所以不写进 value、也不触发保存。
+            用这一版 = 换成草稿；取消 = 丢掉提案，原人格一个字都不动。
+          */}
+          {proposal === null ? null : (
+            <div className="persona-editor__diff" data-testid="persona-rewrite-diff">
+              <span className="persona-editor__diff-title">看看改了什么</span>
+              {renderDiff(value, proposal)}
+              <div className="persona-editor__proposal-actions">
+                <button type="button" className="btn btn--sm" onClick={applyProposal} data-testid="persona-rewrite-accept">
+                  用这一版
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => {
+                    setProposal(null);
+                    setRewriteNote(null);
+                  }}
+                  data-testid="persona-rewrite-cancel"
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : view === "form" ? (
         <div className="persona-editor__fields">
           {PERSONA_SECTIONS.map((section) => (
             <label className="settings__field" key={section.key}>
@@ -137,17 +284,7 @@ export function PersonaEditor({
       {baselineNormalized !== undefined && isPersonaDirty(baselineNormalized, value) ? (
         <details className="persona-editor__diff" data-testid="persona-diff">
           <summary>看看改了什么</summary>
-          <ul>
-            {personaDiff(baselineNormalized, value)
-              // 只列改动行：整篇贴出来，用户还得自己找哪一行变了
-              .filter((line) => line.kind !== "same")
-              .map((line, index) => (
-                <li key={`${line.kind}-${index}`} className={`persona-diff-line persona-diff-line--${line.kind}`}>
-                  <span aria-hidden="true">{line.kind === "add" ? "+" : "−"}</span>
-                  {line.text}
-                </li>
-              ))}
-          </ul>
+          {renderDiff(baselineNormalized, value)}
         </details>
       ) : null}
     </div>

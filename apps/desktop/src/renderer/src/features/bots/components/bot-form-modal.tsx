@@ -370,6 +370,8 @@ export function BotFormModal({
               setDirty(true);
               setForm((f) => ({ ...f, persona: next }));
             }}
+            // 说话式只出草稿：改写结果回到 form.persona，用户点保存才真正落库
+            onRewrite={(instruction) => client.rewritePersona({ instruction, persona: form.persona })}
           />
           {dirty && errors.persona ? <span className="settings__error">{errors.persona}</span> : null}
         </div>
