@@ -13,6 +13,12 @@ export interface MessageRow {
   /** assistant 消息的作者（群聊里区分是哪只 Bot 说的）；用户/系统消息为 null */
   authorAgentId: string | null;
   createdAt: number;
+  /**
+   * 这条回复跑完（含正常结束、出错收尾、被用户停止）的时间。
+   * null = 还没完成：可能是正在流式输出，也可能是中途失败留下的半截。
+   * 内联重试靠它判断"这个用户消息后面有没有已经答完的回复"。
+   */
+  completedAt: number | null;
 }
 
 export interface PartRow {
@@ -38,6 +44,7 @@ interface RawMessage {
   client_message_id: string | null;
   author_agent_id: string | null;
   created_at: number;
+  completed_at: number | null;
 }
 interface RawPart {
   id: string;
@@ -120,15 +127,16 @@ const toMessage = (r: RawMessage): MessageRow => ({
   clientMessageId: r.client_message_id,
   authorAgentId: r.author_agent_id ?? null,
   createdAt: r.created_at,
+  completedAt: r.completed_at ?? null,
 });
 
-const toPart = (r: RawPart): PartRow => ({
-  id: r.id,
-  messageId: r.message_id,
-  kind: r.kind,
-  ordinal: r.ordinal,
-  content: r.content,
-  createdAt: r.created_at,
+const toPart = (p: RawPart): PartRow => ({
+  id: p.id,
+  messageId: p.message_id,
+  kind: p.kind,
+  ordinal: p.ordinal,
+  content: p.content,
+  createdAt: p.created_at,
 });
 
 export function createMessagesRepo(db: Db) {
@@ -219,6 +227,7 @@ export function createMessagesRepo(db: Db) {
         clientMessageId: input.clientMessageId ?? null,
         authorAgentId: input.authorAgentId ?? null,
         createdAt: now,
+        completedAt: null,
       };
 
       db.exec("BEGIN");
@@ -282,10 +291,11 @@ export function createMessagesRepo(db: Db) {
     /**
      * 会话历史（含片段），按 seq 正序。
      *
-     * beforeSeq 是"只看到这一条为止"的截断点（**含这一条**）：群聊里一条用户消息会
-     * 并发唤醒多只 Bot，每只都必须只看到本轮之前的历史。不加这个参数的话，
-     * 先开始的那只已经写进库的半截回复会被后开始的那只读到——它会把同事没说完的
-     * 话当成完整发言接着编。上界取"含"是因为那条用户消息必须留在上下文里。
+     * beforeSeq 是"只看到这一条为止"的截断点（**含这一条**）。两个调用方都要它：
+     * - 群聊：一条用户消息并发唤醒多只 Bot，每只只能看到本轮之前的历史，否则先开始的
+     *   那只写进库的半截回复会被后开始的那只当成完整发言接着编；
+     * - 重新生成：上下文只能截到那条用户消息为止，失败留下的半截回复不能喂回去。
+     * 上界取"含"是因为那条用户消息本身必须留在上下文里。
      */
     listBySession(
       sessionId: string,
@@ -294,6 +304,34 @@ export function createMessagesRepo(db: Db) {
     ): Array<MessageRow & { parts: PartRow[] }> {
       const page = selectPage(sessionId, limit, beforeSeq, true);
       return hydrate(page.rows.slice(0, page.limit).toReversed());
+    },
+
+    /**
+     * 这条用户消息之后有没有已经完成的助手回复。
+     *
+     * seq 是会话内单调的，比用 created_at 判先后可靠：同一毫秒落库的两条消息
+     * 时间戳相同，比时间会漏判。
+     */
+    hasCompletedAssistantAfter(sessionId: string, seq: number): boolean {
+      const row = getRow<{ one: number }>(
+        db,
+        `SELECT 1 AS one FROM messages
+          WHERE session_id = ? AND role = 'assistant' AND seq > ? AND completed_at IS NOT NULL
+          LIMIT 1`,
+        sessionId,
+        seq,
+      );
+      return row !== undefined;
+    },
+
+    /** 回合收尾时记一笔。条件里排除已完成的，重放/重复收尾不会覆盖第一次的时间。 */
+    markCompleted(messageId: string): void {
+      runStatement(
+        db,
+        "UPDATE messages SET completed_at = ? WHERE id = ? AND completed_at IS NULL",
+        Date.now(),
+        messageId,
+      );
     },
 
     /**
@@ -311,7 +349,12 @@ export function createMessagesRepo(db: Db) {
       return { messages: hydrate(page.rows.slice(0, page.limit).toReversed()), hasMore: page.hasMore };
     },
 
-    /** 按 id 取一条消息和它的片段。重启恢复要从用户消息里读回原始文本。 */
+    /**
+     * 按 id 取一条消息连同片段。
+     *
+     * 两个调用方：重启恢复要从用户消息里读回原始文本；重试接口要校验
+     * "这条是哪个会话的用户消息、原文是什么"。
+     */
     get(id: string): (MessageRow & { parts: PartRow[] }) | null {
       const raw = getRow<RawMessage>(db, "SELECT * FROM messages WHERE id = ?", id);
       if (!raw) return null;

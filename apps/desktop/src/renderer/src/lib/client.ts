@@ -97,6 +97,13 @@ export interface HibotClient {
     opts?: { before?: number; limit?: number },
   ): Promise<MessagePage>;
   sendMessage(sessionId: string, text: string, clientMessageId: string): Promise<void>;
+  /**
+   * 重新生成一条用户消息的回复。
+   *
+   * 与 sendMessage 的区别：用户消息已经落库，宿主只重跑助手回合，不会再插一遍用户消息。
+   * 失败留下的半截回复会保留；已有完成回复时宿主返回 409。
+   */
+  retryMessage(sessionId: string, messageId: string): Promise<void>;
   /** 中断当前回合；没有回合在跑时返回 false（幂等） */
   interrupt(sessionId: string): Promise<boolean>;
   /** 审批决定。once = 只这一次，always = 批准并记住（需要 grantScope），deny = 拒绝 */
@@ -188,6 +195,11 @@ export interface MessageView {
   authorAgentId: string | null;
   createdAt: number;
   parts: PartView[];
+  /**
+   * 发送时的幂等键。只有历史接口会带（事件里没有这个字段）。
+   * 发送失败后要靠它认出"服务器其实已经收下了哪一条"，才不会把成功当失败重发。
+   */
+  clientMessageId?: string | null;
 }
 
 /** 一页历史消息。oldestSeq 用来请求更早的一页（空页为 null） */
@@ -246,6 +258,22 @@ export function avatarUrl(id: string, size: AvatarSize): string {
   return `${window.hibot.origin}/v1/avatars/${encodeURIComponent(id)}?size=${size}`;
 }
 
+/**
+ * 宿主明确回了 HTTP 错误。
+ *
+ * 与"fetch 自己抛错"（断网、宿主没起来）必须分开：前者说明请求至少到达了宿主，
+ * 界面据此决定是"重新生成"还是"重试"；统一成 Error 就只能靠猜。
+ */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 export function createClient(origin: string, token: string): HibotClient {
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
 
@@ -260,10 +288,21 @@ export function createClient(origin: string, token: string): HibotClient {
       } catch {
         /* keep raw */
       }
-      throw new Error(detail || `HTTP ${res.status}`);
+      throw new ApiError(detail || `HTTP ${res.status}`, res.status);
     }
     // as: 响应形状由 @hibot/protocol 的 schema 定义，这里的 T 是调用方按契约给的
     return (await res.json()) as T;
+  }
+
+  // 协议消息形状（与 DomainEvent.message.created 保持一致，只用于历史接口的收窄）
+  interface RawMessage {
+    id: string;
+    sessionId: string;
+    role: MessageView["role"];
+    authorAgentId: string | null;
+    createdAt: number;
+    clientMessageId?: string | null;
+    parts: Array<{ id: string; kind: PartView["kind"]; content: string }>;
   }
 
   return {
@@ -453,6 +492,12 @@ export function createClient(origin: string, token: string): HibotClient {
       await json(`/v1/sessions/${sessionId}/messages`, {
         method: "POST",
         body: JSON.stringify({ text, clientMessageId }),
+      });
+    },
+
+    async retryMessage(sessionId, messageId) {
+      await json(`/v1/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/retry`, {
+        method: "POST",
       });
     },
 

@@ -65,13 +65,15 @@ export interface AssistantTurnInput {
   systemPrompt?: string;
   historyLimit?: number;
   /**
-   * 历史只取 seq <= 这个值的消息（通常是本轮用户消息的 seq）。
+   * 只把 seq ≤ 这个值的消息放进上下文（通常是本轮那条用户消息的 seq）。
    *
-   * 群聊并行时必须传：每只 Bot 的上下文只能含本轮之前已完成的助手消息。
-   * 不传的话，先开跑的那只写进库的半截回复会被后开跑的那只当成完整发言读进去——
-   * 模型会顺着同事没说完的半句话编，而且用户看到的是两段互相打架的回答。
+   * 两个调用方都需要它：
+   * - 群聊并行：每只 Bot 的上下文只能含本轮之前已完成的助手消息。不传的话，先开跑的
+   *   那只写进库的半截回复会被后开跑的那只当成完整发言读进去——模型会顺着同事没说完
+   *   的半句话编，用户看到的是两段互相打架的回答；
+   * - 内联重试：截到被重试的那条用户消息，失败留下的半截回复不能当成"已经说过"喂回去。
    */
-  historyBeforeSeq?: number;
+  historyUpToSeq?: number;
   signal?: AbortSignal;
 }
 
@@ -296,7 +298,7 @@ export async function runAssistantTurn(
   const history = messages.listBySession(
     input.sessionId,
     input.historyLimit ?? RESUME_HISTORY_LIMIT,
-    input.historyBeforeSeq,
+    input.historyUpToSeq,
   );
   const state: TurnState = {
     sessionId: input.sessionId,
@@ -619,8 +621,11 @@ async function streamRound(
   return { text: roundText, calls };
 }
 
-/** 回合收尾：发 completed 并带上用量。 */
+/** 回合收尾：先落完成标记，再发 completed 并带上用量。 */
 function finishTurn(deps: RunTurnDeps, state: TurnState): void {
+  // 先落库再发事件：界面收到 completed 时重拉历史，必须能查到"这条已经完成"。
+  // 反过来的话重试接口会在一瞬间仍认为它没答完。
+  deps.messages.markCompleted(state.messageId);
   const { input, output, cached } = state.usage;
   const usage =
     input === 0 && output === 0 && cached === undefined

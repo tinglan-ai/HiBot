@@ -382,3 +382,50 @@ describe("消息搜索", () => {
     expect(messages.search({ agentId: "a", query: "预算", limit: 2 })).toHaveLength(2);
   });
 });
+
+describe("消息完成标记（内联重试的判据）", () => {
+  it("新消息默认未完成；markCompleted 只写第一次", () => {
+    migrate(db, MIGRATIONS);
+    const sessions = createSessionsRepo(db);
+    const messages = createMessagesRepo(db);
+    const s = sessions.create({ agentId: "a" });
+    const m = messages.append({ sessionId: s.id, role: "assistant" }).message;
+    expect(m.completedAt).toBeNull();
+    expect(messages.get(m.id)?.completedAt).toBeNull();
+
+    messages.markCompleted(m.id);
+    const first = messages.get(m.id)?.completedAt;
+    expect(first).not.toBeNull();
+    // 重放/重复收尾不能把时间往后改
+    messages.markCompleted(m.id);
+    expect(messages.get(m.id)?.completedAt).toBe(first);
+  });
+
+  it("只有已完成的 assistant 回复才算数，失败留下的半截不算", () => {
+    migrate(db, MIGRATIONS);
+    const sessions = createSessionsRepo(db);
+    const messages = createMessagesRepo(db);
+    const s = sessions.create({ agentId: "a" });
+    const user = messages.append({ sessionId: s.id, role: "user" }).message;
+    const failed = messages.append({ sessionId: s.id, role: "assistant" }).message;
+    expect(messages.hasCompletedAssistantAfter(s.id, user.seq)).toBe(false);
+
+    messages.markCompleted(failed.id);
+    expect(messages.hasCompletedAssistantAfter(s.id, user.seq)).toBe(true);
+    // 早于这条用户消息的回复不该挡住它
+    expect(messages.hasCompletedAssistantAfter(s.id, failed.seq)).toBe(false);
+  });
+
+  it("listBySession 的 maxSeq 只返回这句话及之前的历史", () => {
+    migrate(db, MIGRATIONS);
+    const sessions = createSessionsRepo(db);
+    const messages = createMessagesRepo(db);
+    const s = sessions.create({ agentId: "a" });
+    const first = messages.append({ sessionId: s.id, role: "user" }).message;
+    const second = messages.append({ sessionId: s.id, role: "assistant" }).message;
+    messages.append({ sessionId: s.id, role: "user" });
+
+    expect(messages.listBySession(s.id).map((m) => m.id)).toEqual([first.id, second.id, expect.any(String)]);
+    expect(messages.listBySession(s.id, 100, first.seq).map((m) => m.id)).toEqual([first.id]);
+  });
+});

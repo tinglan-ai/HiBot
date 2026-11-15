@@ -50,6 +50,16 @@ export const SessionMessagesResponse = z.object({
       /** 群聊里这条回复的作者；用户消息与升级前的历史为 null */
       authorAgentId: z.string().nullable(),
       createdAt: z.number().int(),
+      /**
+       * 会话内单调的序号。界面靠它做分页游标（before），重试接口靠它判断
+       * "这条用户消息之后有没有已完成的回复"——比 created_at 可靠，同一毫秒
+       * 落库的两条消息时间戳会相同。
+       */
+      seq: z.number().int(),
+      /** 客户端幂等键：发送失败后要认出"这条其实已经收下了"。用户消息之外为 null */
+      clientMessageId: z.string().nullable(),
+      /** 回合收尾时间。null = 还在生成、或失败留下的半截回复（可以重新生成） */
+      completedAt: z.number().int().nullable(),
       parts: z.array(
         z.object({
           id: z.string(),

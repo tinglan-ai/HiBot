@@ -29,6 +29,27 @@ export function createMockProvider(
  * 只给 E2E 用——坐实"模型要调工具"这条链路，不联网、不花钱、完全可复现。
  * 脚本格式：`tool_call:<工具名>:<JSON 参数>`，由宿主从 HIBOT_MOCK_SCRIPT 读入。
  */
+/**
+ * 第一次请求直接失败、之后正常的 Provider。
+ *
+ * 内联重试的 E2E 要制造"宿主收下了用户消息，但回复失败"——只让用户消息落库、
+ * 助手消息停在半截，下一次点「重新生成」才拿到正常回复。这个包装只包测试脚本，
+ * 生产路径永远不会构造它。
+ */
+export function createFailOnceProvider(inner: LlmProvider, message = "模拟网关错误：第一次请求失败"): LlmProvider {
+  let failed = false;
+  return {
+    id: inner.id,
+    async *chat(request: ChatRequest): AsyncGenerator<LlmEvent, void, void> {
+      if (!failed) {
+        failed = true;
+        throw new Error(message);
+      }
+      yield* inner.chat(request);
+    },
+  };
+}
+
 export function createScriptedToolProvider(script: string, finalText = "操作处理完成。"): LlmProvider {
   const parsed = /^tool_call:([A-Za-z0-9_]+):(.+)$/s.exec(script.trim());
   const toolName = parsed?.[1];

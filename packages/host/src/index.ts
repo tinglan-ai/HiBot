@@ -18,7 +18,7 @@ import {
   schemaVersion,
 } from "@hibot/store";
 import { createJobService, type PermissionTier } from "@hibot/tools";
-import { createMockProvider, createScriptedToolProvider, type LlmProvider } from "@hibot/llm";
+import { createFailOnceProvider, createMockProvider, createScriptedToolProvider, type LlmProvider } from "@hibot/llm";
 import { buildApp, newToken } from "./app.js";
 import { createAvatarStore } from "./avatars.js";
 import { createEventBus } from "./events.js";
@@ -234,10 +234,14 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
  * 够用就行——不为测试长出一套配置系统。
  */
 function providerFromEnv(): LlmProvider | undefined {
-  const script = process.env.HIBOT_MOCK_SCRIPT?.trim();
-  if (!script) return undefined;
+  const raw = process.env.HIBOT_MOCK_SCRIPT?.trim();
+  if (!raw) return undefined;
+  // fail_once:<脚本>：第一次请求抛错、之后按脚本正常回。专门给内联重试的 E2E 用
+  const failOnce = raw.startsWith("fail_once:");
+  const script = failOnce ? raw.slice("fail_once:".length) : raw;
   // "echo" 就是原来的回显 mock：E2E 里不调工具的那些用例用它
-  const provider = script === "echo" ? createMockProvider() : createScriptedToolProvider(script);
+  const base = script === "echo" ? createMockProvider() : createScriptedToolProvider(script);
+  const provider = failOnce ? createFailOnceProvider(base) : base;
   /**
    * 仅测试用的节流：mock 瞬间回完，"正在输入"只活几毫秒，E2E 根本抓不到。
    * 默认 0，生产路径完全不经过这里（没有 HIBOT_MOCK_SCRIPT 时连 mock 都不创建）。
