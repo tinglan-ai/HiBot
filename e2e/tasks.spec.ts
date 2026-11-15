@@ -43,8 +43,16 @@ async function launch(home: string, script: string) {
 
 // 打一行输出然后挂 60 秒：5 秒时转后台，输出还留着，方便验"进行中→停止"
 const longCommand = `node -e "console.log('started'); setTimeout(() => {}, 60000)"`;
-// 打一行输出后 10 秒自己退出：用来验"完成后进入已完成分组"
-const finishingCommand = `node -e "console.log('done-marker'); setTimeout(() => {}, 10000)"`;
+/**
+ * 打一行输出后 25 秒自己退出：用来验"完成后进入已完成分组"。
+ *
+ * 为什么不是 10 秒：这条用例断言的是"打开面板的瞬间还能看到它在进行中"，
+ * 而从命令转后台到徽标亮起本身就要约 10 秒（5 秒转后台 + 5 秒一次的任务轮询）。
+ * 10 秒的命令在这里刚好赶在断言之前跑完，用例变成靠"面板够快"才过——
+ * 面板只要慢几十毫秒就翻红，而失败点看上去和被测功能毫无关系。
+ * 25 秒给足了"进行中"的观察窗口，用例验的才是分组逻辑，不是面板打开速度。
+ */
+const finishingCommand = `node -e "console.log('done-marker'); setTimeout(() => {}, 25000)"`;
 
 test("任务中心：长命令进行中→停止→重启后历史仍在，旧输出明确不可读", async () => {
   test.setTimeout(180_000);

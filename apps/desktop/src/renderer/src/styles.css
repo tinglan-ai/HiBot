@@ -1056,6 +1056,30 @@ body {
   animation: settings-rise var(--dur-base) var(--ease-out-quint);
 }
 
+/*
+ * 懒加载面板的占位（Suspense fallback）。
+ *
+ * 尺寸刻意与真实面板一致：420px 宽、同样的内边距与圆角。面板真正挂上来时
+ * 遮罩和面板的几何位置不变，只有内容从「打开中…」换成表单——布局不跳一下，
+ * 用户不会觉得"点开之后界面抖了"。
+ *
+ * 不播 settings-fade / settings-rise：真正的面板挂上来时会再播一次，
+ * 连着播两遍看起来像闪了一下。占位只负责"我已经收到你的点击了"。
+ */
+.settings--loading {
+  animation: none;
+}
+
+.settings__panel--loading {
+  animation: none;
+  /* 与 .settings__panel 的 max-width 一致，且给一个最小高度，避免先出现一条细线再撑开 */
+  max-width: 420px;
+  min-height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 @keyframes settings-fade {
   from { opacity: 0; }
   to { opacity: 1; }
