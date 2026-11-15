@@ -267,6 +267,13 @@ describe("审批挂起与恢复", () => {
     const row = body.approvals.find((a) => a.id === approvalId);
     expect(row?.status).toBe("approved_once");
     expect(row?.resumeError, "必须明确告诉用户操作还没执行、为什么").toBeTruthy();
+    // 不能只活在内存里：落库后历史接口也查得到，用户关掉应用回来仍知道这件事没执行
+    expect(second.approvals.get(approvalId)?.resumeError).toBeTruthy();
+    const hist = await second.app.request("/v1/approvals/history", { headers: auth });
+    const histBody = (await hist.json()) as {
+      approvals: Array<{ id: string; resumeError?: string | null }>;
+    };
+    expect(histBody.approvals.find((a) => a.id === approvalId)?.resumeError).toContain("没能执行");
     expect(second.journal.getByApproval(approvalId), "断点保留，补好网关重启还能救").toBeDefined();
     expect(existsSync(target), "没有偷偷执行").toBe(true);
     second.db.close();

@@ -292,6 +292,9 @@ const requested = (): DomainEvent =>
     description: "运行命令：rmdir /s /q build",
     reason: "这条命令会递归删除，必须确认",
     argsPreview: '{"command":"rmdir /s /q build"}',
+    targetPath: null,
+    impact: "将在当前工作区 执行命令，可能修改工作区文件或访问网络",
+    highRisk: true,
     grantScope: null,
     expiresAt: 999,
   });

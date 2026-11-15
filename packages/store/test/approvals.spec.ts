@@ -96,6 +96,25 @@ describe("审批历史", () => {
   });
 });
 
+describe("resumeError（续跑失败）", () => {
+  it("写进库，可读回、可清除；待办查询能捞出已批准但没执行的断点", () => {
+    const { db, session, approvals } = setup();
+    const stuck = addApproval(approvals, session.id);
+    approvals.decide(stuck.id, "once");
+    approvals.setResumeError(stuck.id, "网关没了，操作尚未执行");
+
+    expect(approvals.get(stuck.id)?.resumeError).toBe("网关没了，操作尚未执行");
+    expect(approvals.listStuckResumes().map((a) => a.id)).toEqual([stuck.id]);
+    // 它不是待决：点不了批准，但必须单独捞出来给用户看
+    expect(approvals.listPendingAll()).toEqual([]);
+
+    approvals.setResumeError(stuck.id, null);
+    expect(approvals.get(stuck.id)?.resumeError).toBeNull();
+    expect(approvals.listStuckResumes()).toEqual([]);
+    db.close();
+  });
+});
+
 describe("expire（中断回合）", () => {
   it("只把 pending 转成 expired，已决定的不会被改写", () => {
     const { db, session, approvals } = setup();

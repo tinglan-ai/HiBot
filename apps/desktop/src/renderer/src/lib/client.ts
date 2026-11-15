@@ -166,8 +166,18 @@ export interface ApprovalView {
   description: string;
   reason: string;
   argsPreview: string;
+  /** 目标绝对路径；没有路径参数时为 null */
+  targetPath: string | null;
+  /** 影响面：用户点允许前必须看到这一句 */
+  impact: string;
+  /** 删除 / 命令 / 密钥文件 / 系统目录 */
+  highRisk: boolean;
   grantScope: "exact_args" | "command_text" | "path" | "host" | null;
   expiresAt: number;
+  /** 待办列表里才有：suspended 的卡要标"已挂起" */
+  status?: "pending" | "suspended" | "approved_once" | "approved_always" | "denied" | "expired" | undefined;
+  /** 上次续跑失败的原因（恢复不了的断点） */
+  resumeError?: string | null | undefined;
 }
 
 export interface MessageView {

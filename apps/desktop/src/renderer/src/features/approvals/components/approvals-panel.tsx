@@ -13,6 +13,7 @@ import {
 import { formatGrantExpiry } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+import { ApprovalCard, ApprovalFacts } from "./approval-card.js";
 
 /** 一次拉多少条已处理审批。50 条足够翻"上周它想动我什么"，再多面板自己就要滚很久 */
 const APPROVAL_HISTORY_LIMIT = 50;
@@ -136,49 +137,12 @@ export function ApprovalsPanel({
             ) : (
               <ul className="panel__list">
                 {pending.map((item) => (
+                  /*
+                    和会话底部共用同一张卡（ApprovalCard）：影响面、目标路径、复制按钮、
+                    挂起标记只有一份实现，不会出现"会话里看得到、面板里看不到"。
+                  */
                   <li className="pending" data-testid="pending-item" key={item.id}>
-                    {/*
-                      挂起 ≠ 正在跑：重启后这个回合停住了，用户点下去会从断点接着跑。
-                      不标出来的话，用户会以为"它还在那儿干活"，其实什么都没发生。
-                    */}
-                    {item.status === "suspended" ? (
-                      <span className="pending__suspended" data-testid="pending-suspended">
-                        已挂起 · 回合停在这里，决定后接着跑
-                      </span>
-                    ) : null}
-                    <div className="pending__desc">{item.description}</div>
-                    <div className="pending__reason">{item.reason}</div>
-                    {item.argsPreview ? (
-                      <details className="pending__args">
-                        <summary>看看参数</summary>
-                        <pre>{item.argsPreview}</pre>
-                      </details>
-                    ) : null}
-                    <div className="pending__actions">
-                      <button
-                        className="btn btn--ghost btn--sm"
-                        data-testid="pending-deny"
-                        onClick={() => onDecide(item.id, "deny")}
-                      >
-                        拒绝
-                      </button>
-                      <button
-                        className="btn btn--ghost btn--sm"
-                        data-testid="pending-once"
-                        onClick={() => onDecide(item.id, "once")}
-                      >
-                        允许这一次
-                      </button>
-                      {item.grantScope === null ? null : (
-                        <button
-                          className="btn btn--sm"
-                          data-testid="pending-always"
-                          onClick={() => onDecide(item.id, "always")}
-                        >
-                          总是允许
-                        </button>
-                      )}
-                    </div>
+                    <ApprovalCard approval={item} onDecide={onDecide} testIdPrefix="pending" embedded />
                   </li>
                 ))}
               </ul>
@@ -264,6 +228,12 @@ function ApprovalHistoryItem({ item }: { item: ApprovalSummary }): React.JSX.Ele
       </div>
       <div className="history__desc">{item.description}</div>
       <div className="history__reason">{item.reason}</div>
+      <ApprovalFacts approval={item} testIdPrefix="history" />
+      {item.resumeError ? (
+        <div className="history__resume-error" data-testid="history-resume-error">
+          上次续跑失败：{item.resumeError}
+        </div>
+      ) : null}
       {item.argsPreview ? (
         <details className="history__args">
           <summary>看看参数</summary>

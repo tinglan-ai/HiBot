@@ -1,5 +1,5 @@
 import type { DomainEvent } from "@hibot/protocol";
-import type { MessageView } from "../lib/client.js";
+import type { ApprovalView, MessageView } from "../lib/client.js";
 
 /**
  * 会话状态 + 事件折叠。
@@ -10,16 +10,7 @@ import type { MessageView } from "../lib/client.js";
  * - 同一 partId 的 delta 会重复到达（重连重放），必须幂等
  */
 
-/** 待用户决定的审批。存 reducer 里而不是组件 state，重连后能恢复。 */
-export interface ApprovalView {
-  id: string;
-  toolName: string;
-  description: string;
-  reason: string;
-  argsPreview: string;
-  grantScope: "exact_args" | "command_text" | "path" | "host" | null;
-  expiresAt: number;
-}
+export type { ApprovalView };
 
 export interface ChatState {
   messages: MessageView[];
@@ -253,6 +244,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
               description: e.description,
               reason: e.reason,
               argsPreview: e.argsPreview,
+              targetPath: e.targetPath,
+              impact: e.impact,
+              highRisk: e.highRisk,
               grantScope: e.grantScope,
               expiresAt: e.expiresAt,
             },
