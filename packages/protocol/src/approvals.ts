@@ -17,6 +17,17 @@ export const ApprovalSummary = z.object({
   /** 为什么要问："这条命令会递归删除" */
   reason: z.string(),
   argsPreview: z.string(),
+  /**
+   * 这次操作会动到的绝对路径（参数里的 path / cwd 解析而来）。
+   *
+   * 绝对路径才可复制、可核对：用户看到 "build" 没法判断是哪个 build。
+   * 参数里没有路径（比如只读命令）时为 null，不编造。
+   */
+  targetPath: z.string().nullable(),
+  /** 一句话说清后果："将删除该路径及其全部内容，无法撤销" */
+  impact: z.string(),
+  /** 删除 / 命令 / 密钥文件 / 系统目录：界面要标红 */
+  highRisk: z.boolean(),
   grantScope: z.enum(["exact_args", "command_text", "path", "host"]).nullable(),
   /**
    * suspended = 回合已经挂起（宿主重启过），决定之后会从断点续跑。

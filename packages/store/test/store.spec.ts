@@ -31,7 +31,10 @@ describe("迁移", () => {
   it("从空库迁到最新版本", () => {
     const result = migrate(db, MIGRATIONS);
     expect(result.from).toBe(0);
-    expect(result.to).toBe(migrationFiles.length);
+    // 版本号取文件名前缀，不是文件个数：并行开发会先预留 0011/0012 这类编号，
+    // 直接拿 length 比会在编号有空洞时误报。
+    const latestVersion = Math.max(...migrationFiles.map((f) => Number(f.slice(0, 4))));
+    expect(result.to).toBe(latestVersion);
     expect(result.applied).toEqual(migrationFiles);
   });
 

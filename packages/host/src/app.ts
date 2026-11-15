@@ -39,6 +39,7 @@ import {
   type RunTurnDeps,
 } from "./turn.js";
 import { parseMentions } from "./mentions.js";
+import { describeApproval } from "./approval-info.js";
 import { appendSystemMessage } from "./notices.js";
 import { rewritePersona } from "./persona-rewrite.js";
 import type {
@@ -273,11 +274,15 @@ function renderExport(input: {
 function toApprovalDto(
   row: ApprovalRow,
   agentName: string | null,
+  workspaceRoot: string,
   resumeError?: string | null,
 ): ApprovalSummary {
   return ApprovalSummary.parse({
     ...row,
     agentName,
+    // 影响面派生自落库的 argsRaw：历史记录没有原始参数之外的东西可依，
+    // 而 describeApproval 只返回路径与一句后果，不把参数内容带出去。
+    ...describeApproval(row.toolName, row.argsRaw, workspaceRoot),
     ...(resumeError !== undefined ? { resumeError } : {}),
   });
 }
@@ -357,12 +362,22 @@ export function buildApp(options: BuildAppOptions): Hono {
   const resuming = new Map<string, Promise<void>>();
 
   /**
-   * 启动时恢复不了的"已批准但未执行"断点：审批 id → 给用户看的原因。
+   * 启动时恢复不了的"已批准但未执行"断点，原因写在 approvals.resume_error 里。
    *
-   * 这些审批已经是终态，点不了第二次，但操作确实没执行。GET /v1/approvals 会把它们
-   * 连同 resumeError 一起返回，不能假装处理完了。
+   * 以前只放内存 Map，重启一次就丢；而这类审批最常见的成因恰恰是"重启后网关没了"。
+   * 现在由仓储持久化，GET /v1/approvals 从库里捞出来，跨重启还在。
    */
-  const stuckResumes = new Map<string, string>();
+  function rememberResumeError(approvalId: string, reason: string | null): void {
+    try {
+      approvals.setResumeError(approvalId, reason);
+    } catch (error) {
+      // 宿主正在关停/测试已关库时写失败不该把续跑的收尾也砸掉；日志留证据
+      logger.error("记录续跑失败原因失败", {
+        approvalId,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
   function awaitApproval(approvalId: string, signal: AbortSignal): Promise<"decided" | "aborted"> {
     return new Promise((resolve) => {
@@ -828,9 +843,6 @@ export function buildApp(options: BuildAppOptions): Hono {
     running.get(sessionId)?.abort();
     approvals.expireBySession(sessionId);
     journal.deleteBySession(sessionId);
-    for (const [approvalId] of stuckResumes) {
-      if (approvals.get(approvalId)?.sessionId === sessionId) stuckResumes.delete(approvalId);
-    }
   }
 
   /**
@@ -1487,20 +1499,18 @@ export function buildApp(options: BuildAppOptions): Hono {
     const rows = sessionId ? approvals.listPending(sessionId) : approvals.listPendingAll();
     // 待办卡也要写清"是谁想干"：群聊里多个 Bot 共用一个会话，用户得知道在批谁
     const names = new Map<string, string | null>();
-    const dtoOf = (row: ApprovalRow, resumeError?: string): ApprovalSummary => {
+    const dtoOf = (row: ApprovalRow, resumeError?: string | null): ApprovalSummary => {
       const name = approvalAgentName(row);
       names.set(row.sessionId, name);
-      return toApprovalDto(row, name, resumeError);
+      return toApprovalDto(row, name, options.workspaceRoot, resumeError ?? row.resumeError);
     };
     const list = rows.map((row) => dtoOf(row));
     // 已批准但续跑不起来的断点不是"等用户决定"，但也不能就这么消失：
     // 它带着 resumeError 混在待办里，用户才知道那件事还没执行、该去恢复什么。
-    for (const [approvalId, reason] of stuckResumes) {
-      if (rows.some((row) => row.id === approvalId)) continue;
-      const row = approvals.get(approvalId);
-      if (!row) continue;
+    for (const row of approvals.listStuckResumes()) {
+      if (rows.some((pending) => pending.id === row.id)) continue;
       if (sessionId !== undefined && row.sessionId !== sessionId) continue;
-      list.push(dtoOf(row, reason));
+      list.push(dtoOf(row));
     }
     return c.json({ approvals: list });
   });
@@ -1549,7 +1559,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     };
 
     return c.json({
-      approvals: rows.map((row) => toApprovalDto(row, nameOf(row))),
+      approvals: rows.map((row) => toApprovalDto(row, nameOf(row), options.workspaceRoot)),
     });
   });
 
@@ -1614,17 +1624,22 @@ export function buildApp(options: BuildAppOptions): Hono {
           model: plan.model,
           signal: controller.signal,
         });
+        // 这一趟跑通了：清掉上一次失败留下的红字。不清的话用户会一直以为还没执行。
+        rememberResumeError(row.approvalId, null);
       } catch (error) {
-        // 续跑失败不能静默：断点可能已经消费，用户必须知道它没跑完
+        // 续跑失败不能静默：断点可能已经消费，用户必须知道它没跑完。
+        // 原因落库，历史与待办都能如实显示，而不是只闪一下 console。
+        const message = error instanceof Error ? error.message : String(error);
+        rememberResumeError(row.approvalId, message);
         logger.error("回合续跑失败", {
           approvalId: row.approvalId,
           sessionId: row.sessionId,
-          detail: error instanceof Error ? error.message : String(error),
+          detail: message,
         });
         bus.emit({
           type: "error",
           code: "RESUME_FAILED",
-          message: `接上那段对话时出错了：${error instanceof Error ? error.message : String(error)}`,
+          message: `接上那段对话时出错了：${message}`,
           retryable: false,
         });
       } finally {
@@ -1646,7 +1661,7 @@ export function buildApp(options: BuildAppOptions): Hono {
    * 这是进程在"用户点完批准"和"工具真正执行"之间被杀留下的现场。不处理的话，
    * 审批是终态（点不了第二次），断点永远躺着，操作永远不执行。
    *
-   * 跑不起来的（Bot 被归档、网关没了）不删断点，记进 stuckResumes，
+   * 跑不起来的（Bot 被归档、网关没了）不删断点，把原因写进 approvals.resume_error，
    * 由 GET /v1/approvals 带 resumeError 如实告诉用户。
    */
   function recoverApprovedCheckpoints(sessionId?: string): void {
@@ -1683,7 +1698,7 @@ export function buildApp(options: BuildAppOptions): Hono {
 
       const blocker = resumeBlocker(row);
       if (blocker !== null) {
-        stuckResumes.set(
+        approvals.setResumeError(
           row.approvalId,
           blocker === "busy"
             ? "这个会话还在回复另一条消息，这个操作尚未执行。等它结束后重启应用会自动重试。"
@@ -1693,10 +1708,10 @@ export function buildApp(options: BuildAppOptions): Hono {
       }
       const started = resumeApproval(row, decision);
       if (started.ok) {
-        stuckResumes.delete(row.approvalId);
+        approvals.setResumeError(row.approvalId, null);
         logger.info("续跑已批准但未执行的断点", { approvalId: row.approvalId, sessionId: row.sessionId });
       } else {
-        stuckResumes.set(row.approvalId, started.message);
+        approvals.setResumeError(row.approvalId, started.message);
       }
     }
   }
@@ -1773,7 +1788,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     if (resumed === null || !resumed.ok) {
       // 极小概率的竞态：预检之后另一条消息抢到了 running。审批已是终态，断点留着，
       // 让 GET /v1/approvals 如实报“尚未执行”，而不是假装成功。
-      if (resumed !== null) stuckResumes.set(id, resumed.message);
+      if (resumed !== null) approvals.setResumeError(id, resumed.message);
       return c.json(
         makeProblem(resumed?.code === "busy" ? "CONFLICT" : "TASK_NOT_RESUMABLE", {
           detail: resumed?.message ?? "这条审批对应的回合已经接不上了。请重新发起操作。",

@@ -747,6 +747,92 @@ body {
   font-size: var(--text-xs);
 }
 
+/* 挂起标记：中性灰，不是告警——它只是"停住了"，没有出错 */
+.approval__suspended {
+  display: inline-block;
+  margin-top: var(--space-1);
+  padding: 1px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* 影响面：用户点允许前最该读的一行。高风险用坏色，并配文字标签（不只靠颜色） */
+.approval__impact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.approval__impact--high {
+  color: var(--color-bad-fg);
+}
+
+.approval__risk {
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+  font-weight: 600;
+}
+
+/* 目标路径一行：等宽字体 + 可复制；长路径换行而不是撑破卡片 */
+.approval__target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.approval__target-label {
+  color: var(--color-text-tertiary);
+}
+
+.approval__target-path {
+  min-width: 0;
+  flex: 1 1 240px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg, var(--n-200));
+  color: var(--color-text-primary);
+  word-break: break-all;
+}
+
+.approval__copy-status {
+  color: var(--color-text-tertiary);
+}
+
+.approval__copy-status--bad {
+  color: var(--color-bad-fg);
+}
+
+/* 续跑失败：这条操作没执行，必须比普通说明更醒目 */
+.approval__resume-error,
+.history__resume-error {
+  margin-top: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}
+
+/* 嵌在审批中心待办行里：外框由 .pending 提供，卡片自己不再画一层 */
+.approval--embedded {
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
 .approval__args {
   margin-top: var(--space-2);
   font-size: var(--text-xs);
@@ -1662,51 +1748,6 @@ body {
   border: 1px solid var(--color-warn-line);
   border-radius: var(--radius-md);
   background: var(--color-warn-bg);
-}
-
-.pending__desc {
-  color: var(--color-text-primary);
-  word-break: break-all;
-}
-
-/* 挂起标记：中性灰，不是告警——它只是"停住了"，没有出错 */
-.pending__suspended {
-  display: inline-block;
-  margin-bottom: var(--space-2);
-  padding: 1px 8px;
-  border-radius: var(--radius-full);
-  background: var(--color-hover);
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-}
-
-.pending__reason {
-  margin-top: var(--space-1);
-  font-size: var(--text-xs);
-  color: var(--color-text-secondary);
-}
-
-.pending__args {
-  margin-top: var(--space-2);
-  font-size: var(--text-xs);
-}
-
-.pending__args pre {
-  margin: var(--space-1) 0 0;
-  padding: var(--space-2);
-  max-height: 140px;
-  overflow: auto;
-  border-radius: var(--radius-sm);
-  background: var(--code-bg, var(--n-200));
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.pending__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
 }
 
 .grant {

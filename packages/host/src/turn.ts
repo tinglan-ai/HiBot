@@ -18,6 +18,7 @@ import type { ApprovalRow, ApprovalStatus, JournalRow, MessageRow } from "@hibot
 import type { ApprovalsRepo, AuditRepo, GrantsRepo, JournalRepo, MessagesRepo, SessionsRepo } from "./ports.js";
 import type { EventBus } from "./events.js";
 import type { Logger } from "./logger.js";
+import { describeApproval } from "./approval-info.js";
 
 export interface RunTurnInput {
   sessionId: string;
@@ -837,6 +838,9 @@ async function runOneTool(
 
   if (granted === null && decision.verdict === "ask") {
     const description = describeCall(tool.name, parsed.data);
+    // 影响面在"请求审批"这一刻算好，和参数一起发给卡片：
+    // 界面上不能只有一个工具名，用户得先知道这一下会动到什么。
+    const info = describeApproval(tool.name, call.arguments, deps.workspaceRoot);
     const approval = approvals.create({
       sessionId: ctx.sessionId,
       agentId: ctx.agentId,
@@ -860,6 +864,9 @@ async function runOneTool(
       // 卡片根本出不来，回合只能干等超时。截断在发送端做，完整理由已经落库。
       reason: decision.reason.slice(0, 200),
       argsPreview,
+      targetPath: info.targetPath,
+      impact: info.impact,
+      highRisk: info.highRisk,
       grantScope: approval.grantScope,
       expiresAt: approval.expiresAt,
     });

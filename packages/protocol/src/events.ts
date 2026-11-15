@@ -148,6 +148,12 @@ export const ApprovalRequested = z.object({
   /** 为什么触发审批："这条命令会递归删除" */
   reason: z.string().max(200),
   argsPreview: z.string().max(1000),
+  /** 目标绝对路径，卡片要显示且可复制；没有路径参数时为 null */
+  targetPath: z.string().max(1000).nullable(),
+  /** 影响面文案：用户点允许前必须知道后果。run_command 会拼绝对 cwd，留足长度 */
+  impact: z.string().max(1000),
+  /** 删除 / 命令 / 密钥文件 / 系统目录 */
+  highRisk: z.boolean(),
   /** 允许"记住"的粒度；null = 不提供记住按钮（密钥/递归删除/系统目录） */
   grantScope: z.enum(["exact_args", "command_text", "path", "host"]).nullable(),
   expiresAt: z.number().int(),

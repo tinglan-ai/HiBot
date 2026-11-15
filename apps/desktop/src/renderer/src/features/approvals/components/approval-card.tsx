@@ -1,55 +1,155 @@
+import { useState } from "react";
 import { type ApprovalView } from "../../../lib/client.js";
+import { copyText } from "../../../lib/clipboard.js";
 
 /**
  * 审批卡。这是产品的"闸门"：没有它，工具就等于把用户的电脑交出去。
  * 三类不显示"总是允许"：递归删除、系统目录、密钥读取（grantScope 为 null）。
+ *
+ * 卡片和审批中心的待办行共用这个组件（testIdPrefix 只影响测试选择器，不影响逻辑）：
+ * 待办里再复制一份按钮和文案，迟早会出现"会话里显示影响面、面板里不显示"的漂移。
  */
 export function ApprovalCard({
   approval,
   onDecide,
+  testIdPrefix = "approval",
+  embedded = false,
 }: {
   approval: ApprovalView;
   onDecide: (id: string, decision: "once" | "always" | "deny") => void;
+  /** 审批中心用 pending：保留原有 data-testid= pending-deny 等选择器 */
+  testIdPrefix?: string;
+  /** 嵌在待办列表里：去掉卡片自己的边框与底色，避免双层框 */
+  embedded?: boolean;
 }): React.JSX.Element {
+  // 终态的"续跑失败"也从待办接口返回（它还没执行），但不能再让用户点批准——
+  // 点了只会 409。这不是"按钮区变了"，是它本来就不该有按钮。
+  const decidable =
+    approval.status === undefined || approval.status === "pending" || approval.status === "suspended";
+
   return (
-    <div className="approval" data-testid="approval-card">
+    <div className={`approval${embedded ? " approval--embedded" : ""}`} data-testid={`${testIdPrefix}-card`}>
       <div className="approval__head">
         <span className="approval__dot" aria-hidden="true" />
         需要你确认
       </div>
+      {approval.status === "suspended" ? (
+        <span className="approval__suspended" data-testid={`${testIdPrefix}-suspended`}>
+          已挂起 · 回合停在这里，决定后接着跑
+        </span>
+      ) : null}
       <div className="approval__desc">{approval.description}</div>
       <div className="approval__reason">{approval.reason}</div>
+      <ApprovalFacts approval={approval} testIdPrefix={testIdPrefix} />
+      {approval.resumeError ? (
+        <div className="approval__resume-error" data-testid={`${testIdPrefix}-resume-error`}>
+          上次续跑失败：{approval.resumeError}
+        </div>
+      ) : null}
       {approval.argsPreview ? (
         <details className="approval__args">
           <summary>看看参数</summary>
           <pre>{approval.argsPreview}</pre>
         </details>
       ) : null}
-      <div className="approval__actions">
-        <button
-          className="btn btn--ghost"
-          data-testid="approval-deny"
-          onClick={() => onDecide(approval.id, "deny")}
-        >
-          拒绝
-        </button>
-        <button
-          className="btn btn--ghost"
-          data-testid="approval-once"
-          onClick={() => onDecide(approval.id, "once")}
-        >
-          允许这一次
-        </button>
-        {approval.grantScope ? (
+      {decidable ? (
+        <div className="approval__actions">
           <button
-            className="btn"
-            data-testid="approval-always"
-            onClick={() => onDecide(approval.id, "always")}
+            className="btn btn--ghost"
+            data-testid={`${testIdPrefix}-deny`}
+            onClick={() => onDecide(approval.id, "deny")}
           >
-            总是允许
+            拒绝
           </button>
+          <button
+            className="btn btn--ghost"
+            data-testid={`${testIdPrefix}-once`}
+            onClick={() => onDecide(approval.id, "once")}
+          >
+            允许这一次
+          </button>
+          {approval.grantScope ? (
+            <button
+              className="btn"
+              data-testid={`${testIdPrefix}-always`}
+              onClick={() => onDecide(approval.id, "always")}
+            >
+              总是允许
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 影响面 + 目标绝对路径。
+ *
+ * 历史行与待办卡都用它，保证"这条审批会动到什么"在不同页面是同一句话。
+ */
+export function ApprovalFacts({
+  approval,
+  testIdPrefix = "approval",
+}: {
+  approval: Pick<ApprovalView, "impact" | "highRisk" | "targetPath">;
+  testIdPrefix?: string;
+}): React.JSX.Element {
+  return (
+    <>
+      <div
+        className={`approval__impact${approval.highRisk ? " approval__impact--high" : ""}`}
+        data-testid={`${testIdPrefix}-impact`}
+      >
+        {approval.highRisk ? (
+          <span className="approval__risk" data-testid={`${testIdPrefix}-high-risk`}>
+            高风险
+          </span>
         ) : null}
+        <span>{approval.impact}</span>
       </div>
+      {approval.targetPath ? <ApprovalTargetPath path={approval.targetPath} testIdPrefix={testIdPrefix} /> : null}
+    </>
+  );
+}
+
+/** 目标路径单独一行，带复制按钮：绝对路径要能原样拿走，而不是让用户照着敲。 */
+function ApprovalTargetPath({
+  path,
+  testIdPrefix,
+}: {
+  path: string;
+  testIdPrefix: string;
+}): React.JSX.Element {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+
+  const copy = (): void => {
+    void copyText(path).then((ok) => setCopyState(ok ? "copied" : "failed"));
+  };
+
+  return (
+    <div className="approval__target">
+      <span className="approval__target-label">目标路径</span>
+      <code className="approval__target-path" data-testid={`${testIdPrefix}-target`}>
+        {path}
+      </code>
+      <button
+        type="button"
+        className="btn btn--ghost btn--sm"
+        data-testid={`${testIdPrefix}-copy`}
+        onClick={copy}
+      >
+        复制
+      </button>
+      {copyState === "idle" ? null : (
+        <span
+          className={`approval__copy-status${copyState === "failed" ? " approval__copy-status--bad" : ""}`}
+          role="status"
+          data-testid={`${testIdPrefix}-copy-status`}
+        >
+          {copyState === "copied" ? "已复制" : "复制失败，请手动选择路径"}
+        </span>
+      )}
     </div>
   );
 }

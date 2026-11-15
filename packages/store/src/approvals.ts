@@ -26,6 +26,13 @@ export interface ApprovalRow {
   createdAt: number;
   expiresAt: number;
   decidedAt: number | null;
+  /**
+   * 续跑失败的原因（HIB-061）。
+   *
+   * 只落在"已批准但没跑成"的审批上：进程重启后网关没了、Bot 被归档，或者续跑中途抛错。
+   * 不能把它留在内存里——用户下次打开应用时，正是最需要看到"那次操作其实没执行"的时候。
+   */
+  resumeError: string | null;
 }
 
 interface RawApproval {
@@ -43,6 +50,7 @@ interface RawApproval {
   created_at: number;
   expires_at: number;
   decided_at: number | null;
+  resume_error: string | null;
 }
 
 const toRow = (r: RawApproval): ApprovalRow => ({
@@ -60,6 +68,7 @@ const toRow = (r: RawApproval): ApprovalRow => ({
   createdAt: r.created_at,
   expiresAt: r.expires_at,
   decidedAt: r.decided_at,
+  resumeError: r.resume_error ?? null,
 });
 
 export interface GrantRow {
@@ -226,6 +235,28 @@ export function createApprovalsRepo(db: Db) {
         )
         .run(now, now);
       return Number(result.changes ?? 0);
+    },
+
+    /**
+     * 记下/清除续跑失败的原因。
+     *
+     * 写进库而不是只放内存，是因为失败最常见的场景恰恰是"进程刚重启、网关还没配好"：
+     * 用户关掉应用去修配置，回来时这条记录必须还在，否则他永远不知道那次批准没执行。
+     */
+    setResumeError(id: string, reason: string | null): void {
+      runStatement(db, "UPDATE approvals SET resume_error = ? WHERE id = ?", reason, id);
+    },
+
+    /**
+     * 已批准但续跑不起来的审批。
+     *
+     * 它们已经是终态（不能再点批准），但操作没执行，必须混进「需要你」让用户看见。
+     */
+    listStuckResumes(): ApprovalRow[] {
+      return allRows<RawApproval>(
+        db,
+        "SELECT * FROM approvals WHERE status IN ('approved_once', 'approved_always') AND resume_error IS NOT NULL ORDER BY created_at ASC",
+      ).map(toRow);
     },
 
     /** 待办包含 suspended：挂起也是"需要你"，只是那个回合停住了等着。 */

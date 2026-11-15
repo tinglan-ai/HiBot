@@ -1,3 +1,4 @@
+import { resolve as resolvePath } from "node:path";
 import { describe, expect, it } from "vitest";
 import { auth, createSession, makeHost } from "./helpers.js";
 
@@ -9,6 +10,10 @@ interface ApprovalDto {
   reason: string;
   argsPreview: string;
   status: string;
+  targetPath: string | null;
+  impact: string;
+  highRisk: boolean;
+  resumeError?: string | null;
   createdAt: number;
   expiresAt: number;
   decidedAt: number | null;
@@ -34,7 +39,7 @@ const baseInput = {
 
 describe("已处理审批", () => {
   it("拒绝过的操作留在历史里，且不把完整参数交给渲染器", async () => {
-    const { app, approvals, db } = makeHost();
+    const { app, approvals, db, workspaceRoot } = makeHost();
     const sessionId = await createSession(app);
     const created = approvals.create({
       ...baseInput,
@@ -54,10 +59,50 @@ describe("已处理审批", () => {
     expect(item?.description).toContain("keep.txt");
     expect(item?.decidedAt).toBeGreaterThan(0);
     expect(item?.agentName).toBe("HiBot");
+    expect(item?.targetPath).toBe(resolvePath(workspaceRoot, "keep.txt"));
+    expect(item?.impact).toBe("将删除该路径及其全部内容，无法撤销");
+    expect(item?.highRisk).toBe(true);
     // 白名单：argsRaw / fingerprint 不是界面需要的，绝不能跟着出去
     expect(text).not.toContain("sk-live-123");
     expect(text).not.toContain("argsRaw");
     expect(text).not.toContain("fp-demo");
+    db.close();
+  });
+
+  it("待办也带影响面与绝对路径，且不泄漏完整参数里的假密钥", async () => {
+    const { app, approvals, db, workspaceRoot } = makeHost();
+    const sessionId = await createSession(app);
+    approvals.create({
+      ...baseInput,
+      sessionId,
+      toolName: "run_command",
+      argsPreview: '{"command":"rm -rf build","cwd":"sub"}',
+      // 假密钥放在 argsRaw 里：影响面只该带路径与一句后果
+      argsRaw: '{"command":"rm -rf build","cwd":"sub","apiKey":"sk-live-pending"}',
+    });
+
+    const res = await app.request("/v1/approvals", { headers: auth });
+    const text = await res.text();
+    const list = (JSON.parse(text) as { approvals: ApprovalDto[] }).approvals;
+    const item = list[0];
+    expect(item?.targetPath).toBe(resolvePath(workspaceRoot, "sub"));
+    expect(item?.impact).toContain("执行命令");
+    expect(item?.highRisk).toBe(true);
+    expect(text).not.toContain("sk-live-pending");
+    expect(text).not.toContain("argsRaw");
+    db.close();
+  });
+
+  it("续跑失败原因写进库，历史接口带 resumeError", async () => {
+    const { app, approvals, db } = makeHost();
+    const sessionId = await createSession(app);
+    const created = approvals.create({ ...baseInput, sessionId });
+    approvals.decide(created.id, "once");
+    approvals.setResumeError(created.id, "操作已批准但没能执行：网关没了");
+
+    const list = await history(app);
+    expect(list[0]?.status).toBe("approved_once");
+    expect(list[0]?.resumeError).toContain("网关没了");
     db.close();
   });
 
