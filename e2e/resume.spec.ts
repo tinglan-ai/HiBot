@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
 import { electronArgs } from "./launch.js";
 
