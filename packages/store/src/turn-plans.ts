@@ -92,6 +92,20 @@ export function createTurnPlansRepo(db: Db) {
     },
 
     /**
+     * 某个会话里还没跑完的计划。
+     *
+     * 断点续跑跑完一只 Bot 之后要回来记账（见 host 的 markResumedInTurnPlan）：
+     * 只在这一条会话里找，不会把别的会话的计划误标成已完成。
+     */
+    listRunningBySession(sessionId: string): TurnPlanRow[] {
+      return allRows<RawTurnPlan>(
+        db,
+        "SELECT * FROM turn_plans WHERE session_id = ? AND status = 'running' ORDER BY created_at ASC, rowid ASC",
+        sessionId,
+      ).map(toRow);
+    },
+
+    /**
      * 一只参与者完整跑完这一轮。重复调用幂等（同一个 id 不会进两次）。
      *
      * 完成名单与状态同一条 UPDATE 写：两个参与者几乎同时完成时，
