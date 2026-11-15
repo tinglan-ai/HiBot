@@ -15,6 +15,7 @@ interface AgentDto {
   emoji: string;
   persona: string;
   model: string | null;
+  updatedAt: number;
   sessionId: string | null;
   lastActiveAt: number | null;
   archivedAt?: number | null;
@@ -105,6 +106,34 @@ describe("Bot 列表与创建", () => {
     expect(agent.name).toBe("老周");
     expect(agent.emoji).toBe("🧑‍💻");
     expect(agent.persona).toBe("爱较真");
+    db.close();
+  });
+
+  it("带 expectedUpdatedAt 的保存是 CAS：过期请求 409，且不会改掉别人的修改", async () => {
+    const { app, db } = makeHost();
+    const created = await app.request("/v1/agents", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "小周", persona: "旧人格" }),
+    });
+    const agent = ((await created.json()) as { agent: AgentDto }).agent;
+
+    const stale = await app.request(`/v1/agents/${agent.id}`, {
+      method: "PATCH",
+      headers: auth,
+      body: JSON.stringify({ name: "旧页面改的", expectedUpdatedAt: agent.updatedAt - 1 }),
+    });
+    expect(stale.status).toBe(409);
+    expect(((await stale.json()) as { detail: string }).detail).toContain("这个 Bot 刚在别处改过");
+    expect((await lister(app)).find((a) => a.id === agent.id)?.name).toBe("小周");
+
+    const ok = await app.request(`/v1/agents/${agent.id}`, {
+      method: "PATCH",
+      headers: auth,
+      body: JSON.stringify({ name: "新名字", expectedUpdatedAt: agent.updatedAt }),
+    });
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { agent: AgentDto }).agent.name).toBe("新名字");
     db.close();
   });
 

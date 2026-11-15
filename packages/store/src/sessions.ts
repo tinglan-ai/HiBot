@@ -188,5 +188,23 @@ export function createSessionsRepo(db: Db) {
     rename(id: string, title: string): void {
       runStatement(db, "UPDATE sessions SET title = ? WHERE id = ?", title, id);
     },
+
+    /**
+     * 只在会话还没名字时起名，返回是否真的写进去了。
+     *
+     * 用一条条件 UPDATE 而不是先读后写：手动改名和首条消息的自动标题可能并发到达，
+     * 读到空标题后写回时它可能已经被用户改过，先读后写会把刚起的名覆盖掉。
+     * 判定条件与 host 的"未命名"口径一致（NULL / 空白 / 「新对话」）。
+     * 同样不碰 updated_at：起名不是一次对话活跃。
+     */
+    renameIfUntitled(id: string, title: string): boolean {
+      const result = db
+        .prepare(
+          "UPDATE sessions SET title = ? WHERE id = ? AND (title IS NULL OR TRIM(title) = '' OR title = '新对话')",
+        )
+        .run(title, id);
+      // changes 是 BigInt 还是 number 取决于驱动，两种都收
+      return Number(result.changes) > 0;
+    },
   };
 }

@@ -54,6 +54,11 @@ export function BotFormModal({
   onAgentUpdated: (agent: AgentSummary) => void;
 }): React.JSX.Element {
   const editing = target.mode === "edit" ? target.agent : null;
+  /**
+   * 弹层里最新的 updatedAt。不能一直读 editing.updatedAt：回滚成功后主界面换的是列表项，
+   * target.agent 仍是打开时的快照，下一次保存会拿旧时间戳去撞乐观并发校验。
+   */
+  const [agentUpdatedAt, setAgentUpdatedAt] = useState(editing?.updatedAt ?? 0);
   /** 打开时的值。判断"有没有没保存的修改"要和它比，不能复用 dirty——改头像/档位不会置位 */
   const initialForm = useMemo<BotFormValues>(
     () =>
@@ -155,7 +160,7 @@ export function BotFormModal({
         providerId,
         model: modelOverride.trim() === "" ? null : modelOverride.trim(),
       };
-      onSaved(
+      const saved =
         editing === null
           ? await client.createAgent({
               ...result.payload,
@@ -167,8 +172,11 @@ export function BotFormModal({
               ...result.payload,
               persona: result.payload.persona ?? "",
               ...placement,
-            }),
-      );
+              // 用打开时（或上次回滚后）看到的版本做 CAS，期间别处改过就 409
+              expectedUpdatedAt: agentUpdatedAt,
+            });
+      if (editing !== null) setAgentUpdatedAt(saved.updatedAt);
+      onSaved(saved);
     } catch (error) {
       setStatus({ text: errorText(error), tone: "bad" });
     } finally {
@@ -197,8 +205,10 @@ export function BotFormModal({
     if (editing === null) return;
     setRestoringId(version.id);
     try {
-      const updated = await client.rollbackPersona(editing.id, version.id);
+      const updated = await client.rollbackPersona(editing.id, version.id, agentUpdatedAt);
       setForm((f) => ({ ...f, persona: updated.persona }));
+      // 回滚也会推进 updatedAt：记下来，紧接着的保存才不会拿着旧值撞 409
+      setAgentUpdatedAt(updated.updatedAt);
       onAgentUpdated(updated);
       setStatus({ text: "已恢复这一版人格", tone: "ok" });
       await loadVersions();

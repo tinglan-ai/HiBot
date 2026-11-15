@@ -70,6 +70,28 @@ describe("会话", () => {
     expect(renamed?.updatedAt).toBe(1_000);
     expect(sessions.list("agent-1").map((s) => s.id)).toEqual([recent.id, old.id]);
   });
+
+  it("renameIfUntitled 只填空标题：手动改名后并发到达的自动标题不能覆盖", () => {
+    migrate(db, MIGRATIONS);
+    const sessions = createSessionsRepo(db);
+    const manual = sessions.create({ agentId: "agent-1" });
+    // 固定 updated_at，顺带证明条件改名不会把会话顶到列表前面
+    db.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(1_000, manual.id);
+    sessions.rename(manual.id, "我手动改的名字");
+
+    expect(sessions.renameIfUntitled(manual.id, "迟到的首条消息")).toBe(false);
+    expect(sessions.get(manual.id)?.title).toBe("我手动改的名字");
+    expect(sessions.get(manual.id)?.updatedAt).toBe(1_000);
+
+    // 空标题与占位标题仍可被自动起名
+    const blank = sessions.create({ agentId: "agent-1" });
+    expect(sessions.renameIfUntitled(blank.id, "自动起的名字")).toBe(true);
+    expect(sessions.get(blank.id)?.title).toBe("自动起的名字");
+
+    const placeholder = sessions.create({ agentId: "agent-1", title: "新对话" });
+    expect(sessions.renameIfUntitled(placeholder.id, "也是自动起的")).toBe(true);
+    expect(sessions.get(placeholder.id)?.title).toBe("也是自动起的");
+  });
 });
 
 describe("消息", () => {

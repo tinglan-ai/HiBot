@@ -88,8 +88,8 @@ const APPROVAL_WAIT_MS = 60 * 60 * 1000;
 /** 自动标题最多取这么多字：够认出话题，又不至于把半条消息塞进列表 */
 const AUTO_TITLE_MAX_CHARS = 30;
 
-/** 会话没有标题时界面上的占位文案。自动标题遇到它就当"还没起名" */
-const UNTITLED_SESSION = "新对话";
+/** 乐观并发校验失败时的统一说法：用户能照着做的是"刷新"，不是理解 409 */
+const STALE_AGENT_DETAIL = "这个 Bot 刚在别处改过，刷新一下再改";
 
 /** 任务被清理后的统一说法（列表只留最近 20 个结束的 job） */
 const JOB_NOT_FOUND_DETAIL = "找不到这个后台任务，它可能已经结束并被清理了。";
@@ -551,6 +551,13 @@ export function buildApp(options: BuildAppOptions): Hono {
     try {
       const before = agents.get(id);
       if (!before) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot。" }), 404);
+      // 带 expectedUpdatedAt 才有 CAS：老客户端不传，行为与以前完全一样
+      if (
+        parsed.data.expectedUpdatedAt !== undefined &&
+        before.updatedAt !== parsed.data.expectedUpdatedAt
+      ) {
+        return c.json(makeProblem("CONFLICT", { detail: STALE_AGENT_DETAIL }), 409);
+      }
       const updated = agents.update(id, parsed.data);
       if (!updated) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot。" }), 404);
       // 只记"人格真的变了"的那一次：改名字不该在人格历史里占一格
@@ -591,6 +598,16 @@ export function buildApp(options: BuildAppOptions): Hono {
     const parsed = RollbackPersonaInput.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
       return c.json(makeProblem("VALIDATION_FAILED", { detail: "要给出要回滚到的版本号。" }), 400);
+    }
+    // 先读 before 再做版本校验：回滚要针对用户看到的那个版本的 Bot 做，
+    // 期间别处改过就拒绝，避免用一份过期快照覆盖掉别人刚保存的人格
+    const before = agents.get(id);
+    if (!before) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot。" }), 404);
+    if (
+      parsed.data.expectedUpdatedAt !== undefined &&
+      before.updatedAt !== parsed.data.expectedUpdatedAt
+    ) {
+      return c.json(makeProblem("CONFLICT", { detail: STALE_AGENT_DETAIL }), 409);
     }
     const personaVersion = personaVersions.get(id, parsed.data.versionId);
     if (!personaVersion) {
@@ -1096,12 +1113,11 @@ export function buildApp(options: BuildAppOptions): Hono {
     }
 
     // 第一条消息顺手当标题：列表里一排"新对话"时，用户只能靠逐个点进去认。
-    // 只填空标题——用户自己起过的名字，或上一次已经自动起过的，都不覆盖。
-    if (session.title === null || session.title.trim() === "" || session.title === UNTITLED_SESSION) {
-      const title = autoTitleFrom(parsed.data.text);
-      // 纯空白消息（" "）过得了 min(1)，给它一个空标题还不如不给
-      if (title !== "") sessions.rename(sessionId, title);
-    }
+    // 不能再先看上面那份 session 快照——它可能已经被并发的手动改名甩在后面；
+    // 条件 UPDATE 才能保证用户刚起的名不会被随后到达的首条消息覆盖。
+    const autoTitle = autoTitleFrom(parsed.data.text);
+    // 纯空白消息（" "）过得了 min(1)，给它一个空标题还不如不给
+    if (autoTitle !== "") sessions.renameIfUntitled(sessionId, autoTitle);
 
     const controller = new AbortController();
     running.set(sessionId, controller);
