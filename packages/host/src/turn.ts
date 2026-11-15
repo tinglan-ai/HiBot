@@ -11,10 +11,11 @@ import {
   toOpenAiTools,
   type JobService,
   type PermissionTier,
+  type ToolDefinition,
   type ToolResult,
 } from "@hibot/tools";
-import type { MessageRow } from "@hibot/store";
-import type { ApprovalsRepo, AuditRepo, GrantsRepo, MessagesRepo, SessionsRepo } from "./ports.js";
+import type { ApprovalRow, ApprovalStatus, JournalRow, MessageRow } from "@hibot/store";
+import type { ApprovalsRepo, AuditRepo, GrantsRepo, JournalRepo, MessagesRepo, SessionsRepo } from "./ports.js";
 import type { EventBus } from "./events.js";
 import type { Logger } from "./logger.js";
 
@@ -44,7 +45,7 @@ export interface AssistantTurnInput {
   sessionId: string;
   /** 这条回复的作者；null = 单聊里没记录作者的历史数据 */
   authorAgentId: string | null;
-  /** 作者名字：群聊历史里要给别的消息署名 */
+  /** 作者名字：群聊历史里要给别人署名 */
   authorName: string;
   /** 群聊参与者（含自己）；单聊不传。传了才给历史里的助手消息加「名字：」前缀 */
   groupParticipants?: ReadonlyArray<{ id: string; name: string }>;
@@ -63,6 +64,8 @@ export interface RunTurnDeps {
   approvals: ApprovalsRepo;
   grants: GrantsRepo;
   audit: AuditRepo;
+  /** 回合断点：等审批时把现场写进去，进程重启后靠它续跑 */
+  journal: JournalRepo;
   logger: Logger;
   jobs: JobService;
   bus: EventBus;
@@ -70,17 +73,17 @@ export interface RunTurnDeps {
   workspaceRoot: string;
   tier: PermissionTier;
   /**
-   * 等待用户对某条审批做决定。
+   * 等用户对某条审批动手。
    *
-   * ponytail: 现在是"回合内 await"，因为没有任务状态机（HIB-025）。
-   * 文档要求的 suspend/resume 版本等任务系统上线再换——届时这里会变成
-   * 返回 { kind: "suspended" } 而不是等一个 Promise。
+   * 只回答"用户动手了没有"，不回答"用户决定了什么"：真正生效的决定以库里的状态为准
+   * （见 readDecision）。两个并发的 decide 只有一个能过 CAS，被挡下的那一个如果
+   * 拿自己的决定值来执行，就会执行一个用户并没有做出的决定。
    */
-  awaitApproval: (
-    approvalId: string,
-    signal: AbortSignal,
-  ) => Promise<"once" | "always" | "deny" | "aborted">;
+  awaitApproval: (approvalId: string, signal: AbortSignal) => Promise<"decided" | "aborted">;
 }
+
+/** 用户对一条审批能做的三种决定。 */
+export type ApprovalDecision = "once" | "always" | "deny";
 
 /**
  * 同一 clientMessageId 重复提交。
@@ -101,6 +104,17 @@ const MAX_TOOL_ROUNDS = 8;
 /** 审批超时。交互对话 1h、后台任务 12h（《10-架构/04》§4.4）。 */
 const APPROVAL_TTL_MS = 60 * 60 * 1000;
 
+/** 续跑时重新收集"最近用过哪些工具"要看的历史条数。与历史接口的默认值一致。 */
+const RESUME_HISTORY_LIMIT = 30;
+
+/**
+ * 拒绝回灌给模型的话。
+ *
+ * 必须明确让它换办法：原样再试一次只会再弹一张卡，用户点第二次拒绝的概率极高，
+ * 而每次拒绝都烧一次模型调用。
+ */
+const DENIED_TOOL_RESULT = "用户拒绝了这个操作。不要重复同样的调用，换个方法或者先问清楚需求。";
+
 /** 存在 tool_call 片段里的 JSON。UI 按它渲染工具卡。 */
 interface ToolPart {
   toolName: string;
@@ -108,6 +122,51 @@ interface ToolPart {
   status: "running" | "ok" | "error" | "denied";
   summary?: string;
 }
+
+/**
+ * 一个回合运行期间的现场。
+ *
+ * 首跑时它由 runAssistantTurn 组装，续跑时由 resumeTurn 从 journal 还原成同一个形状——
+ * 两种入口共用 driveTurn，所以"断点续跑"和"当场跑完"走的是同一套执行路径。
+ */
+interface TurnState {
+  sessionId: string;
+  /** 这一轮的 assistant 消息：工具卡与正文都落在它身上，续跑时还是原来那条 */
+  messageId: string;
+  agentId: string | null;
+  authorName: string;
+  participants?: ReadonlyArray<{ id: string; name: string }>;
+  userText: string;
+  provider: LlmProvider;
+  model: string;
+  signal: AbortSignal;
+  chatMessages: ChatMessage[];
+  /** request_tools 累积解锁的工具名 */
+  requested: Set<string>;
+  /** 本会话最近用过的工具名：跨回合连续性靠它 */
+  recentTools: string[];
+  /** 还能再发几次模型请求。续跑时从断点里接着数 */
+  remainingRounds: number;
+  usage: { input: number; output: number; cached?: number };
+}
+
+/** 执行一次工具调用时的环境（与"这一轮"有关，与"这一次调用"无关）。 */
+interface ToolCallContext {
+  sessionId: string;
+  messageId: string;
+  agentId: string | null;
+  signal: AbortSignal;
+  /** 本轮实际投喂给模型的工具名，用于"未知工具"时给出可操作的提示 */
+  availableNames: readonly string[];
+}
+
+/**
+ * 一次工具调用的结局。
+ *
+ * suspended = 现场已经写进 journal，回合要停在这里等用户。它不是一个错误，
+ * 也不是"跳过这次调用"——决定一到就从同一个位置接着跑。
+ */
+type ToolCallOutcome = { kind: "done"; content: string } | { kind: "suspended" };
 
 /**
  * 执行一次对话回合。
@@ -214,30 +273,27 @@ export async function runAssistantTurn(
     },
   });
 
-  const signal = input.signal ?? new AbortController().signal;
-
   // 组装上下文：系统提示 + 最近历史（含刚写入的用户消息）
-  const history = messages.listBySession(input.sessionId, input.historyLimit ?? 30);
-
-  /**
-   * 这一轮投喂哪些工具（《10-架构/04》§2.15）。
-   *
-   * 每轮重算而不是开头算一次：request_tools 解锁后要立刻生效，
-   * run_command 转后台后 read_process_output 也要跟着出现。
-   */
-  const recentTools = collectRecentTools(history);
-  const requested = new Set<string>();
-  const buildTools = (): ReturnType<typeof selectToolsFor> =>
-    selectToolsFor({
-      text: input.userText,
-      tier: deps.tier,
-      hasLiveJobs: deps.jobs.list().some((job) => job.status === "running"),
-      recentTools,
-      requested: [...requested],
-    });
+  const history = messages.listBySession(input.sessionId, input.historyLimit ?? RESUME_HISTORY_LIMIT);
+  const state: TurnState = {
+    sessionId: input.sessionId,
+    messageId: assistant.id,
+    agentId: input.authorAgentId,
+    authorName: input.authorName,
+    ...(input.groupParticipants !== undefined ? { participants: input.groupParticipants } : {}),
+    userText: input.userText,
+    provider: input.provider,
+    model: input.model,
+    signal: input.signal ?? new AbortController().signal,
+    chatMessages: [],
+    requested: new Set<string>(),
+    recentTools: collectRecentTools(history),
+    remainingRounds: MAX_TOOL_ROUNDS,
+    usage: { input: 0, output: 0 },
+  };
 
   // 没投喂的工具不能留给模型瞎猜：明确告诉它"缺了哪些、怎么要"
-  const offered = new Set(buildTools().map((tool) => tool.name));
+  const offered = new Set(toolsFor(deps, state).map((tool) => tool.name));
   const withheld = listTools()
     .map((tool) => tool.name)
     .filter((name) => !offered.has(name));
@@ -247,7 +303,7 @@ export async function runAssistantTurn(
       : `\n\n这一轮没有直接提供这些工具：${withheld.join("、")}。需要用时先调用 ${REQUEST_TOOLS_NAME} 申请，下一轮就能用。`;
   const systemPrompt = `${input.systemPrompt ?? ""}${toolHint}`.trim();
 
-  const chatMessages: ChatMessage[] = [
+  state.chatMessages = [
     ...(systemPrompt ? [{ role: "system" as const, content: systemPrompt }] : []),
     ...history.map((m) => ({
       role: m.role,
@@ -255,140 +311,369 @@ export async function runAssistantTurn(
     })),
   ].filter((m) => m.content.length > 0);
 
-  // 累加器而不是可空对象：?/?? 在循环里的窄化会让 TS 退化成 never
-  let inTokens = 0;
-  let outTokens = 0;
-  let cachedTokens: number | undefined;
+  await driveTurn(deps, state);
+  return { assistantMessageId: assistant.id };
+}
 
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-    let textPartId: string | null = null;
-    let reasoningPartId: string | null = null;
-    let roundText = "";
-    const pending = new Map<number, { id: string; name: string; args: string }>();
+export interface ResumeTurnInput {
+  /** 续跑要重新解析一次模型：重启后用户可能换了网关 */
+  provider: LlmProvider;
+  model: string;
+  signal?: AbortSignal;
+}
 
-    for await (const event of untilAborted(
-      input.provider.chat({ model: input.model, messages: chatMessages, tools: toOpenAiTools(buildTools()), signal }),
-      signal,
-    )) {
-      switch (event.type) {
-        case "text_delta": {
-          if (!textPartId) {
-            textPartId = messages.appendPart({ messageId: assistant.id, kind: "text" }).id;
-          }
-          messages.appendToPart(textPartId, event.text);
-          roundText += event.text;
-          bus.emit({
-            type: "message.part.delta",
-            sessionId: input.sessionId,
-            messageId: assistant.id,
-            partId: textPartId,
-            kind: "text",
-            delta: event.text,
-          });
-          break;
-        }
-        case "reasoning_delta": {
-          if (!reasoningPartId) {
-            reasoningPartId = messages.appendPart({ messageId: assistant.id, kind: "reasoning" }).id;
-          }
-          messages.appendToPart(reasoningPartId, event.text);
-          bus.emit({
-            type: "message.part.delta",
-            sessionId: input.sessionId,
-            messageId: assistant.id,
-            partId: reasoningPartId,
-            kind: "reasoning",
-            delta: event.text,
-          });
-          break;
-        }
-        case "tool_call_start": {
-          pending.set(event.index, { id: event.id, name: event.name, args: "" });
-          break;
-        }
-        case "tool_call_delta": {
-          const slot = pending.get(event.index);
-          if (slot) slot.args += event.argumentsDelta;
-          break;
-        }
-        case "tool_call_end":
-          break;
-        case "usage":
-          inTokens += event.inputTokens;
-          outTokens += event.outputTokens;
-          if (event.cachedTokens !== undefined) cachedTokens = event.cachedTokens;
-          break;
-        case "error":
-          // 用户点了停止时 provider 也会以中止收场，那不是故障，别弹红字吓人
-          if (signal.aborted) break;
-          deps.logger.warn("模型返回错误", {
-            sessionId: input.sessionId,
-            code: event.code,
-            retryable: event.retryable,
-            detail: event.message,
-          });
-          bus.emit({
-            type: "error",
-            code: event.code,
-            message: event.message,
-            retryable: event.retryable,
-          });
-          break;
-        case "done":
-        default:
-          break;
-      }
+/**
+ * 从断点续跑一个挂起的回合（HIB-064）。
+ *
+ * 上下文、剩下的调用、剩下的轮数全部来自 journal，所以续跑看到的世界和当初挂起时
+ * 一模一样：模型不会因为"少了几条历史"而把已经做过的事再做一遍。
+ *
+ * 返回 null 表示没跑：审批还没落定（留着断点等用户下次决定），或者审批已经不在库里。
+ * 返回非 null 表示这一趟已经把断点消费掉并跑完了。
+ */
+export async function resumeTurn(
+  deps: RunTurnDeps,
+  journal: JournalRow,
+  decision: ApprovalDecision,
+  input: ResumeTurnInput,
+): Promise<{ assistantMessageId: string } | null> {
+  const approval = deps.approvals.get(journal.approvalId);
+  if (!approval) {
+    // 审批被删了（会话被清理）：断点没有可执行的东西，别留着一具尸体
+    deps.journal.delete(journal.id);
+    deps.logger.warn("断点对应的审批不在库里，断点作废", {
+      journalId: journal.id,
+      approvalId: journal.approvalId,
+    });
+    return null;
+  }
+
+  const stored = readDecision(approval.status);
+  if (stored === null) {
+    // 还没决定（或已过期）：断点留着，等用户下次点
+    deps.logger.warn("续跑时审批还没有决定，断点保留", {
+      journalId: journal.id,
+      approvalId: journal.approvalId,
+      status: approval.status,
+    });
+    return null;
+  }
+  if (stored !== decision) {
+    // 库里是权威：并发 decide 时被 CAS 挡下的那次会带着自己的决定值过来
+    deps.logger.warn("续跑时拿到的决定与库里不一致，以库里为准", {
+      approvalId: journal.approvalId,
+      passed: decision,
+      stored,
+    });
+  }
+
+  // 决定已经落定，断点被这一趟消费掉：先删再执行，同一个 approval 不可能被续跑两次
+  deps.journal.delete(journal.id);
+
+  const state: TurnState = {
+    sessionId: journal.sessionId,
+    messageId: journal.messageId,
+    agentId: journal.agentId,
+    authorName: journal.authorName,
+    ...(journal.participants !== null ? { participants: journal.participants } : {}),
+    userText: journal.userText,
+    provider: input.provider,
+    model: input.model,
+    signal: input.signal ?? new AbortController().signal,
+    // 快照的形状与 ChatMessage 一致，直接用：重新拼一遍反而会和挂起时的上下文漂移
+    chatMessages: [...journal.chatMessages],
+    requested: new Set(journal.requestedTools),
+    recentTools: collectRecentTools(deps.messages.listBySession(journal.sessionId, RESUME_HISTORY_LIMIT)),
+    remainingRounds: journal.remainingRounds,
+    // usage 不跨进程累加：重启前那几轮的数字没存进断点，如实只报续跑之后的
+    usage: { input: 0, output: 0 },
+  };
+
+  const calls: ToolCallPayload[] = [
+    { id: journal.toolCallId, name: journal.toolName, arguments: journal.arguments },
+    ...journal.pendingCalls,
+  ];
+  const ctx: ToolCallContext = {
+    sessionId: state.sessionId,
+    messageId: state.messageId,
+    agentId: state.agentId,
+    signal: state.signal,
+    availableNames: toolsFor(deps, state).map((tool) => tool.name),
+  };
+
+  for (let index = 0; index < calls.length; index += 1) {
+    const call = calls[index];
+    if (call === undefined) continue;
+    if (state.signal.aborted) break;
+    const outcome = await runOneTool(deps, ctx, call, {
+      // 第一条就是断点里那次调用：决定已经落定，不再问第二遍；
+      // 但复核、授权、执行、落库仍然走同一个函数（红线 8 的复核不能省）
+      ...(index === 0
+        ? { decided: { approval, decision: stored }, partId: journal.toolPartId }
+        : {}),
+      onAsk: (approvalId, partId) =>
+        writeCheckpoint(deps, state, {
+          approvalId,
+          partId,
+          call,
+          pendingCalls: calls.slice(index + 1),
+        }),
+    });
+    if (outcome.kind === "suspended") {
+      // 续跑路上又碰到一条新审批：断点已经重写，回合再次挂起
+      return { assistantMessageId: state.messageId };
     }
+    state.chatMessages.push({
+      role: "tool",
+      toolCallId: call.id,
+      content: toolResultContent(call, outcome.content, deps.tier, state.requested),
+    });
+  }
 
-    if (pending.size === 0 || signal.aborted) break;
+  // 这一轮的调用都回灌完了，接着跑外层的模型循环（remaining_rounds 继续递减）
+  await driveTurn(deps, state);
+  return { assistantMessageId: state.messageId };
+}
 
-    const calls: ToolCallPayload[] = [...pending.entries()]
-      .toSorted(([a], [b]) => a - b)
-      .map(([, c]) => ({ id: c.id, name: c.name, arguments: c.args }));
+/**
+ * 外层模型循环：流式拿回复 → 有工具调用就执行 → 把结果回灌 → 下一轮。
+ *
+ * 停在 suspended 时不发 message.completed：这条消息还没说完，续跑时才收尾。
+ */
+async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<void> {
+  while (state.remainingRounds > 0) {
+    if (state.signal.aborted) break;
+    state.remainingRounds -= 1;
 
-    // 必须先回传 assistant 的 tool_calls，再给 tool 结果；否则第二轮上下文不完整
-    chatMessages.push({ role: "assistant", content: roundText, toolCalls: calls });
+    const round = await streamRound(deps, state);
+    if (round.calls.length === 0 || state.signal.aborted) break;
 
-    // 这一轮模型能看到的工具名。execute 时用它给"未知工具"写准确提示
-    const availableNames = buildTools().map((tool) => tool.name);
-    for (const call of calls) {
-      if (signal.aborted) break;
-      const result = await runOneTool(
-        deps,
-        input.sessionId,
-        assistant.id,
-        input.authorAgentId,
-        call,
-        signal,
-        availableNames,
-      );
-      // request_tools 的"解锁"发生在下一轮的 buildTools()；这里把回执换成
-      // 本次申请的真实结果（能用 / 越权 / 不存在），否则模型会反复申请
-      const content =
-        call.name === REQUEST_TOOLS_NAME
-          ? unlockRequestedTools(call.arguments, deps.tier, requested)
-          : result.content;
-      chatMessages.push({ role: "tool", toolCallId: call.id, content });
+    // 必须先回传 assistant 的 tool_calls，再给 tool 结果；否则下一轮上下文不完整
+    state.chatMessages.push({ role: "assistant", content: round.text, toolCalls: round.calls });
+
+    const ctx: ToolCallContext = {
+      sessionId: state.sessionId,
+      messageId: state.messageId,
+      agentId: state.agentId,
+      signal: state.signal,
+      availableNames: toolsFor(deps, state).map((tool) => tool.name),
+    };
+
+    let suspended = false;
+    for (let index = 0; index < round.calls.length; index += 1) {
+      const call = round.calls[index];
+      if (call === undefined) continue;
+      if (state.signal.aborted) break;
+      const outcome = await runOneTool(deps, ctx, call, {
+        onAsk: (approvalId, partId) =>
+          writeCheckpoint(deps, state, {
+            approvalId,
+            partId,
+            call,
+            pendingCalls: round.calls.slice(index + 1),
+          }),
+      });
+      if (outcome.kind === "suspended") {
+        suspended = true;
+        break;
+      }
+      state.chatMessages.push({
+        role: "tool",
+        toolCallId: call.id,
+        content: toolResultContent(call, outcome.content, deps.tier, state.requested),
+      });
+    }
+    if (suspended) return;
+  }
+
+  finishTurn(deps, state);
+}
+
+/** 发一次模型请求，把流式事件写库并发出去；返回这一轮的正文与工具调用。 */
+async function streamRound(
+  deps: RunTurnDeps,
+  state: TurnState,
+): Promise<{ text: string; calls: ToolCallPayload[] }> {
+  const { messages, bus } = deps;
+  let textPartId: string | null = null;
+  let reasoningPartId: string | null = null;
+  let roundText = "";
+  const pending = new Map<number, { id: string; name: string; args: string }>();
+
+  for await (const event of untilAborted(
+    state.provider.chat({
+      model: state.model,
+      messages: state.chatMessages,
+      tools: toOpenAiTools(toolsFor(deps, state)),
+      signal: state.signal,
+    }),
+    state.signal,
+  )) {
+    switch (event.type) {
+      case "text_delta": {
+        if (!textPartId) {
+          textPartId = messages.appendPart({ messageId: state.messageId, kind: "text" }).id;
+        }
+        messages.appendToPart(textPartId, event.text);
+        roundText += event.text;
+        bus.emit({
+          type: "message.part.delta",
+          sessionId: state.sessionId,
+          messageId: state.messageId,
+          partId: textPartId,
+          kind: "text",
+          delta: event.text,
+        });
+        break;
+      }
+      case "reasoning_delta": {
+        if (!reasoningPartId) {
+          reasoningPartId = messages.appendPart({ messageId: state.messageId, kind: "reasoning" }).id;
+        }
+        messages.appendToPart(reasoningPartId, event.text);
+        bus.emit({
+          type: "message.part.delta",
+          sessionId: state.sessionId,
+          messageId: state.messageId,
+          partId: reasoningPartId,
+          kind: "reasoning",
+          delta: event.text,
+        });
+        break;
+      }
+      case "tool_call_start": {
+        pending.set(event.index, { id: event.id, name: event.name, args: "" });
+        break;
+      }
+      case "tool_call_delta": {
+        const slot = pending.get(event.index);
+        if (slot) slot.args += event.argumentsDelta;
+        break;
+      }
+      case "tool_call_end":
+        break;
+      case "usage":
+        state.usage.input += event.inputTokens;
+        state.usage.output += event.outputTokens;
+        if (event.cachedTokens !== undefined) state.usage.cached = event.cachedTokens;
+        break;
+      case "error":
+        // 用户点了停止时 provider 也会以中止收场，那不是故障，别弹红字吓人
+        if (state.signal.aborted) break;
+        deps.logger.warn("模型返回错误", {
+          sessionId: state.sessionId,
+          code: event.code,
+          retryable: event.retryable,
+          detail: event.message,
+        });
+        bus.emit({
+          type: "error",
+          code: event.code,
+          message: event.message,
+          retryable: event.retryable,
+        });
+        break;
+      case "done":
+      default:
+        break;
     }
   }
 
+  const calls = [...pending.entries()]
+    .toSorted(([a], [b]) => a - b)
+    .map(([, c]) => ({ id: c.id, name: c.name, arguments: c.args }));
+  return { text: roundText, calls };
+}
+
+/** 回合收尾：发 completed 并带上用量。 */
+function finishTurn(deps: RunTurnDeps, state: TurnState): void {
+  const { input, output, cached } = state.usage;
   const usage =
-    inTokens === 0 && outTokens === 0 && cachedTokens === undefined
+    input === 0 && output === 0 && cached === undefined
       ? null
       : {
-          inputTokens: inTokens,
-          outputTokens: outTokens,
-          ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+          inputTokens: input,
+          outputTokens: output,
+          ...(cached !== undefined ? { cachedTokens: cached } : {}),
         };
-
-  bus.emit({
+  deps.bus.emit({
     type: "message.completed",
-    sessionId: input.sessionId,
-    messageId: assistant.id,
+    sessionId: state.sessionId,
+    messageId: state.messageId,
     usage,
   });
+}
 
-  return { assistantMessageId: assistant.id };
+/**
+ * 把断点写进 journal。
+ *
+ * 必须在 await 用户之前调用：进程被杀时只有已经落库的东西还在，晚一步写就等于
+ * 把这一轮连同上下文一起丢掉。
+ */
+function writeCheckpoint(
+  deps: RunTurnDeps,
+  state: TurnState,
+  input: {
+    approvalId: string;
+    partId: string;
+    call: ToolCallPayload;
+    pendingCalls: readonly ToolCallPayload[];
+  },
+): void {
+  deps.journal.create({
+    sessionId: state.sessionId,
+    agentId: state.agentId,
+    messageId: state.messageId,
+    toolPartId: input.partId,
+    approvalId: input.approvalId,
+    toolCallId: input.call.id,
+    toolName: input.call.name,
+    arguments: input.call.arguments,
+    pendingCalls: input.pendingCalls,
+    chatMessages: state.chatMessages,
+    remainingRounds: state.remainingRounds,
+    userText: state.userText,
+    requestedTools: [...state.requested],
+    authorName: state.authorName,
+    participants: state.participants ?? null,
+  });
+}
+
+/** 库里的状态 → 这次调用该怎么走。pending/suspended/expired 都没有可执行的决定。 */
+function readDecision(status: ApprovalStatus): ApprovalDecision | null {
+  if (status === "approved_once") return "once";
+  if (status === "approved_always") return "always";
+  if (status === "denied") return "deny";
+  return null;
+}
+
+/** 这一轮投喂哪些工具（《10-架构/04》§2.15）。每轮重算：request_tools 解锁后要立刻生效。 */
+function toolsFor(
+  deps: RunTurnDeps,
+  state: Pick<TurnState, "userText" | "requested" | "recentTools">,
+): readonly ToolDefinition[] {
+  return selectToolsFor({
+    text: state.userText,
+    tier: deps.tier,
+    hasLiveJobs: deps.jobs.list().some((job) => job.status === "running"),
+    recentTools: state.recentTools,
+    requested: [...state.requested],
+  });
+}
+
+/**
+ * 回灌给模型的工具结果。
+ *
+ * request_tools 的"解锁"发生在下一轮的 toolsFor；这里把回执换成本次申请的真实结果
+ * （能用 / 越权 / 不存在），否则模型会反复申请。
+ */
+function toolResultContent(
+  call: ToolCallPayload,
+  content: string,
+  tier: PermissionTier,
+  requested: Set<string>,
+): string {
+  return call.name === REQUEST_TOOLS_NAME ? unlockRequestedTools(call.arguments, tier, requested) : content;
 }
 
 /**
@@ -397,15 +682,17 @@ export async function runAssistantTurn(
  */
 async function runOneTool(
   deps: RunTurnDeps,
-  sessionId: string,
-  messageId: string,
-  /** 发起这次调用的 Bot：审批与审计都要能回答"是谁想干的" */
-  agentId: string | null,
+  ctx: ToolCallContext,
   call: ToolCallPayload,
-  signal: AbortSignal,
-  /** 本回合这一轮实际投喂给模型的工具名。用于"未知工具"时给出可操作的提示 */
-  availableNames: readonly string[],
-): Promise<ToolResult> {
+  options: {
+    /** 续跑：决定已经落库，跳过问询直接复核/执行 */
+    decided?: { approval: ApprovalRow; decision: ApprovalDecision };
+    /** 续跑复用原来那张工具卡，不再新开一张 */
+    partId?: string;
+    /** 需要问用户时先写断点（在 await 之前调） */
+    onAsk: (approvalId: string, partId: string) => void;
+  },
+): Promise<ToolCallOutcome> {
   const { messages, approvals, grants, audit, bus } = deps;
   const argsPreview = previewArgs(call.arguments);
   const startedAt = Date.now();
@@ -418,15 +705,19 @@ async function runOneTool(
   let auditRuleId = "not.evaluated";
   let auditFingerprint = "";
 
-  const part = messages.appendPart({
-    messageId,
-    kind: "tool_call",
-    content: JSON.stringify({ toolName: call.name, argsPreview, status: "running" } satisfies ToolPart),
-  });
+  // 续跑时这一行卡片已经存在（挂起前就发过 tool.call.started），直接复用
+  const part =
+    options.partId === undefined
+      ? messages.appendPart({
+          messageId: ctx.messageId,
+          kind: "tool_call",
+          content: JSON.stringify({ toolName: call.name, argsPreview, status: "running" } satisfies ToolPart),
+        })
+      : { id: options.partId };
   bus.emit({
     type: "tool.call.started",
-    sessionId,
-    messageId,
+    sessionId: ctx.sessionId,
+    messageId: ctx.messageId,
     partId: part.id,
     toolName: call.name,
     argsPreview,
@@ -436,12 +727,12 @@ async function runOneTool(
     result: ToolResult,
     status: Exclude<ToolPart["status"], "running">,
     summary: string,
-  ): ToolResult => {
+  ): ToolCallOutcome => {
     const payload: ToolPart = { toolName: call.name, argsPreview, status, summary };
     messages.setPartContent(part.id, JSON.stringify(payload));
     audit.append({
-      sessionId,
-      messageId,
+      sessionId: ctx.sessionId,
+      messageId: ctx.messageId,
       toolName: call.name,
       argsPreview,
       fingerprint: auditFingerprint,
@@ -452,15 +743,15 @@ async function runOneTool(
     });
     bus.emit({
       type: "tool.call.finished",
-      sessionId,
-      messageId,
+      sessionId: ctx.sessionId,
+      messageId: ctx.messageId,
       partId: part.id,
       toolName: call.name,
       status,
       summary,
       truncated: result.truncated ?? false,
     });
-    return result;
+    return { kind: "done", content: result.content };
   };
 
   const tool = getTool(call.name);
@@ -468,7 +759,7 @@ async function runOneTool(
     return finish(
       {
         // 不要说"可用工具"全量清单：模型会照着它直接调，然后第二次撞墙
-        content: `没有名为「${call.name}」的工具。这一轮你能直接用：${availableNames.join("、")}。如果缺工具，先用 ${REQUEST_TOOLS_NAME} 申请。`,
+        content: `没有名为「${call.name}」的工具。这一轮你能直接用：${ctx.availableNames.join("、")}。如果缺工具，先用 ${REQUEST_TOOLS_NAME} 申请。`,
         isError: true,
       },
       "error",
@@ -512,11 +803,14 @@ async function runOneTool(
     );
   }
 
-  if (decision.verdict === "ask") {
+  /** 已经确定要执行这次调用的授权：续跑从库里拿，普通回合等用户点头。 */
+  let granted: { approval: ApprovalRow; decision: ApprovalDecision } | null = options.decided ?? null;
+
+  if (granted === null && decision.verdict === "ask") {
     const description = describeCall(tool.name, parsed.data);
     const approval = approvals.create({
-      sessionId,
-      agentId,
+      sessionId: ctx.sessionId,
+      agentId: ctx.agentId,
       toolName: tool.name,
       description,
       reason: decision.reason,
@@ -528,7 +822,7 @@ async function runOneTool(
     });
     bus.emit({
       type: "approval.requested",
-      sessionId,
+      sessionId: ctx.sessionId,
       approvalId: approval.id,
       toolName: tool.name,
       description,
@@ -540,26 +834,51 @@ async function runOneTool(
       expiresAt: approval.expiresAt,
     });
 
-    const verdict = await deps.awaitApproval(approval.id, signal);
+    // 断点必须在 await 之前落库：这一步之后进程随时可能被杀
+    options.onAsk(approval.id, part.id);
+
+    const verdict = await deps.awaitApproval(approval.id, ctx.signal);
+    // 决定已经落地，断点被消费掉；后面无论走哪条出口都不该再被续跑
+    deps.journal.deleteByApproval(approval.id);
 
     if (verdict === "aborted") {
       // 用户点的是"停止"，不是"拒绝"：历史里记超时，不伪造一次否决。
       // 界面只需要把卡移除，事件枚举没有 aborted，沿用 deny 的移除语义。
       approvals.expire(approval.id);
-      bus.emit({ type: "approval.resolved", sessionId, approvalId: approval.id, decision: "deny" });
+      bus.emit({ type: "approval.resolved", sessionId: ctx.sessionId, approvalId: approval.id, decision: "deny" });
       return finish({ content: "操作被用户中断了。", isError: true }, "denied", "已中断");
     }
 
-    // 路由已经把它落成终态了（CAS）；这里再调一次是幂等兜底，不会覆盖
-    approvals.decide(approval.id, verdict);
-
-    if (verdict === "deny") {
-      bus.emit({ type: "approval.resolved", sessionId, approvalId: approval.id, decision: verdict });
+    // 决定以库里为准：并发的两次 decide 只有一个真的生效
+    const stored = approvals.get(approval.id);
+    const decided = stored === undefined ? null : readDecision(stored.status);
+    if (stored === undefined || decided === null) {
+      /**
+       * 这里只有一种情况：等待超时，审批还没被任何人决定。
+       *
+       * 必须顺手把它转成 expired。不转的话它会一直挂在「需要你」里，
+       * 点下去只会拿到 409"对应的操作已经不在运行了"——一张永远点不动的红点。
+       * 断点上面已经删了，重启也救不回来，所以这里就是它该结束的地方。
+       */
+      approvals.expire(approval.id);
+      bus.emit({ type: "approval.resolved", sessionId: ctx.sessionId, approvalId: approval.id, decision: "deny" });
       return finish(
-        { content: "用户拒绝了这个操作。不要重复同样的调用，换个方法或者先问清楚需求。", isError: true },
+        {
+          content: "这条审批没有拿到决定（可能已超时），操作没有执行。需要的话请重新发起。",
+          isError: true,
+        },
         "denied",
-        "用户拒绝了",
+        "审批超时",
       );
+    }
+    granted = { approval: stored, decision: decided };
+  }
+
+  if (granted !== null) {
+    const { approval } = granted;
+    if (granted.decision === "deny") {
+      bus.emit({ type: "approval.resolved", sessionId: ctx.sessionId, approvalId: approval.id, decision: "deny" });
+      return finish({ content: DENIED_TOOL_RESULT, isError: true }, "denied", "用户拒绝了");
     }
 
     // 红线 8（《10-架构/04》§7）：批准到执行之间可能隔了几秒也可能隔了几小时，
@@ -572,7 +891,12 @@ async function runOneTool(
     if (recheck.verdict === "deny" || (recheck.verdict === "ask" && recheck.ruleId !== decision.ruleId)) {
       auditVerdict = "deny";
       auditRuleId = "recheck.failed";
-      bus.emit({ type: "approval.resolved", sessionId, approvalId: approval.id, decision: verdict });
+      bus.emit({
+        type: "approval.resolved",
+        sessionId: ctx.sessionId,
+        approvalId: approval.id,
+        decision: granted.decision,
+      });
       return finish(
         {
           content: `执行前的复核没通过，操作已取消：${recheck.reason}。请重新发起，让用户确认新的情况。`,
@@ -585,7 +909,7 @@ async function runOneTool(
 
     // 复核通过才落授权，并且仍然在 approval.resolved 之前：
     // 界面收到事件会立刻重拉授权列表，晚一步就会显示"点了总是允许却没有"。
-    if (verdict === "always" && approval.grantScope) {
+    if (granted.decision === "always" && approval.grantScope) {
       grants.add({
         fingerprint: fp,
         toolName: tool.name,
@@ -593,21 +917,22 @@ async function runOneTool(
         ttlMs: grantTtl(approval.grantScope),
       });
     }
-    bus.emit({ type: "approval.resolved", sessionId, approvalId: approval.id, decision: verdict });
+    bus.emit({
+      type: "approval.resolved",
+      sessionId: ctx.sessionId,
+      approvalId: approval.id,
+      decision: granted.decision,
+    });
   }
 
   try {
     const result = await tool.execute(parsed.data, {
       workspaceRoot: deps.workspaceRoot,
       tier: deps.tier,
-      signal,
+      signal: ctx.signal,
       jobs: deps.jobs,
     });
-    return finish(
-      result,
-      result.isError ? "error" : "ok",
-      summarize(result),
-    );
+    return finish(result, result.isError ? "error" : "ok", summarize(result));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return finish({ content: `工具执行失败：${message}`, isError: true }, "error", "执行失败");

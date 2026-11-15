@@ -6,6 +6,7 @@ import {
   createApprovalsRepo,
   createAuditRepo,
   createGrantsRepo,
+  createJournalRepo,
   createMessagesRepo,
   createPersonaRepo,
   createSessionsRepo,
@@ -106,10 +107,11 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const grants = createGrantsRepo(db);
   const audit = createAuditRepo(db);
   const personaVersions = createPersonaRepo(db);
-  approvals.expireStale();
-  // 上一个进程的等待者已经不存在了：这些 pending 永远等不到人决定，直接标超时。
-  // 不这么做，重启后「需要你」会挂着一个点不动的红点。
-  approvals.expireAllPending();
+  // 回合断点：等审批时落现场，重启后靠它续跑（HIB-064）
+  const journal = createJournalRepo(db);
+  // 上一个进程的等待者已经不存在了，但"等待者没了"不等于"这个回合没救了"：
+  // 有断点的转 suspended，决定一到就从断点续跑；没断点的才真的只能标超时。
+  approvals.reclaimPending();
   grants.purgeExpired();
   const bus = createEventBus();
 
@@ -137,6 +139,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     approvals,
     grants,
     audit,
+    journal,
     logger,
     jobs,
     ...(injected ? { provider: injected } : {}),

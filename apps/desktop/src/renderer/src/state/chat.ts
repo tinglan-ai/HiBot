@@ -156,9 +156,20 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           ...state,
           lastSeq: e.seq,
           streamingId: e.messageId,
-          messages: state.messages.map((m) =>
-            m.id === e.messageId ? { ...m, parts: [...m.parts, { id: e.partId, kind: "tool_call", content: payload }] } : m,
-          ),
+          messages: state.messages.map((m) => {
+            if (m.id !== e.messageId) return m;
+            /**
+             * 同一个片段重复开始就更新，不再加一张卡。
+             *
+             * 两种真实路径都会走到这里：断点续跑会复用挂起前那张卡（同一个 partId），
+             * 断线重连后会重放一段已收到的事件。追加的话用户会看到两张一模一样的"运行中"，
+             * 其中一张永远不结束。
+             */
+            if (m.parts.some((p) => p.id === e.partId)) {
+              return { ...m, parts: m.parts.map((p) => (p.id === e.partId ? { ...p, content: payload } : p)) };
+            }
+            return { ...m, parts: [...m.parts, { id: e.partId, kind: "tool_call", content: payload }] };
+          }),
         };
       }
 

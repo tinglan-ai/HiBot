@@ -18,6 +18,14 @@ export {
   type AuditVerdict,
 } from "./audit.js";
 export { createAgentsRepo, type AgentRow, type AgentTier } from "./agents.js";
+export {
+  createJournalRepo,
+  type ChatMessageSnapshot,
+  type JournalInput,
+  type JournalRow,
+  type ParticipantSnapshot,
+  type ToolCallSnapshot,
+} from "./journal.js";
 export { createPersonaRepo, type PersonaVersionRow } from "./persona.js";
 export { newId } from "./ids.js";
 export { createSessionsRepo, type SessionRow } from "./sessions.js";

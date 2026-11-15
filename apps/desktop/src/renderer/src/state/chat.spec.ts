@@ -308,6 +308,23 @@ describe("审批与工具卡", () => {
     expect(card?.summary).toBe("用户拒绝了");
     expect(card?.argsPreview).toContain("echo hi");
   });
+
+  it("同一片段重复开始只更新那一张卡，不再加一张（断点续跑 / 事件重放）", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: created("m8", "assistant") });
+    const started = ev("tool.call.started", {
+      sessionId: "s1",
+      messageId: "m8",
+      partId: "tc-dup",
+      toolName: "delete_path",
+      argsPreview: '{"path":"a.txt"}',
+    });
+    state = chatReducer(state, { type: "event", event: started });
+    // 续跑时宿主复用同一个 partId 重新发一次 started
+    state = chatReducer(state, { type: "event", event: started });
+
+    expect(state.messages[0]?.parts).toHaveLength(1);
+    expect(parseToolCard(state.messages[0]!.parts[0]!.content)?.status).toBe("running");
+  });
 });
 describe("工具卡参数给人看", () => {
   it("命令直接摊开，不显示 JSON 外壳", () => {

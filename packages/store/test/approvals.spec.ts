@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createApprovalsRepo, type ApprovalRow } from "../src/approvals.js";
+import { createJournalRepo } from "../src/journal.js";
 import { openDb, type Db } from "../src/db.js";
 import { defaultMigrationsDir } from "../src/index.js";
 import { migrate } from "../src/migrate.js";
@@ -112,23 +113,81 @@ describe("expire（中断回合）", () => {
   });
 });
 
-describe("expireAllPending（进程启动清理）", () => {
-  it("把所有 pending 转成 expired，已经决定的不动", () => {
+/** 造一条断点：只有 approvalId 与被测行为有关，其余字段给最小可用值 */
+function addJournal(
+  journal: ReturnType<typeof createJournalRepo>,
+  sessionId: string,
+  approvalId: string,
+  messageId: string,
+): void {
+  journal.create({
+    sessionId,
+    agentId: null,
+    messageId,
+    toolPartId: "part-1",
+    approvalId,
+    toolCallId: "call-1",
+    toolName: "fs.write",
+    arguments: "{}",
+    pendingCalls: [],
+    chatMessages: [{ role: "user", content: "写个文件" }],
+    remainingRounds: 3,
+    userText: "写个文件",
+    requestedTools: [],
+    authorName: "HiBot",
+    participants: null,
+  });
+}
+
+describe("reclaimPending（进程启动清理）", () => {
+  it("有断点的转 suspended，没断点的转 expired，已经决定的不动", () => {
     const { db, session, approvals } = setup();
-    const a = addApproval(approvals, session.id);
-    const b = addApproval(approvals, session.id, { toolName: "fs.read" });
+    const journal = createJournalRepo(db);
+    const resumable = addApproval(approvals, session.id);
+    const orphan = addApproval(approvals, session.id, { toolName: "fs.read" });
     const decided = addApproval(approvals, session.id, { toolName: "shell.run" });
     approvals.decide(decided.id, "deny");
+    addJournal(journal, session.id, resumable.id, "msg-1");
 
     // 启动时 unique 的时间戳：用户能在历史里看到"这一条是上一个进程留下的"
-    expect(approvals.expireAllPending(12_345)).toBe(2);
-    expect(approvals.get(a.id)?.status).toBe("expired");
-    expect(approvals.get(a.id)?.decidedAt).toBe(12_345);
-    expect(approvals.get(b.id)?.status).toBe("expired");
+    const result = approvals.reclaimPending(12_345);
+    expect(result).toEqual({ suspended: 1, expired: 1 });
+    expect(approvals.get(resumable.id)?.status, "有断点就能续跑，不能判死").toBe("suspended");
+    expect(approvals.get(orphan.id)?.status).toBe("expired");
+    expect(approvals.get(orphan.id)?.decidedAt).toBe(12_345);
     expect(approvals.get(decided.id)?.status, "已经决定过的不能被改写").toBe("denied");
+    expect(journal.getByApproval(resumable.id), "续跑还要用这个断点，不能删").toBeDefined();
 
-    // 再跑一次没有可清理的：启动流程可能因为崩溃重入
-    expect(approvals.expireAllPending()).toBe(0);
+    // 再跑一次什么都不做：启动流程可能因为崩溃重入，挂起的不该被反复计数
+    expect(approvals.reclaimPending()).toEqual({ suspended: 0, expired: 0 });
+    db.close();
+  });
+
+  it("过期的一律 expired，哪怕有断点——重启不延长审批有效期", () => {
+    const { db, session, approvals } = setup();
+    const journal = createJournalRepo(db);
+    const stale = addApproval(approvals, session.id, { ttlMs: -1 });
+    addJournal(journal, session.id, stale.id, "msg-1");
+
+    expect(approvals.reclaimPending().expired).toBe(1);
+    expect(approvals.get(stale.id)?.status).toBe("expired");
+    expect(journal.getByApproval(stale.id), "续不回来的断点不能留着招第二次执行").toBeUndefined();
+    db.close();
+  });
+
+  it("挂起的审批决定后要能进历史，不能还挂在待办里", () => {
+    const { db, session, approvals } = setup();
+    const journal = createJournalRepo(db);
+    const suspended = addApproval(approvals, session.id);
+    addJournal(journal, session.id, suspended.id, "msg-1");
+    approvals.reclaimPending();
+
+    expect(approvals.listPendingAll().map((a) => a.id)).toContain(suspended.id);
+    expect(approvals.listHistoryAll().map((a) => a.id)).not.toContain(suspended.id);
+
+    expect(approvals.decide(suspended.id, "once")?.status).toBe("approved_once");
+    expect(approvals.listPendingAll()).toEqual([]);
+    expect(approvals.listHistoryAll().map((a) => a.id)).toEqual([suspended.id]);
     db.close();
   });
 });

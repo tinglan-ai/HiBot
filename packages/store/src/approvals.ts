@@ -1,7 +1,13 @@
 import { allRows, getRow, runStatement, type Db } from "./db.js";
 import { newId } from "./ids.js";
 
-export type ApprovalStatus = "pending" | "approved_once" | "approved_always" | "denied" | "expired";
+/**
+ * 待决有两种：pending（等用户当场点头）与 suspended（回合已挂起，断点在 turn_journal 里）。
+ *
+ * 分开是因为重启后的界面要说实话：pending 表示"那个回合还活着"，suspended 表示
+ * "回合停住了，决定之后能接着跑"。两者在待办列表里都要出现——用户眼里都是"需要你"。
+ */
+export type ApprovalStatus = "pending" | "suspended" | "approved_once" | "approved_always" | "denied" | "expired";
 export type GrantScope = "exact_args" | "command_text" | "path" | "host";
 
 export interface ApprovalRow {
@@ -122,17 +128,23 @@ export function createApprovalsRepo(db: Db) {
       return raw ? toRow(raw) : undefined;
     },
 
-    /** 幂等：已经是终态的审批再决定一次直接返回现状（《10-架构/04》§4.5）。 */
+    /**
+     * 幂等：已经是终态的审批再决定一次直接返回现状（《10-架构/04》§4.5）。
+     *
+     * 起点可以是 pending 或 suspended：suspended 是"重启后回合挂起、等这个决定"的状态，
+     * 用户点的还是同一张卡。CAS 条件写成 IN (...) 而不是先查后改——两个并发的
+     * decide 只有一个能把状态从待决改成终态。
+     */
     decide(id: string, decision: "once" | "always" | "deny"): ApprovalRow | undefined {
       const current = this.get(id);
       if (!current) return undefined;
-      if (current.status !== "pending") return current;
+      if (current.status !== "pending" && current.status !== "suspended") return current;
 
       const status: ApprovalStatus =
         decision === "once" ? "approved_once" : decision === "always" ? "approved_always" : "denied";
       runStatement(
         db,
-        "UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
+        "UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status IN ('pending', 'suspended')",
         status,
         Date.now(),
         id,
@@ -148,37 +160,62 @@ export function createApprovalsRepo(db: Db) {
      */
     expire(id: string, now = Date.now()): boolean {
       const result = db
-        .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'")
+        .prepare(
+          "UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status IN ('pending', 'suspended')",
+        )
         .run(now, id);
       return Number(result.changes ?? 0) > 0;
     },
 
     /**
-     * 进程启动时把上一进程留下的 pending 全部转 expired。
+     * 启动时给上一进程留下的待决审批归类（HIB-064）。
      *
-     * 审批的"等待者"是一个内存里的 Promise：进程一死，那个回合就没了。
-     * 这些行如果留在 pending，界面会一直显示"等你决定"，点下去只会拿到 409——
-     * 用户被一个永远处理不掉的红点吊着。诚实的做法是标记超时，让它在历史里留痕。
+     * 以前是一律转 expired，理由是"等待者随进程没了"。有了回合断点之后这句话
+     * 只对一半：有断点的审批能续跑，把它标成超时等于让用户看着一条能救回来的待办死掉。
+     * 所以分成三类：
+     * - 过期的一律 expired（有效期不因为重启而延长，US-021）
+     * - 有断点的 → suspended，界面照常显示"需要你"，决定之后续跑
+     * - 没断点的 → expired，等待者确实没了，点下去只会 409
+     *
+     * 顺带清掉断点对应审批已经不在待决状态的行：那种断点永远续不回来，
+     * 留着只会让下次启动多扫一遍。
      */
-    expireAllPending(now = Date.now()): number {
-      const result = db
-        .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE status = 'pending'")
-        .run(now);
-      return Number(result.changes ?? 0);
+    reclaimPending(now = Date.now()): { suspended: number; expired: number } {
+      const expired = this.expireStale(now);
+      runStatement(
+        db,
+        "DELETE FROM turn_journal WHERE approval_id NOT IN (SELECT id FROM approvals WHERE status IN ('pending', 'suspended'))",
+      );
+      const suspended = Number(
+        db
+          .prepare(
+            "UPDATE approvals SET status = 'suspended' WHERE status = 'pending' AND id IN (SELECT approval_id FROM turn_journal)",
+          )
+          .run().changes ?? 0,
+      );
+      const orphans = Number(
+        db
+          .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE status = 'pending'")
+          .run(now).changes ?? 0,
+      );
+      return { suspended, expired: expired + orphans };
     },
 
-    /** 过期的待决审批转 expired。启动时与每次查询前各跑一次。 */
+    /** 过期的待决审批转 expired（含挂起的：挂起不等于永不过期）。启动时与每次查询前各跑一次。 */
     expireStale(now = Date.now()): number {
       const result = db
-        .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE status = 'pending' AND expires_at <= ?")
+        .prepare(
+          "UPDATE approvals SET status = 'expired', decided_at = ? WHERE status IN ('pending', 'suspended') AND expires_at <= ?",
+        )
         .run(now, now);
       return Number(result.changes ?? 0);
     },
 
+    /** 待办包含 suspended：挂起也是"需要你"，只是那个回合停住了等着。 */
     listPending(sessionId: string): ApprovalRow[] {
       return allRows<RawApproval>(
         db,
-        "SELECT * FROM approvals WHERE session_id = ? AND status = 'pending' ORDER BY created_at ASC",
+        "SELECT * FROM approvals WHERE session_id = ? AND status IN ('pending', 'suspended') ORDER BY created_at ASC",
         sessionId,
       ).map(toRow);
     },
@@ -187,18 +224,19 @@ export function createApprovalsRepo(db: Db) {
     listPendingAll(): ApprovalRow[] {
       return allRows<RawApproval>(
         db,
-        "SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at ASC",
+        "SELECT * FROM approvals WHERE status IN ('pending', 'suspended') ORDER BY created_at ASC",
       ).map(toRow);
     },
 
     /**
-     * 审批历史（跨会话）。只收终态：pending 还在等用户决定，混进"已处理"列表只会越看越乱。
+     * 审批历史（跨会话）。只收终态：pending/suspended 还在等用户决定，
+     * 混进"已处理"列表只会越看越乱。
      * decided_at 可能撞在同一毫秒（过期清理与手动决定同毫秒发生），rowid DESC 兜底让顺序可复现。
      */
     listHistoryAll(limit = 50): ApprovalRow[] {
       return allRows<RawApproval>(
         db,
-        "SELECT * FROM approvals WHERE status != 'pending' ORDER BY decided_at DESC, rowid DESC LIMIT ?",
+        "SELECT * FROM approvals WHERE status NOT IN ('pending', 'suspended') ORDER BY decided_at DESC, rowid DESC LIMIT ?",
         limit,
       ).map(toRow);
     },

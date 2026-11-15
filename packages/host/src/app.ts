@@ -19,18 +19,25 @@ import {
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
-import type { AgentRow, ApprovalRow, MessageRow, PartRow, SessionRow } from "@hibot/store";
+import type { AgentRow, ApprovalRow, JournalRow, MessageRow, PartRow, SessionRow } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import type { EventBus } from "./events.js";
 import type { ModelRuntime } from "./model-runtime.js";
 import type { Logger } from "./logger.js";
-import { DuplicateMessageError, appendUserMessage, runAssistantTurn } from "./turn.js";
+import {
+  DuplicateMessageError,
+  appendUserMessage,
+  resumeTurn,
+  runAssistantTurn,
+  type RunTurnDeps,
+} from "./turn.js";
 import { parseMentions } from "./mentions.js";
 import type {
   AgentsRepo,
   ApprovalsRepo,
   AuditRepo,
   GrantsRepo,
+  JournalRepo,
   MessagesRepo,
   PersonaRepo,
   SessionsRepo,
@@ -47,6 +54,8 @@ export interface BuildAppOptions {
   grants: GrantsRepo;
   /** 每次工具调用都写一行，只追加不修改（《10-架构/04》§7 红线 3） */
   audit: AuditRepo;
+  /** 回合断点：重启后靠它把挂起的回合接着跑完（HIB-064） */
+  journal: JournalRepo;
   /** 显式注入的 provider（测试 / E2E / 强制 mock）。给了就永远用它，不再看用户配置 */
   provider?: LlmProvider;
   defaultModel: string;
@@ -247,6 +256,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     approvals,
     grants,
     audit,
+    journal,
     defaultModel,
     model,
     logger,
@@ -289,18 +299,24 @@ export function buildApp(options: BuildAppOptions): Hono {
   }
   const app = new Hono();
 
-  /** 正在等用户决定的审批：id → resolve 函数。决定后由 decide 路由唤醒。 */
-  const waiters = new Map<string, (v: "once" | "always" | "deny" | "aborted") => void>();
+  /**
+   * 正在等用户决定的审批：id → 唤醒函数。
+   *
+   * 只负责"叫醒回合"，不传递决定值：并发的两次 decide 只有一次能过 CAS，
+   * 被挡下的那次如果把自己的决定值递过去，回合就会执行一个用户没做过的决定。
+   * 决定值一律由回合自己从库里读（turn.ts 的 readDecision）。
+   */
+  const waiters = new Map<string, () => void>();
 
   /** 正在跑的回合：会话 id → 取消器。用户点"停止"时中断，信号会一路传到命令执行。 */
   const running = new Map<string, AbortController>();
 
-  function awaitApproval(
-    approvalId: string,
-    signal: AbortSignal,
-  ): Promise<"once" | "always" | "deny" | "aborted"> {
+  /** 正在续跑的断点：审批 id → 那一趟的 Promise。同一个审批只允许一趟在跑。 */
+  const resuming = new Map<string, Promise<void>>();
+
+  function awaitApproval(approvalId: string, signal: AbortSignal): Promise<"decided" | "aborted"> {
     return new Promise((resolve) => {
-      const settle = (v: "once" | "always" | "deny" | "aborted"): void => {
+      const settle = (v: "decided" | "aborted"): void => {
         if (!waiters.has(approvalId)) return;
         waiters.delete(approvalId);
         clearTimeout(timer);
@@ -308,13 +324,48 @@ export function buildApp(options: BuildAppOptions): Hono {
       };
       const timer = setTimeout(() => {
         approvals.expireStale();
-        settle("deny");
+        settle("decided");
       }, APPROVAL_WAIT_MS);
-      waiters.set(approvalId, settle);
+      waiters.set(approvalId, () => settle("decided"));
       // 中断不是"用户拒绝"：交给上层把审批记成超时，而不是伪造一次否决
       if (signal.aborted) settle("aborted");
       else signal.addEventListener("abort", () => settle("aborted"), { once: true });
     });
+  }
+
+  /**
+   * 一个回合要用的依赖。首跑与续跑都从这里拿，免得两处各拼一份、慢慢漂开。
+   * tier 是"这一次实际生效的档位"（Bot 档位只能更严，见《10-架构/04》§3.1）。
+   */
+  function turnDeps(tier: PermissionTier): RunTurnDeps {
+    return {
+      sessions,
+      messages,
+      approvals,
+      grants,
+      audit,
+      journal,
+      logger,
+      jobs,
+      bus,
+      workspaceRoot: options.workspaceRoot,
+      tier,
+      awaitApproval,
+    };
+  }
+
+  /**
+   * 断点续跑要的模型与档位。返回 null 表示这个断点已经跑不起来了
+   * （Bot 被归档、或网关没配），调用方必须明确告诉用户，而不是假装成功。
+   */
+  function planResume(row: JournalRow): { provider: LlmProvider; model: string; tier: PermissionTier } | null {
+    const agent = row.agentId === null ? null : agents.get(row.agentId);
+    if (row.agentId !== null && agent === null) return null;
+    const resolved = pickModel(agent ?? undefined);
+    if (resolved === null) return null;
+    const tier: PermissionTier =
+      agent === null || tierRank(agent.tier) >= tierRank(options.tier) ? options.tier : agent.tier;
+    return { provider: resolved.provider, model: resolved.model, tier };
   }
 
   app.use(`${API_PREFIX}/*`, async (c, next) => {
@@ -1016,19 +1067,7 @@ export function buildApp(options: BuildAppOptions): Hono {
           tierRank(agent.tier) < tierRank(options.tier) ? agent.tier : options.tier;
 
         const { assistantMessageId } = await runAssistantTurn(
-          {
-            sessions,
-            messages,
-            approvals,
-            grants,
-            audit,
-            logger,
-            jobs,
-            bus,
-            workspaceRoot: options.workspaceRoot,
-            tier: effectiveTier,
-            awaitApproval,
-          },
+          turnDeps(effectiveTier),
           {
             sessionId,
             authorAgentId: agent.id,
@@ -1309,7 +1348,65 @@ export function buildApp(options: BuildAppOptions): Hono {
   });
 
   /**
+   * 从断点续跑一条已决定的审批（HIB-064）。
+   *
+   * 返回 undefined 表示"这趟没跑"：没有断点，或者断点已经跑不起来了（Bot 被归档、
+   * 网关没了）。调用方必须把后者如实告诉用户——最坏的一种谎是回 200 然后什么都不做。
+   *
+   * 同一个审批只允许一趟在跑：resuming 里存着那一趟的 Promise，后来的调用直接复用它。
+   * 光靠"先删断点"不够——删与执行之间还有窗口，两个请求能同时走到执行那一步。
+   */
+  function resumeApproval(
+    row: JournalRow,
+    decision: "once" | "always" | "deny",
+  ): Promise<void> | undefined {
+    const existing = resuming.get(row.approvalId);
+    if (existing !== undefined) return existing;
+
+    const plan = planResume(row);
+    if (plan === null) return undefined;
+
+    // 续跑也是一次回合：用户点「停止」必须能停掉它，否则一个跑歪的续跑只能等它自己结束
+    const controller = new AbortController();
+    running.set(row.sessionId, controller);
+
+    const run = (async () => {
+      try {
+        await resumeTurn(turnDeps(plan.tier), row, decision, {
+          provider: plan.provider,
+          model: plan.model,
+          signal: controller.signal,
+        });
+      } catch (error) {
+        // 续跑失败不能静默：这一趟已经消费了断点，用户必须知道它没跑完
+        logger.error("回合续跑失败", {
+          approvalId: row.approvalId,
+          sessionId: row.sessionId,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+        bus.emit({
+          type: "error",
+          code: "RESUME_FAILED",
+          message: `接上那段对话时出错了：${error instanceof Error ? error.message : String(error)}`,
+          retryable: false,
+        });
+      } finally {
+        resuming.delete(row.approvalId);
+        // 只删自己那个：期间用户可能已经开始了一个新回合
+        if (running.get(row.sessionId) === controller) running.delete(row.sessionId);
+      }
+    })();
+    resuming.set(row.approvalId, run);
+    return run;
+  }
+
+  /**
    * 审批决定。这是唯一能放行工具的入口，所以幂等与状态校验都在这里做。
+   *
+   * 出口有三条：
+   * - 回合还活着（有内存等待者）：落终态 → 叫醒它，回合自己从库里读决定
+   * - 回合挂起了（有断点、没等待者）：落终态 → 从断点续跑
+   * - 两者都没有：等不到人也没人能续，标超时并明确拒绝
    */
   app.post(`${API_PREFIX}/approvals/:id/decide`, async (c) => {
     const id = c.req.param("id");
@@ -1320,7 +1417,8 @@ export function buildApp(options: BuildAppOptions): Hono {
 
     const approval = approvals.get(id);
     if (!approval) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这条审批。" }), 404);
-    if (approval.status !== "pending") {
+    // suspended 也是"等你决定"：它是重启后挂起的回合，用户的动作没有区别
+    if (approval.status !== "pending" && approval.status !== "suspended") {
       return c.json(makeProblem("APPROVAL_ALREADY_DECIDED", { detail: "这条审批已经处理过了。" }), 409);
     }
     if (Date.now() > approval.expiresAt) {
@@ -1329,8 +1427,10 @@ export function buildApp(options: BuildAppOptions): Hono {
     }
 
     const waiter = waiters.get(id);
-    if (!waiter) {
-      // 应用重启后审批记录还在，但等待它的回合没了。标记过期而不是假装答应。
+    // 有等待者 = 回合还活着；没等待者但有断点 = 回合挂起了。两条路都要能走通
+    const checkpoint = waiter === undefined ? journal.getByApproval(id) : undefined;
+    if (waiter === undefined && checkpoint === undefined) {
+      // 既没等待者也没断点：这个回合确实没了，标记超时而不是假装答应
       approvals.expireStale();
       return c.json(
         makeProblem("APPROVAL_EXPIRED", { detail: "这条审批对应的操作已经不在运行了。" }),
@@ -1338,15 +1438,31 @@ export function buildApp(options: BuildAppOptions): Hono {
       );
     }
 
-    // 先把状态落到终态，再唤醒回合：两个同时到达的 decide 只有一个能过 CAS（WHERE status='pending'），
-    // 否则用户会看到两次"成功"，实际只有一次生效。turn 里那次 decide 变成幂等 no-op。
+    // 先把状态落到终态，再唤醒/续跑：两个同时到达的 decide 只有一个能过 CAS，
+    // 否则用户会看到两次"成功"，实际只有一次生效。CAS 覆盖 pending 与 suspended。
     const decided = approvals.decide(id, parsed.data.decision);
-    if (!decided || decided.status === "pending") {
+    if (!decided || decided.status === "pending" || decided.status === "suspended") {
       return c.json(makeProblem("APPROVAL_ALREADY_DECIDED", { detail: "这条审批已经被处理过了。" }), 409);
     }
 
-    waiter(parsed.data.decision);
-    return c.json({ approvalId: id, decision: parsed.data.decision });
+    if (waiter !== undefined) {
+      waiter();
+      return c.json({ approvalId: id, decision: parsed.data.decision });
+    }
+
+    // 挂起的回合：从断点接着跑。这里不 await 整趟——续跑可能很长（模型要重新请求），
+    // 让 HTTP 一直挂着，用户点完按钮后界面会以为网络卡了。事件会通过 SSE 推过去。
+    const resumed = checkpoint === undefined ? undefined : resumeApproval(checkpoint, parsed.data.decision);
+    if (resumed === undefined) {
+      return c.json(
+        makeProblem("TASK_NOT_RESUMABLE", {
+          detail: "这条审批对应的回合已经接不上了（Bot 被归档或网关没了）。请重新发起操作。",
+        }),
+        409,
+      );
+    }
+
+    return c.json({ approvalId: id, decision: parsed.data.decision, resumed: true });
   });
 
   return app;

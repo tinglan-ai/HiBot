@@ -1,0 +1,95 @@
+import { useState } from "react";
+import type {
+  AgentSummary,
+} from "@hibot/protocol";
+import { formatArchivedAt } from "../../../lib/time.js";
+import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+
+/**
+ * 「已归档」弹层。
+ *
+ * 归档是软删，所以这里不是回收站：不提供"永久删除"，只有"请回来"。
+ * 名字撞车时宿主会回 409，把那句话原样显示出来——要不要改名只有用户知道。
+ */
+export function ArchivedPanel({
+  agents,
+  onClose,
+  onRestore,
+}: {
+  agents: AgentSummary[];
+  onClose: () => void;
+  /** 成功返回 null，失败返回给用户看的人话；错误留在面板里而不是全局 toast */
+  onRestore: (agentId: string) => Promise<string | null>;
+}): React.JSX.Element {
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+  const now = Date.now();
+
+  async function restore(agentId: string): Promise<void> {
+    setBusyId(agentId);
+    const failure = await onRestore(agentId);
+    setBusyId(null);
+    // 成功就把面板收掉：左栏已经能看到它回来了，面板再压在上面只是挡路
+    if (failure === null) onClose();
+    else setError(failure);
+  }
+
+  return (
+    <div className="settings" data-testid="archived-backdrop" onClick={onClose}>
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="settings__panel settings__panel--archived"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="archived-title"
+        data-testid="archived-panel"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={keepFocusInside}
+      >
+        <h2 className="settings__title" id="archived-title">
+          已归档
+        </h2>
+        <p className="settings__intro">归档只是收起来，聊天记录一条没少。恢复之后接着聊。</p>
+
+        {error === null ? null : (
+          <div className="settings__status settings__status--bad" role="alert" data-testid="archived-error">
+            {error}
+          </div>
+        )}
+
+        {agents.length === 0 ? (
+          <p className="panel__empty">还没有归档的 Bot。归档后它的聊天记录会留着，随时能请回来。</p>
+        ) : (
+          <ul className="panel__list">
+            {agents.map((agent) => (
+              <li className="archived" data-testid="archived-item" key={agent.id}>
+                <span className="archived__emoji" aria-hidden="true">
+                  {agent.emoji}
+                </span>
+                <span className="archived__name">{agent.name}</span>
+                <span className="archived__meta">{formatArchivedAt(agent.archivedAt ?? null, now)}</span>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => void restore(agent.id)}
+                  disabled={busyId === agent.id}
+                  data-testid="archived-restore"
+                >
+                  {busyId === agent.id ? "恢复中…" : "恢复"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <div className="settings__actions">
+          <button className="btn btn--ghost" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

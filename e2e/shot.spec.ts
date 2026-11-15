@@ -114,6 +114,8 @@ test("截图：Bot 设置与人格历史 @shot", async () => {
     await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
 
     await win.locator("[data-testid=bot-edit]").click();
+    // 人格历史默认收起；这张图要展示"历史里有版本可回滚"，所以先展开
+    await win.locator("[data-testid=persona-history] summary").click();
     await expect(win.locator("[data-testid=persona-version]").first()).toBeVisible({ timeout: 10_000 });
     await win.waitForTimeout(250);
     await win.screenshot({ path: resolve(__dirname, "../.tmp/bot-settings.png") });
@@ -340,5 +342,78 @@ test("截图：网关列表与群成员 @shot", async () => {
     } catch {
       /* 交给系统清理 */
     }
+  }
+});
+test("截图：人格分项填写与 @ 联想 @shot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-persona-"));
+  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+  const app = await electron.launch({
+    args: [appRoot],
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+
+    // 先存一段"老人格"（没有四个标准标题）：切到分项视图时，它应该整段落在"你是谁"里
+    await win.locator("[data-testid=bot-edit]").click();
+    await win.locator("[data-testid=bot-persona]").fill("你是小林，跨境电商文案。说话简短，先给结论。改稿前先读原文。");
+    await win.locator("[data-testid=bot-save]").click();
+    await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
+
+    await win.locator("[data-testid=bot-edit]").click();
+    await win.locator("[data-testid=persona-view-form]").click();
+    await expect(win.locator("[data-testid=persona-field-who]")).toHaveValue(/小林/);
+    // 四栏在面板下半段：不滚过去，截图只能拍到第一栏的标签，看不出这是四个框
+    await win.locator("[data-testid=persona-field-avoid]").scrollIntoViewIfNeeded();
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/persona-form.png") });
+
+    // 分项视图改一格：其余段落必须原样保留
+    await win.locator("[data-testid=persona-field-style]").fill("先给结论，一句废话都不要。");
+    // 改过就要能看 diff：这是文档 §5.1 的硬要求
+    const diff = win.locator("[data-testid=persona-diff]");
+    await expect(diff).toBeVisible();
+    await diff.locator("summary").click();
+    // 只列改动行：原"风格"栏是空的，改完多出标题与那一句，所以至少有一条 + 与零条 −
+    expect(await diff.locator(".persona-diff-line--add").count()).toBeGreaterThan(0);
+    await expect(diff.locator(".persona-diff-line--del")).toHaveCount(0);
+    await diff.scrollIntoViewIfNeeded();
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/persona-diff.png") });
+
+    await win.locator("[data-testid=persona-view-markdown]").click();
+    await expect(win.locator("[data-testid=bot-persona]")).toHaveValue(/一句废话都不要/);
+    await expect(win.locator("[data-testid=bot-persona]")).toHaveValue(/改稿前先读原文/);
+    // 改过就是脏的：取消要先确认放弃，别让这张图把草稿带进后面的步骤
+    await win.locator("[data-testid=bot-cancel]").click();
+    await win.locator("[data-testid=bot-confirm-ok]").click();
+    await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
+
+    // @ 联想：建两个同事，群里打 @ 就能看到名字
+    await win.locator("[data-testid=bot-new]").click();
+    await win.locator("[data-testid=bot-name]").fill("小周");
+    await win.locator("[data-testid=bot-save]").click();
+    await expect(win.locator("[data-testid=current-bot]")).toContainText("小周", { timeout: 10_000 });
+    await win.locator("[data-testid=open-sessions]").click();
+    await win.locator("[data-testid=session-new-group]").click();
+    await win.locator("[data-testid=group-member]").first().check();
+    await win.locator("[data-testid=group-create]").click();
+    await expect(win.locator("[data-testid=group-panel]")).toHaveCount(0, { timeout: 10_000 });
+
+    await win.locator("[data-testid=composer]").fill("这个方案 @");
+    await expect(win.locator("[data-testid=mention-list]")).toBeVisible();
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/mention-list.png") });
+
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/mention-list-dark.png") });
+  } finally {
+    await app.close();
+    rmSync(home, { recursive: true, force: true });
   }
 });

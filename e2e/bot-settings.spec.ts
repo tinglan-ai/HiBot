@@ -154,6 +154,8 @@ test("人格改过之后能回滚到上一版", async () => {
 
     // 历史里至少两版：初始空人格 + 第一版 + 第二版
     await session.edit();
+    // 历史默认收起（它不该占首屏），要看版本先展开
+    await win.locator("[data-testid=persona-history] summary").click();
     const items = win.locator("[data-testid=persona-version]");
     await expect(items.first()).toBeVisible({ timeout: 10_000 });
     expect(await items.count()).toBeGreaterThanOrEqual(2);

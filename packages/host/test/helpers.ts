@@ -1,11 +1,13 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Db } from "@hibot/store";
 import {
   createAgentsRepo,
   createApprovalsRepo,
   createAuditRepo,
   createGrantsRepo,
+  createJournalRepo,
   createMessagesRepo,
   createPersonaRepo,
   createSessionsRepo,
@@ -34,11 +36,18 @@ export interface HostOptions {
   dataDir?: string;
   /** 自定义模型运行时（指向假网关时用） */
   modelRuntime?: ModelRuntime;
+  /**
+   * 复用已有的库而不是新开一份。
+   *
+   * 只有"模拟重启"用得上：新进程读的是同一个库文件，内存里那些等待者与取消器
+   * 才是真正消失的东西。不传就每次一份干净的内存库。
+   */
+  db?: Db;
 }
 
 /** 一套完整装配，测试只关心自己那部分。 */
 export function makeHost(options: HostOptions = {}) {
-  const db = openDb(":memory:");
+  const db = options.db ?? openDb(":memory:");
   migrate(db, defaultMigrationsDir());
   const sessions = createSessionsRepo(db);
   const agents = createAgentsRepo(db);
@@ -48,6 +57,7 @@ export function makeHost(options: HostOptions = {}) {
   const grants = createGrantsRepo(db);
   const audit = createAuditRepo(db);
   const personaVersions = createPersonaRepo(db);
+  const journal = createJournalRepo(db);
   const bus = createEventBus({ heartbeatMs: 60_000 });
   const workspaceRoot = options.workspaceRoot ?? mkdtempSync(join(tmpdir(), "hibot-ws-"));
   const dataDir = options.dataDir ?? workspaceRoot;
@@ -70,6 +80,7 @@ export function makeHost(options: HostOptions = {}) {
     approvals,
     grants,
     audit,
+    journal,
     ...(options.provider === null ? {} : { provider: options.provider ?? createMockProvider() }),
     defaultModel: "mock-model",
     dbVersion: schemaVersion(db),
@@ -90,6 +101,7 @@ export function makeHost(options: HostOptions = {}) {
     grants,
     audit,
     personaVersions,
+    journal,
     model,
     secrets,
     logger,

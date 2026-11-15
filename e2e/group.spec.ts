@@ -185,3 +185,42 @@ test("群聊重启后还在，另一个参与者也能找到它", async () => {
     cleanup(home);
   }
 });
+test("群聊里打 @ 就有名字可选，选完发出去只有那个人回", async () => {
+  const session = await openApp();
+  try {
+    const { win } = session;
+
+    await session.newBot("小周");
+    await session.openSessions();
+    await win.locator("[data-testid=session-new-group]").click();
+    await expect(win.locator("[data-testid=group-panel]")).toBeVisible();
+    await win.locator("[data-testid=group-member]").first().check();
+    await win.locator("[data-testid=group-create]").click();
+    await expect(win.locator("[data-testid=group-panel]")).toHaveCount(0, { timeout: 10_000 });
+
+    const composer = win.locator("[data-testid=composer]");
+    // 刚打出 @：群里两个人都在列表里，用户不用背名字
+    await composer.fill("@");
+    await expect(win.locator("[data-testid=mention-list]")).toBeVisible();
+    await expect(win.locator("[data-testid=mention-option]")).toHaveCount(2);
+
+    // 继续打字按前缀收窄
+    await composer.fill("@小");
+    await expect(win.locator("[data-testid=mention-option]")).toHaveCount(1);
+    await expect(win.locator("[data-testid=mention-option]").first()).toContainText("小周");
+
+    // 回车是"就他"，不是"把这个字发出去"
+    await composer.press("Enter");
+    await expect(composer).toHaveValue("@小周 ");
+    await expect(win.locator("[data-testid=mention-list]")).toHaveCount(0);
+
+    // 再回车才是真的发送
+    await composer.press("Enter");
+    await expect(win.locator("[data-testid=bot-text]")).toHaveCount(1, { timeout: 30_000 });
+    const roles = await win.locator(".msg__role").allTextContents();
+    expect(roles.some((text) => text.includes("小周"))).toBe(true);
+    expect(roles.some((text) => text.includes("HiBot"))).toBe(false);
+  } finally {
+    await session.close();
+  }
+});

@@ -1,0 +1,408 @@
+import { useCallback, useEffect, useState } from "react";
+import type {
+  ProviderList,
+  ProviderSettings,
+  SaveProviderInput,
+} from "@hibot/protocol";
+import { type HibotClient } from "../../../lib/client.js";
+import {
+  type ModelFormErrors,
+  type ModelFormValues,
+  keyLabel,
+  validateModelForm,
+} from "../../../lib/settings.js";
+import { errorText } from "../../../lib/error.js";
+import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+
+/**
+ * 模型接入设置。
+ *
+ * 宿主那三个接口只吐"配没配"和密钥尾号，所以面板里任何地方都不出现明文——
+ * 包括输入框：打开就留空，敲进去的那一次保存完也立刻清掉。
+ */
+export function SettingsPanel({
+  client,
+  onClose,
+  onSaved,
+}: {
+  client: HibotClient;
+  onClose: () => void;
+  /** 保存成功后通知主界面刷新"配没配"，首屏引导要跟着变 */
+  onSaved: () => void;
+}): React.JSX.Element {
+  // null = 还没拉到。空数组 = 一个网关都没有，两者不能混：还没拉到就说"没配过"是在说假话
+  const [providers, setProviders] = useState<ProviderList | null>(null);
+  // 在编辑哪一个网关；null = 正在新增。第一个网关保存后自动成为默认网关
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState<ModelFormValues & { name: string }>({
+    name: "",
+    baseURL: "",
+    model: "",
+    apiKey: "",
+  });
+  // undefined = 还没拉到配置，null = 宿主明确说没有密钥。合成一个值会让面板刚打开就说假话
+  const [keyTail, setKeyTail] = useState<string | null | undefined>(undefined);
+  const [status, setStatus] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
+  const [busy, setBusy] = useState(false);
+  // 校验每帧现算，但红字等用户动过手再出：一打开就满屏报错太凶
+  const [dirty, setDirty] = useState(false);
+  // 删网关不可撤销（密钥文件跟着删），所以点一下还得再问一次
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+
+  /** 把某个网关填进表单。apiKey 永远留空：明文不回显，留空就是"不改" */
+  const editProvider = useCallback((provider: ProviderSettings | null) => {
+    setDirty(false);
+    setConfirmDeleteId(null);
+    setEditingId(provider?.id ?? null);
+    setKeyTail(provider?.keyTail ?? null);
+    setForm({
+      name: provider?.name ?? "",
+      baseURL: provider?.baseURL ?? "",
+      model: provider?.model ?? "",
+      apiKey: "",
+    });
+  }, []);
+
+  const reloadProviders = useCallback(async (): Promise<ProviderList> => {
+    const list = await client.listProviders();
+    setProviders(list);
+    return list;
+  }, [client]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await client.listProviders();
+        if (cancelled) return;
+        setProviders(list);
+        // 打开时选中默认网关：用户多半是来改它，而不是来新建的
+        editProvider(list.providers.find((p) => p.isDefault) ?? list.providers[0] ?? null);
+      } catch (error) {
+        if (!cancelled) setStatus({ text: errorText(error), tone: "bad" });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, editProvider]);
+
+  const check = validateModelForm({ baseURL: form.baseURL, model: form.model, apiKey: form.apiKey });
+  const errors: ModelFormErrors = check.ok ? {} : check.errors;
+  // 名字不进 validateModelForm：那是"网关地址/模型名/密钥"那套老规则，名字是新字段
+  const trimmedName = form.name.trim();
+  const nameError =
+    trimmedName === "" ? "给网关起个名字，方便在 Bot 设置里挑" : trimmedName.length > 40 ? "名字最多 40 字" : null;
+
+  async function save(): Promise<void> {
+    // 再校验一次拿载荷：按钮的 disabled 只是提示，不该是唯一防线
+    const result = validateModelForm({ baseURL: form.baseURL, model: form.model, apiKey: form.apiKey });
+    if (!result.ok || trimmedName === "" || trimmedName.length > 40) {
+      setDirty(true);
+      return;
+    }
+    setBusy(true);
+    setStatus(null);
+    try {
+      const input: SaveProviderInput = {
+        name: trimmedName,
+        baseURL: result.payload.baseURL,
+        model: result.payload.model,
+        ...(result.payload.apiKey === undefined ? {} : { apiKey: result.payload.apiKey }),
+      };
+      const saved =
+        editingId === null
+          ? await client.createProvider(input)
+          : await client.updateProvider(editingId, input);
+      const list = await reloadProviders();
+      // 用列表里那份填表单：它带着 isDefault 与最新的尾号，保存后不该还显示"新建"
+      editProvider(list.providers.find((p) => p.id === saved.id) ?? saved);
+      setStatus({ text: editingId === null ? "已添加网关" : "已保存", tone: "ok" });
+      onSaved();
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // 测的是宿主里已保存的那份配置：还没保存的新网关没有 id，测出来会和眼前看到的不是一回事
+  async function test(): Promise<void> {
+    if (editingId === null) return;
+    setBusy(true);
+    try {
+      const result = await client.testProvider(editingId);
+      setStatus({ text: result.message, tone: result.ok ? "ok" : "bad" });
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** 设默认：新 Bot、以及没单独挑网关的 Bot 都用它。不用再去每个 Bot 设置里改一遍 */
+  async function makeDefault(providerId: string): Promise<void> {
+    setBusy(true);
+    try {
+      setProviders(await client.setDefaultProvider(providerId));
+      setStatus({ text: "已设为默认网关", tone: "ok" });
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeProvider(providerId: string): Promise<void> {
+    setBusy(true);
+    try {
+      await client.removeProvider(providerId);
+      const list = await reloadProviders();
+      setConfirmDeleteId(null);
+      // 删掉的正是表单里那个：切到默认网关，否则再点保存会把已删的网关写回来
+      if (editingId === providerId) editProvider(list.providers.find((p) => p.isDefault) ?? list.providers[0] ?? null);
+      setStatus({ text: "网关已删除", tone: "ok" });
+      onSaved();
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="settings" data-testid="settings-backdrop" onClick={onClose}>
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="settings__panel settings__panel--providers"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+        data-testid="settings-panel"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={keepFocusInside}
+      >
+        {/* 网关多了以后内容会比一屏高：内容自己滚，动作条永远留在底部（否则会盖住最后一行） */}
+        <div className="settings__scroll">
+          <h2 className="settings__title" id="settings-title">
+            模型设置
+          </h2>
+          <p className="settings__intro">
+            可以接多个网关，每个 Bot 在「Bot 设置」里挑一个。密钥只存在这台机器上，界面只会回显尾号。
+          </p>
+
+          <div className="providers__head">
+            <span className="settings__label">网关</span>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() => editProvider(null)}
+              disabled={busy}
+              data-testid="settings-provider-add"
+            >
+              + 新网关
+            </button>
+          </div>
+
+          {providers === null ? (
+            <p className="settings__hint">正在读取网关…</p>
+          ) : providers.providers.length === 0 ? (
+            <p className="settings__hint">还没有网关。填一个地址和密钥，第一个会自动成为默认网关。</p>
+          ) : (
+            <div className="providers" data-testid="settings-providers">
+              {providers.providers.map((provider) => (
+                <div className="provider-row" key={provider.id} data-testid="settings-provider">
+                  <div className="provider-row__main">
+                    <span className="provider-row__name">
+                      {provider.name}
+                      {provider.isDefault ? <span className="provider-row__badge">默认</span> : null}
+                    </span>
+                    {/* 行里只放"这个网关是谁、能不能用"：地址太长，塞进来会把尾号挤掉，放到悬停提示里 */}
+                    <span className="provider-row__meta" title={provider.baseURL}>
+                      {provider.model} · {provider.keyTail === null ? "未配置密钥" : `密钥 …${provider.keyTail}`}
+                    </span>
+                  </div>
+                  <div className="provider-row__actions">
+                    {provider.isDefault ? null : (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => void makeDefault(provider.id)}
+                        disabled={busy}
+                        data-testid="settings-provider-default"
+                      >
+                        设为默认
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      onClick={() => editProvider(provider)}
+                      disabled={busy}
+                      data-testid="settings-provider-edit"
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      onClick={() => setConfirmDeleteId(provider.id)}
+                      disabled={busy}
+                      data-testid="settings-provider-delete"
+                    >
+                      删除
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {confirmDeleteId === null ? null : (
+            <div className="bot-confirm" role="alert" data-testid="settings-provider-delete-confirm">
+              <span>
+                删除「
+                {providers?.providers.find((p) => p.id === confirmDeleteId)?.name ?? "这个网关"}
+                」？用它的 Bot 会回到默认网关。
+              </span>
+              <span className="bot-confirm__actions">
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => setConfirmDeleteId(null)}
+                  disabled={busy}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() => void removeProvider(confirmDeleteId)}
+                  disabled={busy}
+                  data-testid="settings-provider-delete-ok"
+                >
+                  删除
+                </button>
+              </span>
+            </div>
+          )}
+
+          <p className="provider-form__title">
+            {editingId === null ? "新增网关" : `编辑网关：${form.name || "未命名"}`}
+          </p>
+
+          <label className="settings__field">
+            <span className="settings__label">名字</span>
+            <input
+              className="settings__input"
+              maxLength={40}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="例如 公司网关、便宜模型"
+              value={form.name}
+              onChange={(event) => {
+                setDirty(true);
+                setForm((f) => ({ ...f, name: event.target.value }));
+              }}
+              data-testid="settings-provider-name"
+            />
+            {dirty && nameError !== null ? <span className="settings__error">{nameError}</span> : null}
+          </label>
+
+          <label className="settings__field">
+            <span className="settings__label">网关地址</span>
+            <input
+              className="settings__input"
+              autoFocus
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="https://your-gateway.example.com/v1"
+              value={form.baseURL}
+              onChange={(event) => {
+                setDirty(true);
+                setForm((f) => ({ ...f, baseURL: event.target.value }));
+              }}
+              data-testid="settings-baseurl"
+            />
+            {dirty && errors.baseURL ? <span className="settings__error">{errors.baseURL}</span> : null}
+          </label>
+
+          <label className="settings__field">
+            <span className="settings__label">模型名</span>
+            <input
+              className="settings__input"
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="例如 deepseek-v3.2"
+              value={form.model}
+              onChange={(event) => {
+                setDirty(true);
+                setForm((f) => ({ ...f, model: event.target.value }));
+              }}
+              data-testid="settings-model"
+            />
+            {dirty && errors.model ? <span className="settings__error">{errors.model}</span> : null}
+          </label>
+
+          <label className="settings__field">
+            <span className="settings__label">API Key</span>
+            <input
+              className="settings__input"
+              type="password"
+              spellCheck={false}
+              autoComplete="new-password"
+              placeholder="留空表示不修改"
+              value={form.apiKey}
+              onChange={(event) => {
+                setDirty(true);
+                setForm((f) => ({ ...f, apiKey: event.target.value }));
+              }}
+              data-testid="settings-apikey"
+            />
+            {keyTail === undefined ? null : (
+              <span className="settings__hint" data-testid="settings-key">
+                {keyLabel(keyTail)}
+              </span>
+            )}
+          </label>
+
+        </div>
+
+        <div className="settings__actions">
+          {/*
+            状态行放进按钮这一排：它跟着操作走，又不会因为内容滚动而被盖住。
+          */}
+          <div
+            className={`settings__status settings__status--${status === null ? "idle" : status.tone}`}
+            data-testid="settings-status"
+            role="status"
+          >
+            {status?.text ?? ""}
+          </div>
+          <button className="btn btn--ghost" onClick={onClose}>
+            关闭
+          </button>
+          <button
+            className="btn btn--ghost"
+            onClick={() => void test()}
+            disabled={!check.ok || busy || editingId === null}
+            title={editingId === null ? "先保存这个网关，再测连接" : "用已保存的配置真发一次请求"}
+            data-testid="settings-test"
+          >
+            测试连接
+          </button>
+          <button
+            className="btn"
+            onClick={() => void save()}
+            disabled={!check.ok || busy || trimmedName === "" || nameError !== null}
+            data-testid="settings-save"
+          >
+            保存
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

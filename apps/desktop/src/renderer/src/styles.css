@@ -502,6 +502,8 @@ body {
 /* ---------- 输入 ---------- */
 .composer {
   flex: 0 0 auto;
+  /* 联想列表要相对输入区定位：贴在这块的上沿，不跟着页面滚动 */
+  position: relative;
   display: flex;
   gap: var(--space-2);
   align-items: flex-end;
@@ -511,6 +513,55 @@ body {
   padding: var(--space-4) var(--space-6) var(--space-5);
   border-top: 1px solid var(--color-border);
   background: var(--color-bg);
+}
+
+/**
+ * @ 联想列表。
+ *
+ * 绝对定位贴在输入框正上方（bottom: 100%）：它不能把输入框往下推——
+ * 一推，用户正在打的那行字就在眼前跳一下，比不联想更烦人。
+ */
+.mentions {
+  position: absolute;
+  bottom: calc(100% - var(--space-4) + 4px);
+  left: var(--space-6);
+  z-index: 20;
+  min-width: 180px;
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-1);
+  list-style: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-panel);
+}
+
+.mentions__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+/* 键盘选中与鼠标悬停用同一套底色：两种操作方式看到的"将要选谁"必须一致 */
+.mentions__item--active,
+.mentions__item:hover {
+  background: var(--color-hover);
+}
+
+.mentions__emoji {
+  width: 20px;
+  text-align: center;
+}
+
+.mentions__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .composer__input {
@@ -1397,6 +1448,17 @@ body {
   word-break: break-all;
 }
 
+/* 挂起标记：中性灰，不是告警——它只是"停住了"，没有出错 */
+.pending__suspended {
+  display: inline-block;
+  margin-bottom: var(--space-2);
+  padding: 1px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
 .pending__reason {
   margin-top: var(--space-1);
   font-size: var(--text-xs);
@@ -1959,5 +2021,102 @@ body {
   margin: var(--space-3) 0 var(--space-1);
   color: var(--color-text-secondary);
   font-size: 12px;
+}
+
+/* 人格历史默认收起：summary 当标题用，展开后才是版本列表 */
+.persona-history-box summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.persona-history-box summary::marker {
+  color: var(--color-text-tertiary);
+}
+
+/* ---------- 人格编辑器（分项 / Markdown 两个视图） ---------- */
+.persona-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.persona-editor__views {
+  display: flex;
+  gap: var(--space-1);
+}
+
+/* 当前视图要有"按下去"的样子：两个 ghost 按钮并排，光看颜色分不出选了哪个 */
+.persona-editor__views .btn--on {
+  border-color: var(--brand-500);
+  background: var(--color-hover);
+  color: var(--color-text-primary);
+}
+
+.persona-editor__fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* 四栏都是小字段，不再额外套一层 settings__field 的内边距 */
+.persona-editor__fields .settings__field {
+  margin: 0;
+}
+
+/*
+ * 四栏约两行就够：沿用 88px 的通用高度会把"人格"这一组拉成两屏，
+ * 用户想改一句话得先滚过三块空白。
+ */
+.persona-editor__fields .settings__textarea {
+  min-height: 56px;
+}
+
+.persona-editor__extra {
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.persona-editor__extra pre {
+  margin: var(--space-2) 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.persona-editor__diff {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: var(--text-xs);
+}
+
+.persona-editor__diff ul {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 200px;
+  overflow: auto;
+}
+
+.persona-diff-line {
+  display: flex;
+  gap: var(--space-2);
+  padding: 1px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 加/删用语义色，但只染前景：整行铺红绿底会让一段短文字变成一块色斑 */
+.persona-diff-line--add {
+  color: var(--color-ok-fg);
+}
+
+.persona-diff-line--del {
+  color: var(--color-bad-fg);
 }
 

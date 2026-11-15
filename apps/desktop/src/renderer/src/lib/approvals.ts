@@ -7,8 +7,13 @@ import type { ApprovalSummary } from "@hibot/protocol";
  * 各写一遍必然有一处先漂；这里改词只用改一行，测试也钉得住。
  */
 
-/** 已处理 = 终态。待处理还在等用户动手，不属于历史（宿主那边也只会返回终态） */
-export type DecidedStatus = Exclude<ApprovalSummary["status"], "pending">;
+/**
+ * 已处理 = 终态。
+ *
+ * pending 与 suspended 都还在等用户动手，不属于历史（宿主那边也只会返回终态）：
+ * 前者是"回合还活着在等你"，后者是"回合挂起了在等你"，对用户是同一件事。
+ */
+export type DecidedStatus = Exclude<ApprovalSummary["status"], "pending" | "suspended">;
 
 const STATUS_LABEL: Record<DecidedStatus, string> = {
   // 用词跟着用户点过的按钮走：「允许这一次」→「已允许一次」，不要换成"通过"
@@ -45,7 +50,7 @@ export function approvalStatusTone(status: DecidedStatus): StatusTone {
  * 断言会把"宿主不该返回待处理"这件事变成无声的假设，这里至少有个具名检查点。
  */
 export function isDecided(status: ApprovalSummary["status"]): status is DecidedStatus {
-  return status !== "pending";
+  return status !== "pending" && status !== "suspended";
 }
 
 function pad2(value: number): string {

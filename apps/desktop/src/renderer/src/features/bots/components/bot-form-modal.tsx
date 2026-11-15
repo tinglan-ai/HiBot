@@ -1,0 +1,482 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type {
+  AgentSummary,
+  PersonaVersion,
+  ProviderList,
+} from "@hibot/protocol";
+import {
+  BOT_EMOJIS,
+  BOT_TIER_OPTIONS,
+  type BotFormValues,
+  DEFAULT_BOT_TIER,
+  PERSONA_TEMPLATES,
+  personaSummary,
+  validateBotForm,
+} from "../../../lib/agents.js";
+import { type HibotClient } from "../../../lib/client.js";
+import { formatLastActive } from "../../../lib/time.js";
+import { errorText } from "../../../lib/error.js";
+import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+import { PersonaEditor } from "./persona-editor.js";
+
+/**
+ * Bot 表单弹层的目标：新建，或者编辑某一个 Bot。
+ *
+ * 用带 mode 的对象而不是"agent | null"：新建和编辑共用一套字段，
+ * 但提交的接口和标题不同，混成一个可空 Agent 会让每处调用点自己猜现在是什么模式。
+ */
+export type BotFormTarget = { mode: "create" } | { mode: "edit"; agent: AgentSummary };
+
+/**
+ * 新建 / 编辑 Bot。
+ *
+ * 只做"名字 + 头像 + 档位 + 人格"这几件事：12 个 SVG 头像、上传裁剪、三走向导是 HIB-050a~e 的事。
+ * 新建和编辑共用同一套字段与校验，差别只在标题、按钮文案和提交的接口——
+ * 拆成两个弹层的话，字段迟早长歪。
+ * 遮罩 + 面板 + Esc + 点遮罩关这套照搬设置面板——两个弹层长得像两个产品，用户要多想一遍。
+ */
+export function BotFormModal({
+  client,
+  target,
+  onClose,
+  onSaved,
+  onAgentUpdated,
+}: {
+  client: HibotClient;
+  target: BotFormTarget;
+  onClose: () => void;
+  /** 保存成功后把最新 Bot 交给主界面：新建的追加并选中、编辑的替换列表项，弹层自己不再管列表 */
+  onSaved: (agent: AgentSummary) => void;
+  /**
+   * 宿主那边的 Bot 变了、但弹层还要继续开着（人格回滚）：同步给主界面。
+   * 不同步的话，用户关掉再打开会看到回滚前的人格，一按保存就把它写回去了。
+   */
+  onAgentUpdated: (agent: AgentSummary) => void;
+}): React.JSX.Element {
+  const editing = target.mode === "edit" ? target.agent : null;
+  /** 打开时的值。判断"有没有没保存的修改"要和它比，不能复用 dirty——改头像/档位不会置位 */
+  const initialForm = useMemo<BotFormValues>(
+    () =>
+      editing === null
+        ? { name: "", emoji: BOT_EMOJIS[0], persona: "", tier: DEFAULT_BOT_TIER }
+        : { name: editing.name, emoji: editing.emoji, persona: editing.persona, tier: editing.tier },
+    [editing],
+  );
+  const [form, setForm] = useState<BotFormValues>(initialForm);
+  // 一打开就满屏红字太凶：动过手才显示校验
+  const [dirty, setDirty] = useState(false);
+  const [status, setStatus] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
+  const [busy, setBusy] = useState(false);
+  // 关弹层前要确认的两种"会丢东西"：放弃草稿、被恢复覆盖
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<PersonaVersion | null>(null);
+  // null = 还没拉到。空数组是"确实一版都没有"，两者不能混：拉到之前说"没有历史"是在说假话
+  const [versions, setVersions] = useState<PersonaVersion[] | null>(null);
+  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [restoringId, setRestoringId] = useState<number | null>(null);
+  // 网关列表：null = 还没拉到。拉不到就不显示这一格，比摆一个空下拉更少误导
+  const [providers, setProviders] = useState<ProviderList | null>(null);
+  // 这个 Bot 用哪个网关；null = 跟随默认网关。不进 BotFormValues：那是"名字/头像/人格/档位"的校验域
+  const [providerId, setProviderId] = useState<string | null>(editing?.providerId ?? null);
+  // 覆盖网关的模型名；空 = 用网关自己的默认模型
+  const [modelOverride, setModelOverride] = useState(editing?.model ?? "");
+  const isDirty =
+    form.name !== initialForm.name ||
+    form.emoji !== initialForm.emoji ||
+    form.persona !== initialForm.persona ||
+    form.tier !== initialForm.tier ||
+    providerId !== (editing?.providerId ?? null) ||
+    modelOverride.trim() !== (editing?.model ?? "");
+
+  /**
+   * 关弹层前的闸门。
+   *
+   * 4000 字的人格改到一半按 Esc 或点遮罩就全没了；保存请求还在飞时关掉，
+   * 失败提示会落在一个已卸载的弹层上，用户会以为保存成功。
+   */
+  const requestClose = useCallback(() => {
+    if (busy) return;
+    setPendingRestore(null);
+    if (isDirty) {
+      setConfirmDiscard(true);
+      return;
+    }
+    onClose();
+  }, [busy, isDirty, onClose]);
+
+  const dialogRef = useDialogFocus<HTMLFormElement>(requestClose);
+
+  const check = validateBotForm(form);
+  const errors = check.ok ? {} : check.errors;
+
+  const loadVersions = useCallback(async () => {
+    if (editing === null) return;
+    try {
+      setVersions(await client.listPersonaVersions(editing.id));
+      setVersionsError(null);
+    } catch (error) {
+      setVersionsError(errorText(error));
+    }
+  }, [client, editing]);
+
+  // 打开就拉一次：面板一出现历史就得是对的，而不是等用户去点一下才知道有没有
+  useEffect(() => {
+    void loadVersions();
+  }, [loadVersions]);
+
+  // 网关列表同样打开就拉：选网关是"这个同事用谁付钱"，不该先点开设置再回来
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await client.listProviders();
+        if (!cancelled) setProviders(list);
+      } catch {
+        // 拉不到只是少一个选择器：其余字段照常能存，不打断用户
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
+  async function save(): Promise<void> {
+    // 再校验一次拿载荷：按钮的 disabled 只是提示，不该是唯一防线
+    const result = validateBotForm(form);
+    if (!result.ok) {
+      setDirty(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      // 编辑时人格清空也要发出去：PATCH 省略字段等于"不改"，用户删掉的那段就删不掉了
+      // 网关与模型总是显式发：漏掉 providerId 等于"不改"，用户把它切回默认就切不回去了
+      const placement = {
+        providerId,
+        model: modelOverride.trim() === "" ? null : modelOverride.trim(),
+      };
+      onSaved(
+        editing === null
+          ? await client.createAgent({
+              ...result.payload,
+              providerId,
+              // 新建接口里 model 只能是字符串或省略："留空"就是省略，不是传 null
+              ...(modelOverride.trim() === "" ? {} : { model: modelOverride.trim() }),
+            })
+          : await client.updateAgent(editing.id, {
+              ...result.payload,
+              persona: result.payload.persona ?? "",
+              ...placement,
+            }),
+      );
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /**
+   * 回滚到某一版人格。
+   *
+   * 宿主那边当场生效，所以表单要立刻变成那一版——否则用户接着点保存，会把旧人格又写回去。
+   * 回滚本身不新增版本，但列表里那条「当前」标记要跟着挪，重拉一次最省心。
+   */
+  async function restore(version: PersonaVersion): Promise<void> {
+    if (editing === null) return;
+    // 恢复会当场覆盖草稿：先确认。每行一个的按钮，误点概率比"保存"还高
+    if (isDirty) {
+      setPendingRestore(version);
+      return;
+    }
+    await applyRestore(version);
+  }
+
+  /** 真正落库的恢复。确认条点「恢复并覆盖」时直接走这里 */
+  async function applyRestore(version: PersonaVersion): Promise<void> {
+    if (editing === null) return;
+    setRestoringId(version.id);
+    try {
+      const updated = await client.rollbackPersona(editing.id, version.id);
+      setForm((f) => ({ ...f, persona: updated.persona }));
+      onAgentUpdated(updated);
+      setStatus({ text: "已恢复这一版人格", tone: "ok" });
+      await loadVersions();
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setRestoringId(null);
+    }
+  }
+
+  // 历史时间走左栏同一套口径：用户刚在左栏见过「3 分钟前」，这里换成「14:03」他得换算一遍
+  const now = Date.now();
+  const submitLabel = editing === null ? "创建" : "保存";
+
+  return (
+    <div className="settings" data-testid="bot-backdrop" onClick={requestClose}>
+      <form
+        ref={dialogRef}
+        tabIndex={-1}
+        className="settings__panel settings__panel--wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="bot-title"
+        data-testid="bot-form"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={keepFocusInside}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <h2 className="settings__title" id="bot-title">
+          {editing === null ? "新建 Bot" : "Bot 设置"}
+        </h2>
+        <p className="settings__intro">
+          {editing === null
+            ? "给它一个名字和一句人格。人格会拼进系统提示，决定它怎么说话、负责什么。"
+            : "改名、换头像、调档位，改完点保存。人格历史里能找回之前的设定。"}
+        </p>
+
+        <label className="settings__field">
+          <span className="settings__label">名字</span>
+          <input
+            className="settings__input"
+            autoFocus
+            maxLength={40}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="例如 小助、文案张、老周"
+            value={form.name}
+            onChange={(event) => {
+              setDirty(true);
+              setForm((f) => ({ ...f, name: event.target.value }));
+            }}
+            data-testid="bot-name"
+          />
+          {dirty && errors.name ? <span className="settings__error">{errors.name}</span> : null}
+        </label>
+
+        <div className="settings__field">
+          <span className="settings__label" id="bot-emoji-label">
+            头像
+          </span>
+          <div className="bot-emoji" role="group" aria-labelledby="bot-emoji-label" data-testid="bot-emoji">
+            {BOT_EMOJIS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                className={`bot-emoji__option${form.emoji === emoji ? " bot-emoji__option--active" : ""}`}
+                aria-pressed={form.emoji === emoji}
+                aria-label={`头像 ${emoji}`}
+                onClick={() => setForm((f) => ({ ...f, emoji }))}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="settings__field">
+          <span className="settings__label" id="bot-tier-label">
+            权限档位
+          </span>
+          {/* 三选一而不是下拉：这一格是授权决定，三个选项摆开才看得见代价 */}
+          <div className="bot-tier" role="group" aria-labelledby="bot-tier-label" data-testid="bot-tier">
+            {BOT_TIER_OPTIONS.map((option) => {
+              const active = form.tier === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  className={`bot-tier__option${active ? " bot-tier__option--active" : ""}`}
+                  aria-pressed={active}
+                  onClick={() => setForm((f) => ({ ...f, tier: option.value }))}
+                  data-testid={`bot-tier-${option.value}`}
+                >
+                  <span className="bot-tier__label">{option.label}</span>
+                  <span className="bot-tier__hint">{option.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 网关：多网关之后"这个同事用谁的钱"是它身份的一部分，和档位一样该在这儿选 */}
+        {providers === null || providers.providers.length === 0 ? null : (
+          <label className="settings__field">
+            <span className="settings__label">网关</span>
+            <select
+              className="settings__input"
+              value={providerId ?? ""}
+              onChange={(event) => {
+                setDirty(true);
+                setProviderId(event.target.value === "" ? null : event.target.value);
+              }}
+              data-testid="bot-provider"
+            >
+              <option value="">跟随默认网关</option>
+              {providers.providers.map((provider) => (
+                <option key={provider.id} value={provider.id}>
+                  {`${provider.name}（${provider.model}）${provider.isDefault ? " · 默认" : ""}`}
+                </option>
+              ))}
+            </select>
+            <span className="settings__hint">
+              换网关就是换"谁付钱、谁算"。一个网关不够用时，到「模型设置」里再加一个。
+            </span>
+          </label>
+        )}
+
+        <label className="settings__field">
+          <span className="settings__label">模型名（可留空）</span>
+          <input
+            className="settings__input"
+            maxLength={200}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="留空 = 用网关默认的那个；填了就只用这个模型"
+            value={modelOverride}
+            onChange={(event) => {
+              setDirty(true);
+              setModelOverride(event.target.value);
+            }}
+            data-testid="bot-model"
+          />
+        </label>
+
+        <div className="settings__field">
+          {/* 人格已经不是单个 textarea 了（两个视图），label 用 span + 分组语义，不再 htmlFor */}
+          <span className="settings__label">人格</span>
+          <div className="bot-templates">
+            {PERSONA_TEMPLATES.map((t) => (
+              <button
+                key={t.label}
+                type="button"
+                className="btn btn--ghost btn--sm"
+                // 模板只是起点：填进去之后还能接着改，所以直接覆盖 textarea 的值
+                onClick={() => setForm((f) => ({ ...f, persona: t.text }))}
+                data-testid="bot-template"
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <PersonaEditor
+            value={form.persona}
+            baseline={initialForm.persona}
+            onChange={(next) => {
+              setDirty(true);
+              setForm((f) => ({ ...f, persona: next }));
+            }}
+          />
+          {dirty && errors.persona ? <span className="settings__error">{errors.persona}</span> : null}
+        </div>
+
+        {/*
+          人格历史只在编辑时给：新建时还没保存过一版，摆一个空列表只会让人以为功能坏了。
+          默认收起：版本是"想回滚时才看"的东西，展开占三行会把人格输入框顶出首屏。
+        */}
+        {editing === null ? null : (
+          <details className="settings__field persona-history-box" data-testid="persona-history">
+            <summary className="settings__label">人格历史（最近 20 版）</summary>
+            {versionsError === null ? null : (
+              <div className="settings__status settings__status--bad" role="alert">
+                {versionsError}
+              </div>
+            )}
+            {versions === null ? (
+              <p className="panel__empty">正在读取历史…</p>
+            ) : versions.length === 0 ? (
+              <p className="panel__empty">还没有可回滚的版本。改一次人格并保存，这里就会出现旧的那一版。</p>
+            ) : (
+              <ul className="persona-history">
+                {versions.map((version) => {
+                  // 与表单里的人格一致就算"现在用的这一版"：回滚后表单会变成那一版，标记跟着挪
+                  const current = version.persona === form.persona;
+                  return (
+                    <li className="persona-version" data-testid="persona-version" key={version.id}>
+                      <span className="persona-version__time">{formatLastActive(version.createdAt, now)}</span>
+                      <span className="persona-version__text">{personaSummary(version.persona)}</span>
+                      {current ? <span className="persona-version__current">当前</span> : null}
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => void restore(version)}
+                        disabled={restoringId !== null}
+                        data-testid="persona-restore"
+                      >
+                        {restoringId === version.id ? "恢复中…" : "恢复"}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </details>
+        )}
+
+        <div
+          className={`settings__status settings__status--${status === null ? "idle" : status.tone}`}
+          data-testid="bot-status"
+          role="status"
+        >
+          {status?.text ?? ""}
+        </div>
+
+        {confirmDiscard || pendingRestore !== null ? (
+          <div className="bot-confirm" role="alert" data-testid="bot-confirm-discard">
+            <span>
+              {pendingRestore === null
+                ? "还有没保存的修改，关掉就没了。"
+                : "恢复这一版会覆盖你当前没保存的修改。"}
+            </span>
+            <span className="bot-confirm__actions">
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => {
+                  setConfirmDiscard(false);
+                  setPendingRestore(null);
+                }}
+                data-testid="bot-confirm-cancel"
+              >
+                继续编辑
+              </button>
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => {
+                  const version = pendingRestore;
+                  setConfirmDiscard(false);
+                  setPendingRestore(null);
+                  if (version === null) onClose();
+                  else void applyRestore(version);
+                }}
+                data-testid="bot-confirm-ok"
+              >
+                {pendingRestore === null ? "放弃修改" : "恢复并覆盖"}
+              </button>
+            </span>
+          </div>
+        ) : null}
+
+        <div className="settings__actions">
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={requestClose}
+            disabled={busy}
+            data-testid="bot-cancel"
+          >
+            取消
+          </button>
+          <button type="submit" className="btn" disabled={!check.ok || busy} data-testid="bot-save">
+            {busy ? `${submitLabel}中…` : submitLabel}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

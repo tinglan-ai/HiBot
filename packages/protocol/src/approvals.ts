@@ -18,7 +18,12 @@ export const ApprovalSummary = z.object({
   reason: z.string(),
   argsPreview: z.string(),
   grantScope: z.enum(["exact_args", "command_text", "path", "host"]).nullable(),
-  status: z.enum(["pending", "approved_once", "approved_always", "denied", "expired"]),
+  /**
+   * suspended = 回合已经挂起（宿主重启过），决定之后会从断点续跑。
+   * 界面把它和 pending 一样放进「需要你」，但文案要区分：它不是"正在等你"，
+   * 而是"停在这里等你"。
+   */
+  status: z.enum(["pending", "suspended", "approved_once", "approved_always", "denied", "expired"]),
   createdAt: z.number().int(),
   expiresAt: z.number().int(),
   decidedAt: z.number().int().nullable(),

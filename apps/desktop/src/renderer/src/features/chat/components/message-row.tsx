@@ -1,0 +1,49 @@
+import { type MessageView } from "../../../lib/client.js";
+import { messageReasoning, messageText, parseToolCard } from "../../../state/chat.js";
+import { ToolCardView } from "./tool-card.js";
+
+export function MessageRow({
+  message,
+  streaming,
+  botName,
+  author,
+}: {
+  message: MessageView;
+  streaming: boolean;
+  /** 兜底名字：消息没记作者（旧数据/单聊）时用它 */
+  botName: string;
+  /** 群聊里这条消息的作者；单聊为 null */
+  author: { name: string; emoji: string } | null;
+}): React.JSX.Element {
+  const isUser = message.role === "user";
+  const text = messageText(message);
+  const reasoning = messageReasoning(message);
+  // 群聊里同一个回复区里坐着几个人，不署名用户只能靠语气猜是谁
+  const authorLabel = author === null ? botName : `${author.emoji} ${author.name}`;
+
+  return (
+    <li className={`msg msg--${isUser ? "user" : "bot"}`}>
+      <div className="msg__role">{isUser ? "你" : authorLabel}</div>
+      {reasoning ? <div className="msg__reasoning">{reasoning}</div> : null}
+
+      {/* 按片段顺序渲染：文本、工具卡交替出现时顺序才对 */}
+      {message.parts.map((part) => {
+        if (part.kind === "tool_call") {
+          const card = parseToolCard(part.content);
+          return card ? <ToolCardView key={part.id} card={card} /> : null;
+        }
+        if (part.kind === "text") {
+          return (
+            <div key={part.id} className="msg__text" data-testid={isUser ? "user-text" : "bot-text"}>
+              {part.content}
+            </div>
+          );
+        }
+        return null;
+      })}
+
+      {streaming && text.length === 0 ? <span className="caret" aria-hidden="true" /> : null}
+      {streaming && text.length > 0 ? <span className="caret" aria-hidden="true" /> : null}
+    </li>
+  );
+}
