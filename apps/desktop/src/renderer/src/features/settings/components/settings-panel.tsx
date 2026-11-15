@@ -13,6 +13,7 @@ import {
 } from "../../../lib/settings.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+import { ModelNameField } from "./model-name-field.js";
 
 /**
  * 模型接入设置。
@@ -137,7 +138,9 @@ export function SettingsPanel({
     setBusy(true);
     try {
       const result = await client.testProvider(editingId);
-      setStatus({ text: result.message, tone: result.ok ? "ok" : "bad" });
+      // HIB-124：延迟是"网关慢"与"网关不通"的分界，和结论一起给
+      const latency = result.latencyMs === undefined ? "" : ` · 延迟 ${result.latencyMs} ms`;
+      setStatus({ text: `${result.message}${latency}`, tone: result.ok ? "ok" : "bad" });
     } catch (error) {
       setStatus({ text: errorText(error), tone: "bad" });
     } finally {
@@ -333,22 +336,22 @@ export function SettingsPanel({
             {dirty && errors.baseURL ? <span className="settings__error">{errors.baseURL}</span> : null}
           </label>
 
-          <label className="settings__field">
-            <span className="settings__label">模型名</span>
-            <input
-              className="settings__input"
-              spellCheck={false}
-              autoComplete="off"
-              placeholder="例如 deepseek-v3.2"
-              value={form.model}
-              onChange={(event) => {
-                setDirty(true);
-                setForm((f) => ({ ...f, model: event.target.value }));
-              }}
-              data-testid="settings-model"
-            />
-            {dirty && errors.model ? <span className="settings__error">{errors.model}</span> : null}
-          </label>
+          <ModelNameField
+            client={client}
+            providerId={editingId}
+            label="模型名"
+            placeholder="例如 deepseek-v3.2"
+            value={form.model}
+            onChange={(next) => {
+              setDirty(true);
+              setForm((f) => ({ ...f, model: next }));
+            }}
+            // 未保存的新网关还没有 id：清单接口只能按已保存的配置拉
+            disabled={busy}
+            disabledHint="先保存这个网关，再获取模型列表"
+            fieldError={dirty ? (errors.model ?? null) : null}
+            testId="settings-model"
+          />
 
           <label className="settings__field">
             <span className="settings__label">API Key</span>

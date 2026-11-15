@@ -11,6 +11,7 @@ import {
   DecideApprovalInput,
   HealthResponse,
   PROTOCOL_VERSION,
+  ProviderModels,
   RenameSessionInput,
   RewritePersonaInput,
   RewritePersonaResult,
@@ -28,6 +29,7 @@ import type { AgentRow, ApprovalRow, JournalRow, MessageRow, PartRow, SessionRow
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import { AvatarValidationError, type AvatarStore } from "./avatars.js";
 import type { EventBus } from "./events.js";
+import { ModelCatalogError, type ModelCatalog } from "./model-catalog.js";
 import type { ModelRuntime } from "./model-runtime.js";
 import type { Logger } from "./logger.js";
 import {
@@ -71,6 +73,8 @@ export interface BuildAppOptions {
   defaultModel: string;
   /** 用户自己配的模型（baseURL + 模型名 + 密钥）。没注入 provider 时走这里 */
   model: ModelRuntime;
+  /** 网关模型清单缓存。设置面板的「获取模型列表」走它，密钥只在宿主进程里出现 */
+  modelCatalog: ModelCatalog;
   /** 已脱敏、已轮转的宿主日志 */
   logger: Logger;
   /** 后台命令服务。run_command 超过 5 秒会把命令交给它 */
@@ -301,6 +305,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     journal,
     defaultModel,
     model,
+    modelCatalog,
     logger,
     jobs,
     agents,
@@ -1496,6 +1501,31 @@ export function buildApp(options: BuildAppOptions): Hono {
   /** 测某个网关通不通。不传 id 就测默认的（旧界面的「测试连接」）。 */
   app.post(`${API_PREFIX}/settings/providers/:id/test`, async (c) => {
     return c.json(await model.testProvider(c.req.param("id")));
+  });
+
+  /**
+   * 网关能看到的模型清单。宿主代拉并缓存 1 小时（refresh=1 强制重拉）。
+   *
+   * 密钥只在宿主进程里拼进请求头，响应里只有模型名——和测试连接同一条安全边界。
+   */
+  app.get(`${API_PREFIX}/settings/providers/:id/models`, async (c) => {
+    const raw = c.req.query("refresh");
+    const refresh = raw === "1" || raw === "true";
+    try {
+      const list = await modelCatalog.listModels(c.req.param("id"), { refresh });
+      return c.json(ProviderModels.parse(list));
+    } catch (error) {
+      if (!(error instanceof ModelCatalogError)) throw error;
+      if (error.code === "not_found") {
+        return c.json(makeProblem("NOT_FOUND", { detail: error.message }), 404);
+      }
+      if (error.code === "no_key") {
+        return c.json(makeProblem("MODEL_NOT_CONFIGURED", { detail: error.message }), 409);
+      }
+      // 502 = 上游网关那侧出错。用独立错误码而不是复用 MODEL_UNAVAILABLE（映射 503）：
+      // 那个码在别处表示"模型服务暂时不可用"，这里要区分"宿主代拉清单被网关拒绝"。
+      return c.json(makeProblem("MODEL_GATEWAY_FAILED", { detail: error.message, retryable: true }), 502);
+    }
   });
 
   /**

@@ -124,6 +124,41 @@ describe("历史消息分页", () => {
   });
 });
 
+describe("模型清单请求", () => {
+  it("按网关 id 请求 /models，refresh 带 query，响应原样返回", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", (url: string) => {
+      urls.push(url);
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ models: ["m-a", "m-b"], fetchedAt: 123, fromCache: true }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    });
+    const client = createClient("http://127.0.0.1:1", "t");
+
+    const first = await client.listProviderModels("p 1");
+    expect(urls[0]).toBe("http://127.0.0.1:1/v1/settings/providers/p%201/models");
+    expect(first).toEqual({ models: ["m-a", "m-b"], fetchedAt: 123, fromCache: true });
+
+    await client.listProviderModels("p1", true);
+    expect(urls[1]).toBe("http://127.0.0.1:1/v1/settings/providers/p1/models?refresh=1");
+  });
+
+  it("宿主拒绝时把 detail 原样抛给界面（409 未配密钥）", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        new Response(JSON.stringify({ detail: "还没填 API Key" }), {
+          status: 409,
+          headers: { "content-type": "application/problem+json" },
+        }),
+      ),
+    );
+    await expect(createClient("http://127.0.0.1:1", "t").listProviderModels("p1")).rejects.toThrow("还没填 API Key");
+  });
+});
+
 describe("断线自动重连", () => {
   it("重连带 last-event-id 续传，onOpen 让界面恢复在线", async () => {
     const lastEventIds = stubFetch((call) =>

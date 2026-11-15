@@ -22,6 +22,7 @@ import { buildApp } from "../src/app.js";
 import { createAvatarStore } from "../src/avatars.js";
 import { createEventBus } from "../src/events.js";
 import { createLogger } from "../src/logger.js";
+import { createModelCatalog, type ModelCatalog } from "../src/model-catalog.js";
 import { createModelRuntime, type ModelRuntime } from "../src/model-runtime.js";
 import { createMemorySecretBox, createSecretStore } from "../src/secrets.js";
 
@@ -37,6 +38,8 @@ export interface HostOptions {
   dataDir?: string;
   /** 自定义模型运行时（指向假网关时用） */
   modelRuntime?: ModelRuntime;
+  /** 自定义模型清单（复用同一套密钥时用；不传就按 dataDir 新建） */
+  modelCatalog?: ModelCatalog;
   /**
    * 复用已有的库而不是新开一份。
    *
@@ -64,6 +67,7 @@ export function makeHost(options: HostOptions = {}) {
   const dataDir = options.dataDir ?? workspaceRoot;
   const secrets = createSecretStore({ dataDir, box: createMemorySecretBox() });
   const model = options.modelRuntime ?? createModelRuntime({ dataDir, secrets });
+  const modelCatalog = options.modelCatalog ?? createModelCatalog({ dataDir, secrets });
   // 用真实 logger 但静音：接线本身出错（比如字段序列化抛异常）测试会炸出来，
   // 又不会给每次跑测试攒一堆日志文件
   const logger = createLogger({ dir: join(dataDir, "logs"), level: "silent" });
@@ -88,6 +92,7 @@ export function makeHost(options: HostOptions = {}) {
     defaultModel: "mock-model",
     dbVersion: schemaVersion(db),
     model,
+    modelCatalog,
     logger,
     jobs,
     workspaceRoot,
@@ -106,6 +111,7 @@ export function makeHost(options: HostOptions = {}) {
     personaVersions,
     journal,
     model,
+    modelCatalog,
     secrets,
     logger,
     jobs,

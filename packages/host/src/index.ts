@@ -21,6 +21,7 @@ import { buildApp, newToken } from "./app.js";
 import { createAvatarStore } from "./avatars.js";
 import { createEventBus } from "./events.js";
 import { createLogger, type Logger } from "./logger.js";
+import { createModelCatalog } from "./model-catalog.js";
 import { createModelRuntime } from "./model-runtime.js";
 import { createMemorySecretBox, createSecretStore, type SecretBox } from "./secrets.js";
 
@@ -28,6 +29,7 @@ export type { EventBus, Subscriber } from "./events.js";
 export type { Logger } from "./logger.js";
 export { createLogger } from "./logger.js";
 export type { SecretBox } from "./secrets.js";
+export type { ModelCatalog, ModelList } from "./model-catalog.js";
 export type { ModelRuntime } from "./model-runtime.js";
 export { buildApp } from "./app.js";
 export { runTurn } from "./turn.js";
@@ -124,6 +126,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const secretBox = options.secretBox ?? createMemorySecretBox();
   const secrets = createSecretStore({ dataDir, box: secretBox });
   const model = createModelRuntime({ dataDir, secrets });
+  // 模型清单缓存与网关配置同目录：换密钥/改地址时缓存键自动失效
+  const modelCatalog = createModelCatalog({ dataDir, secrets });
   const jobs = createJobService();
   // 头像 blob 跟数据目录走：内容寻址，备份时整目录拷贝即可
   const avatars = createAvatarStore(join(dataDir, "blobs"));
@@ -151,6 +155,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     defaultModel: options.defaultModel ?? "mock-model",
     dbVersion: schemaVersion(db),
     model,
+    modelCatalog,
     ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
     workspaceRoot,
     tier: options.tier ?? "workspace",

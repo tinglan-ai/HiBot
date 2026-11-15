@@ -14,6 +14,7 @@ import {
   type ModelSettings,
   type ModelTestResult,
   type PersonaVersion,
+  type ProviderModels,
   type ProviderList,
   type RewritePersonaInput,
   type ProviderSettings,
@@ -133,6 +134,8 @@ export interface HibotClient {
   setDefaultProvider(providerId: string): Promise<ProviderList>;
   /** 测某个网关通不通（不传 = 默认网关） */
   testProvider(providerId: string | null): Promise<ModelTestResult>;
+  /** 某个网关能看到的模型清单。refresh = true 绕过宿主缓存（用户点「刷新」） */
+  listProviderModels(providerId: string, refresh?: boolean): Promise<ProviderModels>;
   /**
    * 订阅事件流；返回取消函数。
    *
@@ -517,6 +520,11 @@ export function createClient(origin: string, token: string): HibotClient {
         ? "/v1/settings/model/test"
         : `/v1/settings/providers/${encodeURIComponent(providerId)}/test`,
       { method: "POST" },
+    ),
+
+  listProviderModels: (providerId, refresh = false) =>
+    json<ProviderModels>(
+      `/v1/settings/providers/${encodeURIComponent(providerId)}/models${refresh ? "?refresh=1" : ""}`,
     ),
 
     saveModelSettings: (input) =>
