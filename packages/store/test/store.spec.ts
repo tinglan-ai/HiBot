@@ -408,12 +408,29 @@ describe("消息完成标记（内联重试的判据）", () => {
     const s = sessions.create({ agentId: "a" });
     const user = messages.append({ sessionId: s.id, role: "user" }).message;
     const failed = messages.append({ sessionId: s.id, role: "assistant" }).message;
-    expect(messages.hasCompletedAssistantAfter(s.id, user.seq)).toBe(false);
+    expect(messages.countCompletedAssistantAfter(s.id, user.seq)).toBe(0);
 
     messages.markCompleted(failed.id);
-    expect(messages.hasCompletedAssistantAfter(s.id, user.seq)).toBe(true);
+    expect(messages.countCompletedAssistantAfter(s.id, user.seq)).toBe(1);
     // 早于这条用户消息的回复不该挡住它
-    expect(messages.hasCompletedAssistantAfter(s.id, failed.seq)).toBe(false);
+    expect(messages.countCompletedAssistantAfter(s.id, failed.seq)).toBe(0);
+  });
+
+  it("计数可以按作者过滤：群聊要按参与者逐个算", () => {
+    migrate(db, MIGRATIONS);
+    const sessions = createSessionsRepo(db);
+    const messages = createMessagesRepo(db);
+    const s = sessions.create({ agentId: "a" });
+    const user = messages.append({ sessionId: s.id, role: "user" }).message;
+    const fromA = messages.append({ sessionId: s.id, role: "assistant", authorAgentId: "a" }).message;
+    messages.append({ sessionId: s.id, role: "assistant", authorAgentId: "b" });
+
+    messages.markCompleted(fromA.id);
+    // 整体只有一条完成
+    expect(messages.countCompletedAssistantAfter(s.id, user.seq)).toBe(1);
+    // 按作者：a 完成了，b 还没有
+    expect(messages.countCompletedAssistantAfter(s.id, user.seq, "a")).toBe(1);
+    expect(messages.countCompletedAssistantAfter(s.id, user.seq, "b")).toBe(0);
   });
 
   it("listBySession 的 maxSeq 只返回这句话及之前的历史", () => {

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, test } from "@playwright/test";
+import { electronArgs } from "./launch.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(__dirname, "../apps/desktop");
@@ -25,7 +26,7 @@ function cleanup(home: string): void {
 async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-sessmgr-"))) {
   const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
   const app = await electron.launch({
-    args: [appRoot],
+    args: electronArgs(home),
     env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
   });
 

@@ -327,21 +327,29 @@ export function createMessagesRepo(db: Db) {
     },
 
     /**
-     * 这条用户消息之后有没有已经完成的助手回复。
+     * 这条用户消息之后有几条**已完成**的助手回复（可以按作者过滤）。
      *
      * seq 是会话内单调的，比用 created_at 判先后可靠：同一毫秒落库的两条消息
      * 时间戳相同，比时间会漏判。
+     *
+     * 为什么返回数量而不是布尔：群聊里一条用户消息要唤醒多只 Bot，重试的判据是
+     * "该回的人是不是都回完了"，不是"有没有人回过"。一只答完、两只失败时用布尔
+     * 判会得到"已经有回复了"，用户就只能看着半场回复干瞪眼。
      */
-    hasCompletedAssistantAfter(sessionId: string, seq: number): boolean {
-      const row = getRow<{ one: number }>(
+    countCompletedAssistantAfter(sessionId: string, seq: number, authorAgentId?: string | null): number {
+      const row = getRow<{ n: number }>(
         db,
-        `SELECT 1 AS one FROM messages
-          WHERE session_id = ? AND role = 'assistant' AND seq > ? AND completed_at IS NOT NULL
-          LIMIT 1`,
-        sessionId,
-        seq,
+        authorAgentId === undefined || authorAgentId === null
+          ? `SELECT COUNT(*) AS n FROM messages
+              WHERE session_id = ? AND role = 'assistant' AND seq > ? AND completed_at IS NOT NULL`
+          : `SELECT COUNT(*) AS n FROM messages
+              WHERE session_id = ? AND role = 'assistant' AND seq > ? AND completed_at IS NOT NULL
+                AND author_agent_id = ?`,
+        ...(authorAgentId === undefined || authorAgentId === null
+          ? [sessionId, seq]
+          : [sessionId, seq, authorAgentId]),
       );
-      return row !== undefined;
+      return row?.n ?? 0;
     },
 
     /** 回合收尾时记一笔。条件里排除已完成的，重放/重复收尾不会覆盖第一次的时间。 */

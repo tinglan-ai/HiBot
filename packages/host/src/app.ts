@@ -466,7 +466,16 @@ export function buildApp(options: BuildAppOptions): Hono {
    */
   function composeSystemPrompt(agent: { name: string; persona: string } | null, base?: string): string {
     const persona = agent?.persona.trim() ?? "";
-    const identity = persona === "" ? DEFAULT_PERSONA : `你叫「${agent?.name ?? "HiBot"}」。${persona}`;
+    const name = agent?.name ?? "HiBot";
+    /**
+     * 名字**任何时候都要出现**，包括人格为空时。
+     *
+     * 以前人格为空直接返回 DEFAULT_PERSONA，里面没有名字：单聊看不出问题，
+     * 但群聊里每只 Bot 拿到的系统提示一字不差，模型根本不知道自己是谁，
+     * 于是要么都自称同一个名字，要么替别人说话。人格是"性格"，名字是"身份"，
+     * 后者不能由前者是否填写来决定。
+     */
+    const identity = persona === "" ? `你叫「${name}」。${DEFAULT_PERSONA}` : `你叫「${name}」。${persona}`;
     return base ? `${identity}\n\n${base}` : identity;
   }
 
@@ -641,7 +650,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       model: string;
     }): Promise<string> => {
       const { agent, provider, model: modelName } = plan;
-      const { assistantMessageId } = await runAssistantTurn(turnDeps(effectiveTier(options.tier, agent)), {
+      const { assistantMessageId, failed } = await runAssistantTurn(turnDeps(effectiveTier(options.tier, agent)), {
         sessionId,
         authorAgentId: agent.id,
         authorName: agent.name,
@@ -654,6 +663,14 @@ export function buildApp(options: BuildAppOptions): Hono {
         ...(input.historyUpToSeq !== undefined ? { historyUpToSeq: input.historyUpToSeq } : {}),
         signal,
       });
+      /**
+       * 网关报错的参与者要把失败抛出去。
+       *
+       * 它在 turn.ts 里是"安静收尾"（不发 completed、不标完成），所以不抛的话
+       * runInPool 看不到失败：群聊里一只挂了也回 200，用户以为都答完了；
+       * 而失败的那只其实没答，界面只有一条红字，位置还对不上是谁。
+       */
+      if (failed) throw new Error(`「${agent.name}」这一轮没有拿到回复（网关报错）`);
       return assistantMessageId;
     };
 
@@ -1744,7 +1761,16 @@ export function buildApp(options: BuildAppOptions): Hono {
     if (message.role !== "user") {
       return c.json(makeProblem("VALIDATION_FAILED", { detail: "只有用户消息可以重新生成。" }), 400);
     }
-    if (messages.hasCompletedAssistantAfter(sessionId, message.seq)) {
+    /**
+     * 判据是"该回的人是不是都回完了"，不是"有没有人回过"。
+     *
+     * 群聊里一条用户消息要唤醒多只 Bot：一只答完、两只失败时，用布尔判会得到
+     * "已经有回复了"，用户就只能看着半场回复，没有任何入口让剩下的人重来。
+     * 单聊的 responders 只有一只，两种判据等价。
+     */
+    const respondersForCheck = liveResponders(sessionId);
+    const completedReplies = messages.countCompletedAssistantAfter(sessionId, message.seq);
+    if (respondersForCheck.length > 0 && completedReplies >= respondersForCheck.length) {
       return c.json(
         makeProblem("CONFLICT", { detail: "这条消息已经有回复了，不用重新生成。" }),
         409,

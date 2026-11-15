@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, test } from "@playwright/test";
+import { electronArgs } from "./launch.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(__dirname, "../apps/desktop");
@@ -12,7 +13,7 @@ test("screenshot @shot", async () => {
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
   // 截图用 echo 脚本：这张图要展示的是"对话长什么样"，不是"没配模型的报错长什么样"
   const app = await electron.launch({
-    args: [appRoot],
+    args: electronArgs(home),
     env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
   });
 
@@ -48,7 +49,7 @@ test("截图：归档确认与已归档 @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-archive-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
   const app = await electron.launch({
-    args: [appRoot],
+    args: electronArgs(home),
     env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
   });
 
@@ -98,7 +99,7 @@ test("截图：Bot 设置与人格历史 @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-botset-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
   const app = await electron.launch({
-    args: [appRoot],
+    args: electronArgs(home),
     env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
   });
 
@@ -139,7 +140,7 @@ test("截图：后台任务面板 @shot", async () => {
   // 输出用 ASCII：命令要穿过 env 与 Windows 命令行，中文容易被代码页搅成乱码
   const command = `node -e "console.log('building...'); setTimeout(() => {}, 60000)"`;
   const app = await electron.launch({
-    args: [appRoot],
+    args: electronArgs(home),
     env: {
       ...env,
       HIBOT_HEADLESS: "1",
@@ -183,7 +184,7 @@ test("截图：对话面板 @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-sessions-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
   const app = await electron.launch({
-    args: [appRoot],
+    args: electronArgs(home),
     env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
   });
 
@@ -235,7 +236,7 @@ test("截图：审批历史 @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-history-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
   const app = await electron.launch({
-    args: [appRoot],
+    args: electronArgs(home),
     env: {
       ...env,
       HIBOT_HEADLESS: "1",
@@ -275,7 +276,7 @@ test("截图：网关列表与群成员 @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-providers-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
   const app = await electron.launch({
-    args: [appRoot],
+    args: electronArgs(home),
     env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
   });
 
@@ -350,7 +351,7 @@ test("截图：人格分项填写与 @ 联想 @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-persona-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
   const app = await electron.launch({
-    args: [appRoot],
+    args: electronArgs(home),
     env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
   });
 
@@ -424,7 +425,7 @@ test("截图：头像与人格说话式 @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-avatar-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
   const app = await electron.launch({
-    args: [appRoot],
+    args: electronArgs(home),
     env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
   });
 
@@ -460,7 +461,7 @@ test("截图：群里正在输入 @shot", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-shot-typing-"));
   const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
   const app = await electron.launch({
-    args: [appRoot],
+    args: electronArgs(home),
     env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo", HIBOT_MOCK_DELAY_MS: "800" },
   });
 

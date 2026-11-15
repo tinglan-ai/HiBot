@@ -71,7 +71,7 @@ describe("内联重试：POST /v1/sessions/:id/messages/:messageId/retry", () =>
     // 失败留下的半截回复：存在、但不完整
     expect(afterFail.filter((m) => m.role === "assistant")).toHaveLength(1);
     expect(afterFail.find((m) => m.role === "assistant")?.completedAt).toBeNull();
-    expect(messages.hasCompletedAssistantAfter(sessionId, user?.seq ?? 0)).toBe(false);
+    expect(messages.countCompletedAssistantAfter(sessionId, user?.seq ?? 0)).toBe(0);
 
     const retried = await app.request(
       `/v1/sessions/${sessionId}/messages/${user?.id}/retry`,
@@ -211,6 +211,85 @@ describe("内联重试：POST /v1/sessions/:id/messages/:messageId/retry", () =>
     expect(retriedReplies).toHaveLength(2);
     expect(new Set(retriedReplies.map((m) => m.authorAgentId))).toEqual(new Set(["default", zhou]));
     for (const reply of retriedReplies) expect(textOf(reply)).toBe("重答成功");
+    db.close();
+  });
+
+  /**
+   * 群聊里只成功了一只。
+   *
+   * 这是比"整轮失败"更常见也更难受的形态：一只答完、另一只失败。判据若写成
+   * "存在任意一条已完成的回复"，用户就会被 409 挡住，只能看着半场回复。
+   * 正确判据是"该回的人都回完了"。
+   */
+  it("群里只成功一只时仍然可以重试，让没回的补上", async () => {
+    let failZhou = true;
+    const provider: LlmProvider = {
+      id: "one-fails",
+      async *chat(req) {
+        // 系统提示第一句就是「你叫「X」」（composeSystemPrompt），用它区分是谁在请求。
+        // 不能用"整段里包含小周"：群聊的 groupNote 里列了所有参与者的名字，人人都会命中。
+        const system = req.messages.find((m) => m.role === "system")?.content ?? "";
+        const isZhou = system.includes("你叫「小周」");
+        if (isZhou && failZhou) throw new Error("小周的网关挂了");
+        for (const event of textEvents(isZhou ? "小周答" : "HiBot 答")) yield event;
+      },
+    };
+    const { app, db } = makeHost({ provider });
+    const zhou = await createAgent(app, "小周");
+    const created = await app.request("/v1/sessions", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ agentId: "default", participantIds: [zhou], title: "群" }),
+    });
+    const sessionId = ((await created.json()) as { session: { id: string } }).session.id;
+
+    const sent = await app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "群里有一个人会挂", clientMessageId: "partial-1" }),
+    });
+    // 部分成功不是成功：HTTP 要如实报错，不能回 200 让用户以为都答完了
+    expect(sent.status).toBe(500);
+
+    const user = (await listMessages(app, sessionId)).find((m) => m.role === "user");
+    const afterFail = await listMessages(app, sessionId);
+    // 一只完成、一只没有
+    expect(afterFail.filter((m) => m.role === "assistant" && m.completedAt !== null)).toHaveLength(1);
+
+    failZhou = false;
+    const retried = await app.request(`/v1/sessions/${sessionId}/messages/${user?.id}/retry`, {
+      method: "POST",
+      headers: auth,
+    });
+    expect(retried.status).toBe(200);
+
+    const after = await listMessages(app, sessionId);
+    expect(after.filter((m) => m.role === "user")).toHaveLength(1);
+    const completed = after.filter((m) => m.role === "assistant" && m.completedAt !== null);
+    // 两只都有完成的回复了
+    expect(new Set(completed.map((m) => m.authorAgentId))).toEqual(new Set(["default", zhou]));
+    db.close();
+  });
+
+  it("该回的都回完了才拒绝重试", async () => {
+    const { app, db } = makeHost({ provider: scriptedProvider([textEvents("答完了")]) });
+    const created = await app.request("/v1/sessions", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ agentId: "default" }),
+    });
+    const sessionId = ((await created.json()) as { session: { id: string } }).session.id;
+    await app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "正常一句话", clientMessageId: "done-1" }),
+    });
+    const user = (await listMessages(app, sessionId)).find((m) => m.role === "user");
+    const again = await app.request(`/v1/sessions/${sessionId}/messages/${user?.id}/retry`, {
+      method: "POST",
+      headers: auth,
+    });
+    expect(again.status).toBe(409);
     db.close();
   });
 });

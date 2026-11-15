@@ -250,7 +250,7 @@ export function appendUserMessage(
 export async function runTurn(
   deps: RunTurnDeps,
   input: RunTurnInput,
-): Promise<{ assistantMessageId: string }> {
+): Promise<{ assistantMessageId: string; failed: boolean }> {
   appendUserMessage(deps, {
     sessionId: input.sessionId,
     text: input.userText,
@@ -273,7 +273,7 @@ export async function runTurn(
 export async function runAssistantTurn(
   deps: RunTurnDeps,
   input: AssistantTurnInput,
-): Promise<{ assistantMessageId: string }> {
+): Promise<{ assistantMessageId: string; failed: boolean }> {
   const { messages, bus } = deps;
 
   const assistant = messages.append({
@@ -336,8 +336,11 @@ export async function runAssistantTurn(
     })),
   ].filter((m) => m.content.length > 0);
 
-  await driveTurn(deps, state);
-  return { assistantMessageId: assistant.id };
+  const outcome = await driveTurn(deps, state);
+  // 网关报错的回合"没说出口"：调用方（群聊编排、内联重试）要知道这件事，
+  // 才能把 HTTP 报成失败、才能让用户点得动「重新生成」。错误本身已经通过
+  // error 事件与红字告知用户，这里只是把结论传上去。
+  return { assistantMessageId: assistant.id, failed: outcome.failed };
 }
 
 export interface ResumeTurnInput {
@@ -476,12 +479,21 @@ export async function resumeTurn(
  *
  * 停在 suspended 时不发 message.completed：这条消息还没说完，续跑时才收尾。
  */
-async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<void> {
+async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed: boolean }> {
   while (state.remainingRounds > 0) {
     if (state.signal.aborted) break;
     state.remainingRounds -= 1;
 
     const round = await streamRound(deps, state);
+    /**
+     * 网关报错：这一轮没说完，直接结束整个回合，**不要**走 finishTurn。
+     *
+     * 走 finishTurn 会 markCompleted——那条消息会被记成"已完成"，而它其实是空的。
+     * 后果不是"少一条日志"，是重试接口从此永远 409（"这条消息已经有回复了"），
+     * 用户对着一个空气泡再也点不动「重新生成」。错误已经通过 error 事件与红字
+     * 告诉用户了，这里只需要把状态留成"未完成"。
+     */
+    if (round.failed) return { failed: true };
     if (round.calls.length === 0 || state.signal.aborted) break;
 
     // 必须先回传 assistant 的 tool_calls，再给 tool 结果；否则下一轮上下文不完整
@@ -519,21 +531,32 @@ async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<void> {
         content: toolResultContent(call, outcome.content, deps.tier, state.requested),
       });
     }
-    if (suspended) return;
+    if (suspended) return { failed: false };
   }
 
   finishTurn(deps, state);
+  return { failed: false };
 }
 
 /** 发一次模型请求，把流式事件写库并发出去；返回这一轮的正文与工具调用。 */
 async function streamRound(
   deps: RunTurnDeps,
   state: TurnState,
-): Promise<{ text: string; calls: ToolCallPayload[] }> {
+): Promise<{ text: string; calls: ToolCallPayload[]; failed: boolean }> {
   const { messages, bus } = deps;
   let textPartId: string | null = null;
   let reasoningPartId: string | null = null;
   let roundText = "";
+  /**
+   * 本轮是否收到过网关的错误事件。
+   *
+   * 必须记下来：openai 兼容适配器遇到 500/429 时是 **yield 一个 error 事件**、
+   * 而不是 throw（见 packages/llm/src/openai-compatible.ts）。如果这里不记，
+   * driveTurn 会把"一个字的回复都没拿到"当成正常收尾，照样 markCompleted——
+   * 于是界面上是空气泡 + 红字，而重试接口看到 completed_at 非空就永久 409，
+   * 用户再也无法重新生成这条消息。这是"假成功"，比报错更有害。
+   */
+  let failed = false;
   const pending = new Map<number, { id: string; name: string; args: string }>();
 
   for await (const event of untilAborted(
@@ -596,6 +619,8 @@ async function streamRound(
       case "error":
         // 用户点了停止时 provider 也会以中止收场，那不是故障，别弹红字吓人
         if (state.signal.aborted) break;
+        // 这一轮不能算"说完了"：driveTurn 据此跳过 finishTurn
+        failed = true;
         deps.logger.warn("模型返回错误", {
           sessionId: state.sessionId,
           code: event.code,
@@ -618,7 +643,7 @@ async function streamRound(
   const calls = [...pending.entries()]
     .toSorted(([a], [b]) => a - b)
     .map(([, c]) => ({ id: c.id, name: c.name, arguments: c.args }));
-  return { text: roundText, calls };
+  return { text: roundText, calls, failed };
 }
 
 /** 回合收尾：先落完成标记，再发 completed 并带上用量。 */

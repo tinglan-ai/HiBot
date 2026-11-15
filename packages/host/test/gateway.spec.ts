@@ -223,11 +223,11 @@ it("两个网关：群里的两只 Bot 各用自己的网关、自己的模型�
     }
   });
 
-  it("网关 401 时给一条可读错误，回合不崩", async () => {
+  it("网关 401 时给一条可读错误，回合不崩，且回复不算完成", async () => {
     const gateway = await startGateway(() => "", { unauthorized: true });
     try {
       const { dataDir, model } = setup(gateway);
-      const { app, bus, db } = makeHost({ provider: null, modelRuntime: model, dataDir });
+      const { app, bus, messages, db } = makeHost({ provider: null, modelRuntime: model, dataDir });
       const events: string[] = [];
       bus.subscribe({ write: (c) => events.push(c), close: () => {} });
 
@@ -237,9 +237,17 @@ it("两个网关：群里的两只 Bot 各用自己的网关、自己的模型�
         headers: auth,
         body: JSON.stringify({ text: "hi", clientMessageId: "g-3" }),
       });
-      // 回合正常结束（HTTP 200），错误以事件形式告知界面
-      expect(res.status).toBe(200);
+      /**
+       * 以前这里断言 200：回合"正常结束"，错误只以事件形式告知。
+       *
+       * 那是假成功——一个字的回复都没拿到，却回 200，前端会以为"发出去了、它答了"。
+       * 更要紧的是那条 assistant 消息当时被标成"已完成"，重试接口从此永久 409，
+       * 用户对着空气泡再也点不动「重新生成」。现在如实报 500，且不标完成。
+       */
+      expect(res.status).toBe(500);
       expect(events.join("")).toContain("event: error");
+      const assistant = messages.listBySession(sessionId).find((m) => m.role === "assistant");
+      expect(assistant?.completedAt ?? null).toBeNull();
       db.close();
     } finally {
       await gateway.close();
