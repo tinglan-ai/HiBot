@@ -2136,7 +2136,8 @@ export function buildApp(options: BuildAppOptions): Hono {
       .map((a) => ({ id: a.id, name: a.name }));
     const groupNote = `\n\n【群聊】这是一个群聊，参与者：${groupParticipants.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。`;
 
-    const tasks: Array<{ agent: AgentRow; resolved: { provider: LlmProvider; model: string } }> = [];
+    // 不叫 tasks：那个名字在 buildApp 作用域里已经是任务中心台账了，遮蔽它迟早看错
+    const pendingReplies: Array<{ agent: AgentRow; resolved: { provider: LlmProvider; model: string } }> = [];
     const skipped: string[] = [];
     for (const id of recoverableIds) {
       const agent = agents.get(id);
@@ -2149,7 +2150,7 @@ export function buildApp(options: BuildAppOptions): Hono {
         skipped.push(id);
         continue;
       }
-      tasks.push({ agent, resolved });
+      pendingReplies.push({ agent, resolved });
     }
     if (skipped.length > 0) {
       // Bot 被归档 / 网关没了：跳过并结束这个 plan，不无限重试
@@ -2165,7 +2166,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     running.set(plan.sessionId, controller);
     try {
       const failures = await runInPool(
-        tasks,
+        pendingReplies,
         GROUP_REPLY_CONCURRENCY,
         controller.signal,
         (task) =>
@@ -2202,7 +2203,7 @@ export function buildApp(options: BuildAppOptions): Hono {
         logger.info("群聊回合已补跑剩余参与者", {
           planId: plan.id,
           sessionId: plan.sessionId,
-          resumed: tasks.map((task) => task.agent.id),
+          resumed: pendingReplies.map((task) => task.agent.id),
           skipped: skipped.length,
         });
       }

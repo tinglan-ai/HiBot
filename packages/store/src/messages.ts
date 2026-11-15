@@ -184,14 +184,7 @@ export function createMessagesRepo(db: Db) {
     const byMessage = new Map<string, PartRow[]>();
     for (const p of parts) {
       const list = byMessage.get(p.message_id) ?? [];
-      list.push({
-        id: p.id,
-        messageId: p.message_id,
-        kind: p.kind,
-        ordinal: p.ordinal,
-        content: p.content,
-        createdAt: p.created_at,
-      });
+      list.push(toPart(p));
       byMessage.set(p.message_id, list);
     }
 
