@@ -112,6 +112,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
               id: e.message.id,
               sessionId: e.message.sessionId,
               role: e.message.role,
+              authorAgentId: e.message.authorAgentId,
               createdAt: e.message.createdAt,
               parts: e.message.parts.map((p) => ({ id: p.id, kind: p.kind, content: p.content })),
             },

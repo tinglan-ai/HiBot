@@ -12,7 +12,10 @@ import {
   type ModelSettings,
   type ModelTestResult,
   type PersonaVersion,
+  type ProviderList,
+  type ProviderSettings,
   type SaveModelSettingsInput,
+  type SaveProviderInput,
   type SearchHit,
   type SessionSummary,
   type UpdateAgentInput,
@@ -43,6 +46,8 @@ export interface HibotClient {
   rollbackPersona(agentId: string, versionId: number): Promise<AgentSummary>;
   /** 会话列表。传 agentId 只看这个 Bot 的——「对话」面板要的是当前同事的对话，不是全部 */
   listSessions(agentId?: string): Promise<SessionSummary[]>;
+  /** 单个会话的摘要：重启后按 agent.sessionId 恢复时，标题与群成员只能从这里拿 */
+  getSession(sessionId: string): Promise<SessionSummary>;
   /** 重命名会话。标题会 trim；空标题宿主会拒 */
   renameSession(sessionId: string, title: string): Promise<SessionSummary>;
   /**
@@ -60,7 +65,11 @@ export interface HibotClient {
   readJob(jobId: string, offset?: number): Promise<JobOutput>;
   /** 停止任务。幂等：已经结束的返回 false */
   killJob(jobId: string): Promise<boolean>;
-  createSession(agentId: string, title?: string): Promise<SessionSummary>;
+  createSession(agentId: string, title?: string, participantIds?: string[]): Promise<SessionSummary>;
+  /** 群聊加人；返回更新后的会话（参与者已变）。已在群里时幂等 */
+  addParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
+  /** 群聊请人退群；主 Bot 退不了，宿主会拒 */
+  removeParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
   listMessages(sessionId: string): Promise<MessageView[]>;
   sendMessage(sessionId: string, text: string, clientMessageId: string): Promise<void>;
   /** 中断当前回合；没有回合在跑时返回 false（幂等） */
@@ -90,6 +99,18 @@ export interface HibotClient {
   saveModelSettings(input: SaveModelSettingsInput): Promise<ModelSettings>;
   /** 用宿主里"已保存"的配置真打一次请求，结果拿人话回来 */
   testModel(): Promise<ModelTestResult>;
+  /** 所有网关（只有尾号）与默认网关。每只 Bot 可以在自己的设置里挑一个 */
+  listProviders(): Promise<ProviderList>;
+  /** 新网关；第一个会自动成为默认网关 */
+  createProvider(input: SaveProviderInput): Promise<ProviderSettings>;
+  /** 改网关；apiKey 省略 = 沿用已存的密钥 */
+  updateProvider(providerId: string, input: SaveProviderInput): Promise<ProviderSettings>;
+  /** 删网关；默认网关与最后一个网关删不掉（宿主会拒） */
+  removeProvider(providerId: string): Promise<boolean>;
+  /** 设默认网关：没单独挑网关的 Bot 与新建的 Bot 都用它 */
+  setDefaultProvider(providerId: string): Promise<ProviderList>;
+  /** 测某个网关通不通（不传 = 默认网关） */
+  testProvider(providerId: string | null): Promise<ModelTestResult>;
   /**
    * 订阅事件流；返回取消函数。
    *
@@ -126,6 +147,8 @@ export interface MessageView {
   id: string;
   sessionId: string;
   role: "user" | "assistant" | "system";
+  /** 群聊里这条回复的作者；用户消息与升级前的历史为 null */
+  authorAgentId: string | null;
   createdAt: number;
   parts: PartView[];
 }
@@ -194,6 +217,7 @@ export function createClient(origin: string, token: string): HibotClient {
     id: string;
     sessionId: string;
     role: MessageView["role"];
+    authorAgentId: string | null;
     createdAt: number;
     parts: Array<{ id: string; kind: PartView["kind"]; content: string }>;
   }
@@ -278,6 +302,13 @@ export function createClient(origin: string, token: string): HibotClient {
       return r.sessions;
     },
 
+    async getSession(sessionId) {
+      const body = await json<{ session: SessionSummary }>(
+        `/v1/sessions/${encodeURIComponent(sessionId)}`,
+      );
+      return body.session;
+    },
+
     async renameSession(sessionId, title) {
       const body = await json<{ session: SessionSummary }>(
         `/v1/sessions/${encodeURIComponent(sessionId)}`,
@@ -306,12 +337,33 @@ export function createClient(origin: string, token: string): HibotClient {
       return await res.text();
     },
 
-    async createSession(agentId, title) {
+    async createSession(agentId, title, participantIds) {
       const r = await json<{ session: SessionSummary }>("/v1/sessions", {
         method: "POST",
-        body: JSON.stringify({ agentId, ...(title ? { title } : {}) }),
+        body: JSON.stringify({
+          agentId,
+          ...(title ? { title } : {}),
+          // 群聊：>=1 个额外参与者。不传就是单聊，与旧调用方一致
+          ...(participantIds && participantIds.length > 0 ? { participantIds } : {}),
+        }),
       });
       return r.session;
+    },
+
+    async addParticipant(sessionId, agentId) {
+      const body = await json<{ session: SessionSummary }>(
+        `/v1/sessions/${encodeURIComponent(sessionId)}/participants`,
+        { method: "POST", body: JSON.stringify({ agentId }) },
+      );
+      return body.session;
+    },
+
+    async removeParticipant(sessionId, agentId) {
+      const body = await json<{ session: SessionSummary }>(
+        `/v1/sessions/${encodeURIComponent(sessionId)}/participants/${encodeURIComponent(agentId)}`,
+        { method: "DELETE" },
+      );
+      return body.session;
     },
 
     async listMessages(sessionId) {
@@ -367,6 +419,48 @@ export function createClient(origin: string, token: string): HibotClient {
     },
 
     getModelSettings: () => json<ModelSettings>("/v1/settings/model"),
+
+  // ── 多网关 ────────────────────────────────────────────────
+  // 列表里只有尾号，没有明文；密钥只在宿主进程里出现（《05》§3）
+  listProviders: () => json<ProviderList>("/v1/settings/providers"),
+
+  createProvider: async (input) => {
+    const body = await json<{ provider: ProviderSettings }>("/v1/settings/providers", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return body.provider;
+  },
+
+  updateProvider: async (providerId, input) => {
+    const body = await json<{ provider: ProviderSettings }>(
+      `/v1/settings/providers/${encodeURIComponent(providerId)}`,
+      { method: "PATCH", body: JSON.stringify(input) },
+    );
+    return body.provider;
+  },
+
+  removeProvider: async (providerId) => {
+    const body = await json<{ removed: boolean }>(
+      `/v1/settings/providers/${encodeURIComponent(providerId)}`,
+      { method: "DELETE" },
+    );
+    return body.removed;
+  },
+
+  setDefaultProvider: (providerId) =>
+    json<ProviderList>(`/v1/settings/providers/${encodeURIComponent(providerId)}/default`, {
+      method: "POST",
+    }),
+
+  testProvider: (providerId) =>
+    json<ModelTestResult>(
+      // 不传网关 = 测默认网关：老接口本来就是干这个的，别再拿字符串 "default" 冒充 id
+      providerId === null
+        ? "/v1/settings/model/test"
+        : `/v1/settings/providers/${encodeURIComponent(providerId)}/test`,
+      { method: "POST" },
+    ),
 
     saveModelSettings: (input) =>
       json<ModelSettings>("/v1/settings/model", { method: "PUT", body: JSON.stringify(input) }),

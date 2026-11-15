@@ -267,3 +267,78 @@ test("截图：审批历史 @shot", async () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+test("截图：网关列表与群成员 @shot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-providers-"));
+  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+  const app = await electron.launch({
+    args: [appRoot],
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+
+    // 两个网关：列表要能一眼看出谁是默认、密钥尾号、模型名
+    await win.locator("[data-testid=open-settings]").click();
+    await expect(win.locator("[data-testid=settings-panel]")).toBeVisible();
+    await win.locator("[data-testid=settings-provider-name]").fill("公司网关");
+    await win.locator("[data-testid=settings-baseurl]").fill("https://gateway.example.com/v1");
+    await win.locator("[data-testid=settings-model]").fill("gpt-5.1");
+    await win.locator("[data-testid=settings-apikey]").fill("sk-shot-aaaa-1111");
+    await win.locator("[data-testid=settings-save]").click();
+    await expect(win.locator("[data-testid=settings-provider]")).toHaveCount(1, { timeout: 10_000 });
+
+    await win.locator("[data-testid=settings-provider-add]").click();
+    await win.locator("[data-testid=settings-provider-name]").fill("个人网关");
+    await win.locator("[data-testid=settings-baseurl]").fill("https://api.example.net/v1");
+    await win.locator("[data-testid=settings-model]").fill("claude-sonnet-5");
+    await win.locator("[data-testid=settings-apikey]").fill("sk-shot-bbbb-2222");
+    await win.locator("[data-testid=settings-save]").click();
+    await expect(win.locator("[data-testid=settings-provider]")).toHaveCount(2, { timeout: 10_000 });
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/providers-panel.png") });
+
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/providers-panel-dark.png") });
+    await win.evaluate(() => document.documentElement.removeAttribute("data-theme"));
+    await win.getByRole("button", { name: "关闭" }).click();
+
+    // 群成员：三人群里两个可退、一个是主 Bot
+    await win.locator("[data-testid=bot-new]").click();
+    await win.locator("[data-testid=bot-name]").fill("小周");
+    await win.locator("[data-testid=bot-save]").click();
+    await expect(win.locator("[data-testid=current-bot]")).toContainText("小周", { timeout: 10_000 });
+    await win.locator("[data-testid=bot-new]").click();
+    await win.locator("[data-testid=bot-name]").fill("老李");
+    await win.locator("[data-testid=bot-save]").click();
+    await win.locator("[data-testid=bot-item]").filter({ hasText: "小周" }).click();
+
+    await win.locator("[data-testid=open-sessions]").click();
+    await win.locator("[data-testid=session-new-group]").click();
+    await win.locator("[data-testid=group-member]").first().check();
+    await win.locator("[data-testid=group-create]").click();
+    await expect(win.locator("[data-testid=group-panel]")).toHaveCount(0, { timeout: 10_000 });
+
+    await win.locator("[data-testid=composer]").fill("@HiBot 周会改到周四，你看下行不行");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await expect(win.locator("[data-testid=bot-text]")).toHaveCount(1, { timeout: 20_000 });
+
+    await win.locator("[data-testid=open-sessions]").click();
+    await expect(win.locator("[data-testid=group-members]")).toBeVisible({ timeout: 10_000 });
+    await win.locator("[data-testid=group-member-add]").selectOption({ index: 1 });
+    await expect(win.locator("[data-testid=group-member-chip]")).toHaveCount(3, { timeout: 10_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/group-members.png") });
+  } finally {
+    await app.close();
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* 交给系统清理 */
+    }
+  }
+});

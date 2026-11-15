@@ -16,7 +16,14 @@ function ev<T extends DomainEvent["type"]>(
 const created = (id: string, role: "user" | "assistant", parts: Array<{ id: string; kind: "text" | "reasoning"; content: string }> = []) =>
   ev("message.created", {
     sessionId: "s1",
-    message: { id, sessionId: "s1", role, createdAt: 1, parts },
+    message: {
+      id,
+      sessionId: "s1",
+      role,
+      authorAgentId: role === "assistant" ? "a1" : null,
+      createdAt: 1,
+      parts,
+    },
   });
 
 const assistant = (id: string): DomainEvent => created(id, "assistant");
@@ -29,6 +36,11 @@ const deltaAt = (id: string, seqAt: number, text: string): DomainEvent =>
   );
 
 describe("会话事件折叠", () => {
+  it("群聊里保留消息作者，界面才能分出是谁在回话", () => {
+    const state = chatReducer(initialChatState, { type: "event", event: assistant("m0") });
+    expect(state.messages[0]?.authorAgentId).toBe("a1");
+  });
+
   it("创建用户消息时带上初始片段（否则气泡是空的）", () => {
     const state = chatReducer(initialChatState, {
       type: "event",
@@ -176,7 +188,17 @@ describe("事件 seq 去重（断线重放）", () => {
     // 新宿主从 seq=1 重新开始，这条必须真的进来
     const fresh = ev(
       "message.created",
-      { sessionId: "s1", message: { id: "m24", sessionId: "s1", role: "assistant", createdAt: 1, parts: [] } },
+      {
+        sessionId: "s1",
+        message: {
+          id: "m24",
+          sessionId: "s1",
+          role: "assistant",
+          authorAgentId: null,
+          createdAt: 1,
+          parts: [],
+        },
+      },
       1,
     );
     state = chatReducer(state, { type: "event", event: fresh });

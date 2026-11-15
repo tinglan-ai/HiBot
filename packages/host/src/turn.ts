@@ -13,6 +13,7 @@ import {
   type PermissionTier,
   type ToolResult,
 } from "@hibot/tools";
+import type { MessageRow } from "@hibot/store";
 import type { ApprovalsRepo, AuditRepo, GrantsRepo, MessagesRepo, SessionsRepo } from "./ports.js";
 import type { EventBus } from "./events.js";
 import type { Logger } from "./logger.js";
@@ -26,6 +27,33 @@ export interface RunTurnInput {
   systemPrompt?: string;
   historyLimit?: number;
   /** 用户点"停止"时中断整轮（含正在跑的命令） */
+  signal?: AbortSignal;
+  /** 群聊里这条回复是谁说的；单聊可省略 */
+  authorAgentId?: string | null;
+  /** 群聊里自己的名字（历史消息署名要用）；单聊可省略 */
+  authorName?: string;
+}
+
+/**
+ * 一只 Bot 的回复回合（不含用户消息落库）。
+ *
+ * 群聊里用户只说一句话，但每个参与者都要各自接一轮。把"落用户消息"与
+ * "跑回复"分开，是因为它们次数不一样——合在一起就只能给每个 Bot 重复写一遍用户消息。
+ */
+export interface AssistantTurnInput {
+  sessionId: string;
+  /** 这条回复的作者；null = 单聊里没记录作者的历史数据 */
+  authorAgentId: string | null;
+  /** 作者名字：群聊历史里要给别的消息署名 */
+  authorName: string;
+  /** 群聊参与者（含自己）；单聊不传。传了才给历史里的助手消息加「名字：」前缀 */
+  groupParticipants?: ReadonlyArray<{ id: string; name: string }>;
+  /** 用户这一轮说的原话：按需投喂工具时用它判断意图 */
+  userText: string;
+  provider: LlmProvider;
+  model: string;
+  systemPrompt?: string;
+  historyLimit?: number;
   signal?: AbortSignal;
 }
 
@@ -91,46 +119,88 @@ interface ToolPart {
  * 4. 模型要调工具就执行（可能经过审批），把结果回灌后继续下一轮
  * 5. 结束时发 message.completed，带 usage
  */
-export async function runTurn(
-  deps: RunTurnDeps,
-  input: RunTurnInput,
-): Promise<{ assistantMessageId: string }> {
-  const { messages, bus } = deps;
-
-  const { message: userMessage, created } = messages.append({
+/**
+ * 用户消息落库 + 事件。群聊里只发生一次。
+ *
+ * 幂等：同一 clientMessageId 又来了一次就抛 DuplicateMessageError——
+ * 重复执行写/删是真实副作用，静默重跑比报错危险得多。
+ */
+export function appendUserMessage(
+  deps: Pick<RunTurnDeps, "messages" | "sessions" | "bus">,
+  input: { sessionId: string; text: string; clientMessageId: string },
+): MessageRow {
+  const { message, created } = deps.messages.append({
     sessionId: input.sessionId,
     role: "user",
     clientMessageId: input.clientMessageId,
   });
   if (!created) {
-    // 同一个 clientMessageId 又来了一次：这一句已经跑过，不能再跑。
-    // 重复执行写/删是真实副作用，静默重跑比报错危险得多；
     // 返回"首次结果"需要额外的关联查询，等真出现重试需求再做。
-    throw new DuplicateMessageError(userMessage.id);
+    throw new DuplicateMessageError(message.id);
   }
 
-  const userPart = messages.appendPart({
-    messageId: userMessage.id,
+  const part = deps.messages.appendPart({
+    messageId: message.id,
     kind: "text",
-    content: input.userText,
+    content: input.text,
   });
-  bus.emit({
+  deps.bus.emit({
     type: "message.created",
     sessionId: input.sessionId,
     message: {
-      id: userMessage.id,
+      id: message.id,
       sessionId: input.sessionId,
       role: "user",
-      createdAt: userMessage.createdAt,
-      parts: [{ id: userPart.id, kind: "text", content: userPart.content }],
+      authorAgentId: null,
+      createdAt: message.createdAt,
+      parts: [{ id: part.id, kind: "text", content: part.content }],
     },
   });
 
   // 会话的 updated_at 必须跟着消息走：会话列表按它排序，Bot 列表的"最后活跃"也读它。
   // 漏掉这一行，聊过的会话永远排在后面，界面上看起来像"没动静"。
   deps.sessions.touch(input.sessionId);
+  return message;
+}
 
-  const assistant = messages.append({ sessionId: input.sessionId, role: "assistant" }).message;
+/**
+ * 单聊的完整回合：落用户消息 + 一只 Bot 回复。
+ * 群聊请分别调用 appendUserMessage 与 runAssistantTurn。
+ */
+export async function runTurn(
+  deps: RunTurnDeps,
+  input: RunTurnInput,
+): Promise<{ assistantMessageId: string }> {
+  appendUserMessage(deps, {
+    sessionId: input.sessionId,
+    text: input.userText,
+    clientMessageId: input.clientMessageId,
+  });
+  return runAssistantTurn(deps, {
+    sessionId: input.sessionId,
+    authorAgentId: input.authorAgentId ?? null,
+    authorName: input.authorName ?? "HiBot",
+    userText: input.userText,
+    provider: input.provider,
+    model: input.model,
+    ...(input.systemPrompt !== undefined ? { systemPrompt: input.systemPrompt } : {}),
+    ...(input.historyLimit !== undefined ? { historyLimit: input.historyLimit } : {}),
+    ...(input.signal !== undefined ? { signal: input.signal } : {}),
+  });
+}
+
+/** 执行一次助手回复：落 assistant 消息骨架 → 流式写库/发事件 → 工具循环。 */
+export async function runAssistantTurn(
+  deps: RunTurnDeps,
+  input: AssistantTurnInput,
+): Promise<{ assistantMessageId: string }> {
+  const { messages, bus } = deps;
+
+  const assistant = messages.append({
+    sessionId: input.sessionId,
+    role: "assistant",
+    authorAgentId: input.authorAgentId,
+  }).message;
   bus.emit({
     type: "message.created",
     sessionId: input.sessionId,
@@ -138,6 +208,7 @@ export async function runTurn(
       id: assistant.id,
       sessionId: input.sessionId,
       role: "assistant",
+      authorAgentId: input.authorAgentId,
       createdAt: assistant.createdAt,
       parts: [],
     },
@@ -180,10 +251,7 @@ export async function runTurn(
     ...(systemPrompt ? [{ role: "system" as const, content: systemPrompt }] : []),
     ...history.map((m) => ({
       role: m.role,
-      content: m.parts
-        .filter((p) => p.kind === "text")
-        .map((p) => p.content)
-        .join(""),
+      content: historyContent(m, input),
     })),
   ].filter((m) => m.content.length > 0);
 
@@ -285,7 +353,15 @@ export async function runTurn(
     const availableNames = buildTools().map((tool) => tool.name);
     for (const call of calls) {
       if (signal.aborted) break;
-      const result = await runOneTool(deps, input.sessionId, assistant.id, call, signal, availableNames);
+      const result = await runOneTool(
+        deps,
+        input.sessionId,
+        assistant.id,
+        input.authorAgentId,
+        call,
+        signal,
+        availableNames,
+      );
       // request_tools 的"解锁"发生在下一轮的 buildTools()；这里把回执换成
       // 本次申请的真实结果（能用 / 越权 / 不存在），否则模型会反复申请
       const content =
@@ -323,6 +399,8 @@ async function runOneTool(
   deps: RunTurnDeps,
   sessionId: string,
   messageId: string,
+  /** 发起这次调用的 Bot：审批与审计都要能回答"是谁想干的" */
+  agentId: string | null,
   call: ToolCallPayload,
   signal: AbortSignal,
   /** 本回合这一轮实际投喂给模型的工具名。用于"未知工具"时给出可操作的提示 */
@@ -438,6 +516,7 @@ async function runOneTool(
     const description = describeCall(tool.name, parsed.data);
     const approval = approvals.create({
       sessionId,
+      agentId,
       toolName: tool.name,
       description,
       reason: decision.reason,
@@ -608,6 +687,30 @@ function unlockRequestedTools(rawArguments: string, tier: PermissionTier, reques
     unknown.length > 0 ? `没有这些工具：${unknown.join("、")}` : "",
   ].filter((text) => text.length > 0);
   return parts.length > 0 ? parts.join("；") : "没有可解锁的工具。";
+}
+
+/**
+ * 一条历史消息进上下文时的正文。
+ *
+ * 单聊原样返回：assistant 就是"我"，模型不需要被告知。
+ * 群聊必须标作者——七八条 assistant 混在一起，不标名字模型会以为
+ * 那些话都是自己说的，接着就"接着自己上一句"往下编。
+ */
+function historyContent(message: MessageRow & { parts: ReadonlyArray<{ kind: string; content: string }> }, input: AssistantTurnInput): string {
+  const text = message.parts
+    .filter((p) => p.kind === "text")
+    .map((p) => p.content)
+    .join("");
+  if (text === "" || message.role !== "assistant" || input.groupParticipants === undefined) {
+    return text;
+  }
+  // 自己的话不加前缀。于是规则只有一条："有空格的就是别人说的"——
+  // 比自己署自己的名字更好懂，也少一层"我为什么在叫自己名字"的噪声。
+  if (message.authorAgentId === null || message.authorAgentId === input.authorAgentId) {
+    return text;
+  }
+  const name = input.groupParticipants.find((p) => p.id === message.authorAgentId)?.name ?? "某位同事";
+  return `「${name}」：${text}`;
 }
 
 function previewArgs(raw: string): string {

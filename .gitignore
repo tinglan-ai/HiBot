@@ -19,3 +19,6 @@ Thumbs.db
 
 # 临时
 .tmp/
+
+# Playwright 的失败现场与最后运行记录
+test-results/

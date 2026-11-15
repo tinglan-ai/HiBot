@@ -7,6 +7,8 @@ export type GrantScope = "exact_args" | "command_text" | "path" | "host";
 export interface ApprovalRow {
   id: string;
   sessionId: string;
+  /** 发起这次操作的 Bot。群聊里同一会话有多只 Bot，靠 session.agentId 推会推错人 */
+  agentId: string | null;
   toolName: string;
   description: string;
   reason: string;
@@ -23,6 +25,7 @@ export interface ApprovalRow {
 interface RawApproval {
   id: string;
   session_id: string;
+  agent_id: string | null;
   tool_name: string;
   description: string;
   reason: string;
@@ -39,6 +42,7 @@ interface RawApproval {
 const toRow = (r: RawApproval): ApprovalRow => ({
   id: r.id,
   sessionId: r.session_id,
+  agentId: r.agent_id ?? null,
   toolName: r.tool_name,
   description: r.description,
   reason: r.reason,
@@ -80,6 +84,8 @@ export function createApprovalsRepo(db: Db) {
   return {
     create(input: {
       sessionId: string;
+      /** 哪只 Bot 想干的（群聊必需；单聊不传则为 null） */
+      agentId?: string | null;
       toolName: string;
       description: string;
       reason: string;
@@ -92,11 +98,12 @@ export function createApprovalsRepo(db: Db) {
       const now = Date.now();
       const id = newId();
       db.prepare(
-        `INSERT INTO approvals (id, session_id, tool_name, description, reason, args_preview, args_raw, fingerprint, grant_scope, status, created_at, expires_at, decided_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL)`,
+        `INSERT INTO approvals (id, session_id, agent_id, tool_name, description, reason, args_preview, args_raw, fingerprint, grant_scope, status, created_at, expires_at, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL)`,
       ).run(
         id,
         input.sessionId,
+        input.agentId ?? null,
         input.toolName,
         input.description,
         input.reason,

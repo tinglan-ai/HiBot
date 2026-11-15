@@ -30,6 +30,11 @@ export const MessageCreated = z.object({
     id: z.string(),
     sessionId: z.string(),
     role: z.enum(["user", "assistant", "system"]),
+    /**
+     * assistant 消息的作者。群聊里不给这个，界面上就是几个没有名字的气泡，
+     * 用户分不清"是张三还是李四在回我"；用户消息与升级前的历史消息为 null。
+     */
+    authorAgentId: z.string().nullable(),
     createdAt: z.number().int(),
     /**
      * 创建时就已存在的片段。

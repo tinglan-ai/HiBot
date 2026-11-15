@@ -10,6 +10,8 @@ export interface AgentRow {
   persona: string;
   /** 覆盖全局模型名；null = 用设置里那个 */
   model: string | null;
+  /** 用哪个网关；null = 默认网关 */
+  providerId: string | null;
   tier: AgentTier;
   createdAt: number;
   updatedAt: number;
@@ -21,6 +23,7 @@ interface RawAgent {
   emoji: string;
   persona: string;
   model: string | null;
+  provider_id: string | null;
   tier: AgentTier;
   created_at: number;
   updated_at: number;
@@ -33,6 +36,7 @@ const toRow = (r: RawAgent): AgentRow => ({
   emoji: r.emoji,
   persona: r.persona,
   model: r.model,
+  providerId: r.provider_id,
   tier: r.tier,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -55,6 +59,7 @@ export function createAgentsRepo(db: Db) {
       emoji?: string;
       persona?: string;
       model?: string | null;
+      providerId?: string | null;
       tier?: AgentTier;
     }): AgentRow {
       const now = Date.now();
@@ -64,19 +69,41 @@ export function createAgentsRepo(db: Db) {
         emoji: input.emoji ?? "🤖",
         persona: input.persona ?? "",
         model: input.model ?? null,
+        providerId: input.providerId ?? null,
         tier: input.tier ?? "workspace",
         createdAt: now,
         updatedAt: now,
       };
       db.prepare(
-        `INSERT INTO agents (id, name, emoji, persona, model, tier, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(row.id, row.name, row.emoji, row.persona, row.model, row.tier, row.createdAt, row.updatedAt);
+        `INSERT INTO agents (id, name, emoji, persona, model, provider_id, tier, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        row.id,
+        row.name,
+        row.emoji,
+        row.persona,
+        row.model,
+        row.providerId,
+        row.tier,
+        row.createdAt,
+        row.updatedAt,
+      );
       return row;
     },
 
     get(id: string): AgentRow | null {
       const raw = getRow<RawAgent>(db, "SELECT * FROM agents WHERE id = ? AND deleted_at IS NULL", id);
+      return raw ? toRow(raw) : null;
+    },
+
+    /**
+     * 包含已归档的 Bot。
+     *
+     * 只给"历史里这是谁干的"用：Bot 归档了，它当初想删你文件这件事仍然发生过，
+     * 审批历史里写"是 HiBot 干的"比写"未知"诚实得多。
+     */
+    getAny(id: string): AgentRow | null {
+      const raw = getRow<RawAgent>(db, "SELECT * FROM agents WHERE id = ?", id);
       return raw ? toRow(raw) : null;
     },
 
@@ -110,6 +137,7 @@ export function createAgentsRepo(db: Db) {
         emoji?: string | undefined;
         persona?: string | undefined;
         model?: string | null | undefined;
+        providerId?: string | null | undefined;
         tier?: AgentTier | undefined;
       },
     ): AgentRow | null {
@@ -117,11 +145,12 @@ export function createAgentsRepo(db: Db) {
       if (!current) return null;
       runStatement(
         db,
-        `UPDATE agents SET name = ?, emoji = ?, persona = ?, model = ?, tier = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE agents SET name = ?, emoji = ?, persona = ?, model = ?, provider_id = ?, tier = ?, updated_at = ? WHERE id = ?`,
         patch.name ?? current.name,
         patch.emoji ?? current.emoji,
         patch.persona ?? current.persona,
         patch.model === undefined ? current.model : patch.model,
+        patch.providerId === undefined ? current.providerId : patch.providerId,
         patch.tier ?? current.tier,
         Date.now(),
         id,

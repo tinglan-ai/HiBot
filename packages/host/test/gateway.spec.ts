@@ -168,6 +168,61 @@ describe("真实网关链路", () => {
     }
   });
 
+it("两个网关：群里的两只 Bot 各用自己的网关、自己的模型、自己的密钥", async () => {
+    const gatewayA = await startGateway(() => textReply("A 网关的回话"));
+    const gatewayB = await startGateway(() => textReply("B 网关的回话"));
+    try {
+      // 默认网关 = A；再建一个 B，交给第二只 Bot
+      const { dataDir, model } = setup(gatewayA);
+      const second = model.createProvider({
+        name: "B 网关",
+        baseURL: gatewayB.baseURL,
+        model: "m-b",
+        apiKey: "sk-b-key-7777",
+      });
+
+      const { app, bus, db } = makeHost({ provider: null, modelRuntime: model, dataDir });
+      const events: string[] = [];
+      bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+      const created = await app.request("/v1/agents", {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ name: "小周", providerId: second.id }),
+      });
+      expect(created.status).toBe(201);
+      const zhou = ((await created.json()) as { agent: { id: string } }).agent.id;
+
+      const sessionRes = await app.request("/v1/sessions", {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ agentId: "default", participantIds: [zhou] }),
+      });
+      const sessionId = ((await sessionRes.json()) as { session: { id: string } }).session.id;
+
+      const res = await app.request(`/v1/sessions/${sessionId}/messages`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ text: "各报各的", clientMessageId: "g-two" }),
+      });
+      expect(res.status).toBe(200);
+
+      const all = events.join("");
+      expect(all).toContain("A 网关的回话");
+      expect(all).toContain("B 网关的回话");
+
+      // 每条请求真的去了各自的地址，且请求体里的模型名不同
+      expect(gatewayA.requests[0]?.body["model"]).toBe("test-model");
+      expect(gatewayA.requests[0]?.authorization).toBe("Bearer sk-gateway-test");
+      expect(gatewayB.requests[0]?.body["model"]).toBe("m-b");
+      expect(gatewayB.requests[0]?.authorization).toBe("Bearer sk-b-key-7777");
+      db.close();
+    } finally {
+      await gatewayA.close();
+      await gatewayB.close();
+    }
+  });
+
   it("网关 401 时给一条可读错误，回合不崩", async () => {
     const gateway = await startGateway(() => "", { unauthorized: true });
     try {

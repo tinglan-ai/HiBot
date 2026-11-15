@@ -9,6 +9,8 @@ import { z } from "zod";
 export const ApprovalSummary = z.object({
   id: z.string(),
   sessionId: z.string(),
+  /** 发起这次操作的 Bot。群聊里同一会话有多只 Bot，靠会话的主 Bot 推会推错人 */
+  agentId: z.string().nullable(),
   toolName: z.string(),
   /** 人类可读："运行命令：rmdir /s /q build" */
   description: z.string(),

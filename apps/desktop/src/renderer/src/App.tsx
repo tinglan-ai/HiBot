@@ -5,6 +5,9 @@ import type {
   GrantSummary,
   JobSummary,
   PersonaVersion,
+  ProviderList,
+  ProviderSettings,
+  SaveProviderInput,
   SearchHit,
   SessionSummary,
 } from "@hibot/protocol";
@@ -129,6 +132,8 @@ export function App(): React.JSX.Element {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 「对话」面板：同一个 Bot 下的多个会话（一个话题一个），false = 面板关着
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  // 新建群聊弹层。群里至少要有两个 Bot——一个人不叫群聊
+  const [groupOpen, setGroupOpen] = useState(false);
   // 后台任务：面板关着也要 5 秒拉一次，否则用户发现不了"它还在跑"
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [jobsOpen, setJobsOpen] = useState(false);
@@ -138,6 +143,14 @@ export function App(): React.JSX.Element {
   // 新建和从面板切换时手里有对象，只有按 agent.sessionId 恢复时先是 null（标题兜底「新对话」，
   // 打开一次面板就会按列表校正）
   const [currentSession, setCurrentSession] = useState<SessionSummary | null>(null);
+  /**
+   * 正在拉这个会话的历史。
+   *
+   * 加载完成前不能发消息：切过去之后 sessionId 立刻有了，但 listMessages 还没回来；
+   * 这期间发出去的消息会在迟到的 reset 里被整体覆盖掉——用户看着自己刚说的话消失，
+   * 而库里其实有。宁可让输入框多等几百毫秒。
+   */
+  const [loadingSession, setLoadingSession] = useState(false);
   // null = 弹层关着。编辑要带上那一条 Agent，新建不需要目标
   const [botFormTarget, setBotFormTarget] = useState<BotFormTarget | null>(null);
   // 「需要你」面板：跨会话的待审批 + 已记住的授权。放在 App 里而不是面板里，
@@ -176,6 +189,8 @@ export function App(): React.JSX.Element {
 
   // 左栏、顶栏、对话面板都读这一条：派生值，不另存一份 state，否则要多处手工同步
   const currentAgent = agents.find((a) => a.id === currentAgentId) ?? null;
+  // 群聊里每条消息的作者不同，按 id 查一次比每条消息线性扫一遍列表省事
+  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
   /**
    * 载入一个已经存在的会话：切 ref、拉历史与审批、dispatch reset。
@@ -187,6 +202,7 @@ export function App(): React.JSX.Element {
   const loadSession = useCallback(
     async (agent: AgentSummary, sid: string, seq: number, session: SessionSummary | null) => {
       if (seq !== loadSeqRef.current) return;
+      setLoadingSession(true);
       setCurrentAgentId(agent.id);
       // null 表示只拿到了 id（按 agent.sessionId 恢复），标题先兜底，开关一次面板就校正
       setCurrentSession(session);
@@ -200,12 +216,16 @@ export function App(): React.JSX.Element {
       // 用户看到"顶栏是新 Bot、正文是旧 Bot"，会以为数据串了。
       dispatch({ type: "reset", messages: [], approvals: [] });
       try {
-        const [messages, approvals] = await Promise.all([
+        const [messages, approvals, summary] = await Promise.all([
           client.listMessages(sid),
           // 应用重启后审批记录还在库里，切回来要让用户看到"还等你点头"
           client.listApprovals(sid).catch((): ApprovalView[] => []),
+          // 只有 id 的恢复路径（重启、搜到别的会话）：标题与群成员都得补一次，
+          // 否则顶栏显示"新对话"、群聊徽标不亮——数据在库里，界面却说没有
+          session === null ? client.getSession(sid).catch((): SessionSummary | null => null) : Promise.resolve(session),
         ]);
         if (seq !== loadSeqRef.current) return;
+        if (summary !== null) setCurrentSession(summary);
         dispatch({ type: "reset", messages, approvals });
         // 切回一个还在流式的会话：重拉的历史里没有"还在写"这回事，光标得从 ref 补回来，
         // 否则用户看到一条停在半截的消息，分不清是断了还是正在生成
@@ -219,6 +239,9 @@ export function App(): React.JSX.Element {
         }
       } catch (error) {
         if (seq === loadSeqRef.current) dispatch({ type: "error", message: errorText(error) });
+      } finally {
+        // 被更新的一次载入作废时不要清：新的那次会自己清，提前清会让输入框在旧对话上解锁
+        if (seq === loadSeqRef.current) setLoadingSession(false);
       }
     },
     [client],
@@ -502,7 +525,7 @@ export function App(): React.JSX.Element {
 
   const send = useCallback(async () => {
     const text = draft.trim();
-    if (!text || sessionId === null || sendingFor === sessionId) return;
+    if (!text || sessionId === null || loadingSession || sendingFor === sessionId) return;
     const sid = sessionId;
     // ref 和 state 一起动：selectAgent 只认得了 ref（异步回调里读 state 是旧闭包）
     sendingForRef.current = sid;
@@ -530,7 +553,7 @@ export function App(): React.JSX.Element {
       streamingRef.current.delete(sid);
       inputRef.current?.focus();
     }
-  }, [client, draft, sendingFor, sessionId]);
+  }, [client, draft, loadingSession, sendingFor, sessionId]);
 
   // 中断不等于回滚：已经出现的字和已经执行的工具都留着，这就是真实发生的事情
   const stop = useCallback(async () => {
@@ -631,6 +654,28 @@ export function App(): React.JSX.Element {
       return errorText(error);
     }
   }, [client, currentAgent, loadSession]);
+
+  /**
+   * 新建群聊。
+   *
+   * 主 Bot 是当前这只，其余是勾选的同事。建完直接载入：用户刚点完「创建」，
+   * 停在旧会话上会以为没成功。失败把人话交给弹层显示。
+   */
+  const createGroup = useCallback(
+    async (participantIds: string[], title: string): Promise<void> => {
+      if (currentAgent === null) throw new Error("还没选中 Bot");
+      const seq = (loadSeqRef.current += 1);
+      const created = await client.createSession(currentAgent.id, title, participantIds);
+      setGroupOpen(false);
+      setAgents((list) =>
+        list.map((a) =>
+          a.id === currentAgent.id ? { ...a, sessionId: created.id, lastActiveAt: Date.now() } : a,
+        ),
+      );
+      await loadSession(currentAgent, created.id, seq, created);
+    },
+    [client, currentAgent, loadSession],
+  );
 
   /**
    * 点了搜索结果里的某条命中：关面板，跳到它所在的会话。
@@ -747,6 +792,19 @@ export function App(): React.JSX.Element {
           >
             <span className="topbar__sessions-label">对话</span>
             <span className="topbar__sessions-title">{sessionTitle(currentSession)}</span>
+            {/* 群聊与单聊在顶栏就要能分清：同一个标题下，一个是私聊，一个是几个人在听 */}
+            {currentSession !== null && currentSession.participants.length > 1 ? (
+              <span
+                className="topbar__group"
+                title={`群聊：${currentSession.participants
+                  .map((id) => agentById.get(id)?.name)
+                  .filter((name): name is string => name !== undefined)
+                  .join("、")}`}
+                data-testid="group-badge"
+              >
+                👥 {currentSession.participants.length}
+              </span>
+            ) : null}
           </button>
         </div>
         <div className="topbar__actions">
@@ -899,6 +957,12 @@ export function App(): React.JSX.Element {
                     message={m}
                     streaming={state.streamingId === m.id}
                     botName={currentAgent?.name ?? "HiBot"}
+                    // 群聊里按消息自己的作者署名；查不到（Bot 已归档）时给一个人话
+                    author={
+                      m.authorAgentId === null
+                        ? null
+                        : (agentById.get(m.authorAgentId) ?? { name: "已归档的同事", emoji: "👤" })
+                    }
                   />
                 ))}
               </ul>
@@ -926,8 +990,14 @@ export function App(): React.JSX.Element {
               className="composer__input"
               value={draft}
               // 没有会话时禁用：点了"新对话"到会话建好之间，回车不该把消息发到上一个对话
-              disabled={sessionId === null}
-              placeholder={sessionId === null ? "正在准备对话…" : "发消息…（Enter 发送，Shift+Enter 换行）"}
+              disabled={sessionId === null || loadingSession}
+              placeholder={
+                sessionId === null
+                  ? "正在准备对话…"
+                  : loadingSession
+                    ? "正在读取这段对话…"
+                    : "发消息…（Enter 发送，Shift+Enter 换行）"
+              }
               // placeholder 不算标签：读屏只会念"编辑框"，用户得自己试出来这是发消息的地方
               aria-label="消息内容"
               rows={1}
@@ -951,7 +1021,7 @@ export function App(): React.JSX.Element {
               <button
                 className="btn"
                 onClick={() => void send()}
-                disabled={!draft.trim() || sessionId === null}
+                disabled={!draft.trim() || sessionId === null || loadingSession}
                 data-testid="send"
               >
                 发送
@@ -1011,13 +1081,27 @@ export function App(): React.JSX.Element {
         <SessionsPanel
           client={client}
           agent={currentAgent}
+          agents={agents}
           currentSessionId={sessionId}
           onClose={closeSessions}
           onSelect={switchSession}
           onNew={newSession}
+          onNewGroup={() => {
+            setSessionsOpen(false);
+            setGroupOpen(true);
+          }}
           onLoaded={syncSessionTitle}
           onSearchHit={openSearchHit}
           onDeleted={forgetSession}
+        />
+      ) : null}
+
+      {groupOpen && currentAgent !== null ? (
+        <GroupCreateModal
+          agents={agents}
+          currentAgent={currentAgent}
+          onClose={() => setGroupOpen(false)}
+          onCreate={createGroup}
         />
       ) : null}
 
@@ -1061,19 +1145,24 @@ function MessageRow({
   message,
   streaming,
   botName,
+  author,
 }: {
   message: MessageView;
   streaming: boolean;
-  /** 消息归属的 Bot 名字：跟文案张聊却署名 HiBot，人和 Bot 就串了 */
+  /** 兜底名字：消息没记作者（旧数据/单聊）时用它 */
   botName: string;
+  /** 群聊里这条消息的作者；单聊为 null */
+  author: { name: string; emoji: string } | null;
 }): React.JSX.Element {
   const isUser = message.role === "user";
   const text = messageText(message);
   const reasoning = messageReasoning(message);
+  // 群聊里同一个回复区里坐着几个人，不署名用户只能靠语气猜是谁
+  const authorLabel = author === null ? botName : `${author.emoji} ${author.name}`;
 
   return (
     <li className={`msg msg--${isUser ? "user" : "bot"}`}>
-      <div className="msg__role">{isUser ? "你" : botName}</div>
+      <div className="msg__role">{isUser ? "你" : authorLabel}</div>
       {reasoning ? <div className="msg__reasoning">{reasoning}</div> : null}
 
       {/* 按片段顺序渲染：文本、工具卡交替出现时顺序才对 */}
@@ -1255,23 +1344,55 @@ function SettingsPanel({
   /** 保存成功后通知主界面刷新"配没配"，首屏引导要跟着变 */
   onSaved: () => void;
 }): React.JSX.Element {
-  const [form, setForm] = useState<ModelFormValues>({ baseURL: "", model: "", apiKey: "" });
+  // null = 还没拉到。空数组 = 一个网关都没有，两者不能混：还没拉到就说"没配过"是在说假话
+  const [providers, setProviders] = useState<ProviderList | null>(null);
+  // 在编辑哪一个网关；null = 正在新增。第一个网关保存后自动成为默认网关
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState<ModelFormValues & { name: string }>({
+    name: "",
+    baseURL: "",
+    model: "",
+    apiKey: "",
+  });
   // undefined = 还没拉到配置，null = 宿主明确说没有密钥。合成一个值会让面板刚打开就说假话
   const [keyTail, setKeyTail] = useState<string | null | undefined>(undefined);
   const [status, setStatus] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
   const [busy, setBusy] = useState(false);
   // 校验每帧现算，但红字等用户动过手再出：一打开就满屏报错太凶
   const [dirty, setDirty] = useState(false);
+  // 删网关不可撤销（密钥文件跟着删），所以点一下还得再问一次
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+
+  /** 把某个网关填进表单。apiKey 永远留空：明文不回显，留空就是"不改" */
+  const editProvider = useCallback((provider: ProviderSettings | null) => {
+    setDirty(false);
+    setConfirmDeleteId(null);
+    setEditingId(provider?.id ?? null);
+    setKeyTail(provider?.keyTail ?? null);
+    setForm({
+      name: provider?.name ?? "",
+      baseURL: provider?.baseURL ?? "",
+      model: provider?.model ?? "",
+      apiKey: "",
+    });
+  }, []);
+
+  const reloadProviders = useCallback(async (): Promise<ProviderList> => {
+    const list = await client.listProviders();
+    setProviders(list);
+    return list;
+  }, [client]);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        const saved = await client.getModelSettings();
+        const list = await client.listProviders();
         if (cancelled) return;
-        setForm({ baseURL: saved.baseURL, model: saved.model, apiKey: "" });
-        setKeyTail(saved.keyTail);
+        setProviders(list);
+        // 打开时选中默认网关：用户多半是来改它，而不是来新建的
+        editProvider(list.providers.find((p) => p.isDefault) ?? list.providers[0] ?? null);
       } catch (error) {
         if (!cancelled) setStatus({ text: errorText(error), tone: "bad" });
       }
@@ -1279,21 +1400,39 @@ function SettingsPanel({
     return () => {
       cancelled = true;
     };
-  }, [client]);
+  }, [client, editProvider]);
 
-  const check = validateModelForm(form);
+  const check = validateModelForm({ baseURL: form.baseURL, model: form.model, apiKey: form.apiKey });
   const errors: ModelFormErrors = check.ok ? {} : check.errors;
+  // 名字不进 validateModelForm：那是"网关地址/模型名/密钥"那套老规则，名字是新字段
+  const trimmedName = form.name.trim();
+  const nameError =
+    trimmedName === "" ? "给网关起个名字，方便在 Bot 设置里挑" : trimmedName.length > 40 ? "名字最多 40 字" : null;
 
   async function save(): Promise<void> {
     // 再校验一次拿载荷：按钮的 disabled 只是提示，不该是唯一防线
-    const result = validateModelForm(form);
-    if (!result.ok) return;
+    const result = validateModelForm({ baseURL: form.baseURL, model: form.model, apiKey: form.apiKey });
+    if (!result.ok || trimmedName === "" || trimmedName.length > 40) {
+      setDirty(true);
+      return;
+    }
     setBusy(true);
+    setStatus(null);
     try {
-      const saved = await client.saveModelSettings(result.payload);
-      setKeyTail(saved.keyTail);
-      setForm((f) => ({ ...f, apiKey: "" }));
-      setStatus({ text: "已保存", tone: "ok" });
+      const input: SaveProviderInput = {
+        name: trimmedName,
+        baseURL: result.payload.baseURL,
+        model: result.payload.model,
+        ...(result.payload.apiKey === undefined ? {} : { apiKey: result.payload.apiKey }),
+      };
+      const saved =
+        editingId === null
+          ? await client.createProvider(input)
+          : await client.updateProvider(editingId, input);
+      const list = await reloadProviders();
+      // 用列表里那份填表单：它带着 isDefault 与最新的尾号，保存后不该还显示"新建"
+      editProvider(list.providers.find((p) => p.id === saved.id) ?? saved);
+      setStatus({ text: editingId === null ? "已添加网关" : "已保存", tone: "ok" });
       onSaved();
     } catch (error) {
       setStatus({ text: errorText(error), tone: "bad" });
@@ -1302,12 +1441,43 @@ function SettingsPanel({
     }
   }
 
-  // 测的是宿主里已保存的配置，所以表单不合法时不给点：不然测出来的和眼前看到的不是一回事
+  // 测的是宿主里已保存的那份配置：还没保存的新网关没有 id，测出来会和眼前看到的不是一回事
   async function test(): Promise<void> {
+    if (editingId === null) return;
     setBusy(true);
     try {
-      const result = await client.testModel();
+      const result = await client.testProvider(editingId);
       setStatus({ text: result.message, tone: result.ok ? "ok" : "bad" });
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** 设默认：新 Bot、以及没单独挑网关的 Bot 都用它。不用再去每个 Bot 设置里改一遍 */
+  async function makeDefault(providerId: string): Promise<void> {
+    setBusy(true);
+    try {
+      setProviders(await client.setDefaultProvider(providerId));
+      setStatus({ text: "已设为默认网关", tone: "ok" });
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeProvider(providerId: string): Promise<void> {
+    setBusy(true);
+    try {
+      await client.removeProvider(providerId);
+      const list = await reloadProviders();
+      setConfirmDeleteId(null);
+      // 删掉的正是表单里那个：切到默认网关，否则再点保存会把已删的网关写回来
+      if (editingId === providerId) editProvider(list.providers.find((p) => p.isDefault) ?? list.providers[0] ?? null);
+      setStatus({ text: "网关已删除", tone: "ok" });
+      onSaved();
     } catch (error) {
       setStatus({ text: errorText(error), tone: "bad" });
     } finally {
@@ -1320,7 +1490,7 @@ function SettingsPanel({
       <div
         ref={dialogRef}
         tabIndex={-1}
-        className="settings__panel"
+        className="settings__panel settings__panel--providers"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
@@ -1328,89 +1498,221 @@ function SettingsPanel({
         onClick={(event) => event.stopPropagation()}
         onKeyDown={keepFocusInside}
       >
-        <h2 className="settings__title" id="settings-title">
-          模型设置
-        </h2>
-        <p className="settings__intro">填你自己的网关地址和密钥。密钥只存在这台机器上，界面只会回显尾号。</p>
+        {/* 网关多了以后内容会比一屏高：内容自己滚，动作条永远留在底部（否则会盖住最后一行） */}
+        <div className="settings__scroll">
+          <h2 className="settings__title" id="settings-title">
+            模型设置
+          </h2>
+          <p className="settings__intro">
+            可以接多个网关，每个 Bot 在「Bot 设置」里挑一个。密钥只存在这台机器上，界面只会回显尾号。
+          </p>
 
-        <label className="settings__field">
-          <span className="settings__label">网关地址</span>
-          <input
-            className="settings__input"
-            autoFocus
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="https://your-gateway.example.com/v1"
-            value={form.baseURL}
-            onChange={(event) => {
-              setDirty(true);
-              setForm((f) => ({ ...f, baseURL: event.target.value }));
-            }}
-            data-testid="settings-baseurl"
-          />
-          {dirty && errors.baseURL ? <span className="settings__error">{errors.baseURL}</span> : null}
-        </label>
+          <div className="providers__head">
+            <span className="settings__label">网关</span>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() => editProvider(null)}
+              disabled={busy}
+              data-testid="settings-provider-add"
+            >
+              + 新网关
+            </button>
+          </div>
 
-        <label className="settings__field">
-          <span className="settings__label">模型名</span>
-          <input
-            className="settings__input"
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="例如 deepseek-v3.2"
-            value={form.model}
-            onChange={(event) => {
-              setDirty(true);
-              setForm((f) => ({ ...f, model: event.target.value }));
-            }}
-            data-testid="settings-model"
-          />
-          {dirty && errors.model ? <span className="settings__error">{errors.model}</span> : null}
-        </label>
-
-        <label className="settings__field">
-          <span className="settings__label">API Key</span>
-          <input
-            className="settings__input"
-            type="password"
-            spellCheck={false}
-            autoComplete="new-password"
-            placeholder="留空表示不修改"
-            value={form.apiKey}
-            onChange={(event) => {
-              setDirty(true);
-              setForm((f) => ({ ...f, apiKey: event.target.value }));
-            }}
-            data-testid="settings-apikey"
-          />
-          {keyTail === undefined ? null : (
-            <span className="settings__hint" data-testid="settings-key">
-              {keyLabel(keyTail)}
-            </span>
+          {providers === null ? (
+            <p className="settings__hint">正在读取网关…</p>
+          ) : providers.providers.length === 0 ? (
+            <p className="settings__hint">还没有网关。填一个地址和密钥，第一个会自动成为默认网关。</p>
+          ) : (
+            <div className="providers" data-testid="settings-providers">
+              {providers.providers.map((provider) => (
+                <div className="provider-row" key={provider.id} data-testid="settings-provider">
+                  <div className="provider-row__main">
+                    <span className="provider-row__name">
+                      {provider.name}
+                      {provider.isDefault ? <span className="provider-row__badge">默认</span> : null}
+                    </span>
+                    {/* 行里只放"这个网关是谁、能不能用"：地址太长，塞进来会把尾号挤掉，放到悬停提示里 */}
+                    <span className="provider-row__meta" title={provider.baseURL}>
+                      {provider.model} · {provider.keyTail === null ? "未配置密钥" : `密钥 …${provider.keyTail}`}
+                    </span>
+                  </div>
+                  <div className="provider-row__actions">
+                    {provider.isDefault ? null : (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => void makeDefault(provider.id)}
+                        disabled={busy}
+                        data-testid="settings-provider-default"
+                      >
+                        设为默认
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      onClick={() => editProvider(provider)}
+                      disabled={busy}
+                      data-testid="settings-provider-edit"
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      onClick={() => setConfirmDeleteId(provider.id)}
+                      disabled={busy}
+                      data-testid="settings-provider-delete"
+                    >
+                      删除
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
-        </label>
 
-        <div
-          className={`settings__status settings__status--${status === null ? "idle" : status.tone}`}
-          data-testid="settings-status"
-          role="status"
-        >
-          {status?.text ?? ""}
+          {confirmDeleteId === null ? null : (
+            <div className="bot-confirm" role="alert" data-testid="settings-provider-delete-confirm">
+              <span>
+                删除「
+                {providers?.providers.find((p) => p.id === confirmDeleteId)?.name ?? "这个网关"}
+                」？用它的 Bot 会回到默认网关。
+              </span>
+              <span className="bot-confirm__actions">
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => setConfirmDeleteId(null)}
+                  disabled={busy}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() => void removeProvider(confirmDeleteId)}
+                  disabled={busy}
+                  data-testid="settings-provider-delete-ok"
+                >
+                  删除
+                </button>
+              </span>
+            </div>
+          )}
+
+          <p className="provider-form__title">
+            {editingId === null ? "新增网关" : `编辑网关：${form.name || "未命名"}`}
+          </p>
+
+          <label className="settings__field">
+            <span className="settings__label">名字</span>
+            <input
+              className="settings__input"
+              maxLength={40}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="例如 公司网关、便宜模型"
+              value={form.name}
+              onChange={(event) => {
+                setDirty(true);
+                setForm((f) => ({ ...f, name: event.target.value }));
+              }}
+              data-testid="settings-provider-name"
+            />
+            {dirty && nameError !== null ? <span className="settings__error">{nameError}</span> : null}
+          </label>
+
+          <label className="settings__field">
+            <span className="settings__label">网关地址</span>
+            <input
+              className="settings__input"
+              autoFocus
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="https://your-gateway.example.com/v1"
+              value={form.baseURL}
+              onChange={(event) => {
+                setDirty(true);
+                setForm((f) => ({ ...f, baseURL: event.target.value }));
+              }}
+              data-testid="settings-baseurl"
+            />
+            {dirty && errors.baseURL ? <span className="settings__error">{errors.baseURL}</span> : null}
+          </label>
+
+          <label className="settings__field">
+            <span className="settings__label">模型名</span>
+            <input
+              className="settings__input"
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="例如 deepseek-v3.2"
+              value={form.model}
+              onChange={(event) => {
+                setDirty(true);
+                setForm((f) => ({ ...f, model: event.target.value }));
+              }}
+              data-testid="settings-model"
+            />
+            {dirty && errors.model ? <span className="settings__error">{errors.model}</span> : null}
+          </label>
+
+          <label className="settings__field">
+            <span className="settings__label">API Key</span>
+            <input
+              className="settings__input"
+              type="password"
+              spellCheck={false}
+              autoComplete="new-password"
+              placeholder="留空表示不修改"
+              value={form.apiKey}
+              onChange={(event) => {
+                setDirty(true);
+                setForm((f) => ({ ...f, apiKey: event.target.value }));
+              }}
+              data-testid="settings-apikey"
+            />
+            {keyTail === undefined ? null : (
+              <span className="settings__hint" data-testid="settings-key">
+                {keyLabel(keyTail)}
+              </span>
+            )}
+          </label>
+
         </div>
 
         <div className="settings__actions">
+          {/*
+            状态行放进按钮这一排：它跟着操作走，又不会因为内容滚动而被盖住。
+          */}
+          <div
+            className={`settings__status settings__status--${status === null ? "idle" : status.tone}`}
+            data-testid="settings-status"
+            role="status"
+          >
+            {status?.text ?? ""}
+          </div>
           <button className="btn btn--ghost" onClick={onClose}>
             关闭
           </button>
           <button
             className="btn btn--ghost"
             onClick={() => void test()}
-            disabled={!check.ok || busy}
+            disabled={!check.ok || busy || editingId === null}
+            title={editingId === null ? "先保存这个网关，再测连接" : "用已保存的配置真发一次请求"}
             data-testid="settings-test"
           >
             测试连接
           </button>
-          <button className="btn" onClick={() => void save()} disabled={!check.ok || busy} data-testid="settings-save">
+          <button
+            className="btn"
+            onClick={() => void save()}
+            disabled={!check.ok || busy || trimmedName === "" || nameError !== null}
+            data-testid="settings-save"
+          >
             保存
           </button>
         </div>
@@ -1466,11 +1768,19 @@ function BotFormModal({
   const [versions, setVersions] = useState<PersonaVersion[] | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
   const [restoringId, setRestoringId] = useState<number | null>(null);
+  // 网关列表：null = 还没拉到。拉不到就不显示这一格，比摆一个空下拉更少误导
+  const [providers, setProviders] = useState<ProviderList | null>(null);
+  // 这个 Bot 用哪个网关；null = 跟随默认网关。不进 BotFormValues：那是"名字/头像/人格/档位"的校验域
+  const [providerId, setProviderId] = useState<string | null>(editing?.providerId ?? null);
+  // 覆盖网关的模型名；空 = 用网关自己的默认模型
+  const [modelOverride, setModelOverride] = useState(editing?.model ?? "");
   const isDirty =
     form.name !== initialForm.name ||
     form.emoji !== initialForm.emoji ||
     form.persona !== initialForm.persona ||
-    form.tier !== initialForm.tier;
+    form.tier !== initialForm.tier ||
+    providerId !== (editing?.providerId ?? null) ||
+    modelOverride.trim() !== (editing?.model ?? "");
 
   /**
    * 关弹层前的闸门。
@@ -1508,6 +1818,22 @@ function BotFormModal({
     void loadVersions();
   }, [loadVersions]);
 
+  // 网关列表同样打开就拉：选网关是"这个同事用谁付钱"，不该先点开设置再回来
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await client.listProviders();
+        if (!cancelled) setProviders(list);
+      } catch {
+        // 拉不到只是少一个选择器：其余字段照常能存，不打断用户
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
   async function save(): Promise<void> {
     // 再校验一次拿载荷：按钮的 disabled 只是提示，不该是唯一防线
     const result = validateBotForm(form);
@@ -1518,10 +1844,24 @@ function BotFormModal({
     setBusy(true);
     try {
       // 编辑时人格清空也要发出去：PATCH 省略字段等于"不改"，用户删掉的那段就删不掉了
+      // 网关与模型总是显式发：漏掉 providerId 等于"不改"，用户把它切回默认就切不回去了
+      const placement = {
+        providerId,
+        model: modelOverride.trim() === "" ? null : modelOverride.trim(),
+      };
       onSaved(
         editing === null
-          ? await client.createAgent(result.payload)
-          : await client.updateAgent(editing.id, { ...result.payload, persona: result.payload.persona ?? "" }),
+          ? await client.createAgent({
+              ...result.payload,
+              providerId,
+              // 新建接口里 model 只能是字符串或省略："留空"就是省略，不是传 null
+              ...(modelOverride.trim() === "" ? {} : { model: modelOverride.trim() }),
+            })
+          : await client.updateAgent(editing.id, {
+              ...result.payload,
+              persona: result.payload.persona ?? "",
+              ...placement,
+            }),
       );
     } catch (error) {
       setStatus({ text: errorText(error), tone: "bad" });
@@ -1656,6 +1996,49 @@ function BotFormModal({
             })}
           </div>
         </div>
+
+        {/* 网关：多网关之后"这个同事用谁的钱"是它身份的一部分，和档位一样该在这儿选 */}
+        {providers === null || providers.providers.length === 0 ? null : (
+          <label className="settings__field">
+            <span className="settings__label">网关</span>
+            <select
+              className="settings__input"
+              value={providerId ?? ""}
+              onChange={(event) => {
+                setDirty(true);
+                setProviderId(event.target.value === "" ? null : event.target.value);
+              }}
+              data-testid="bot-provider"
+            >
+              <option value="">跟随默认网关</option>
+              {providers.providers.map((provider) => (
+                <option key={provider.id} value={provider.id}>
+                  {`${provider.name}（${provider.model}）${provider.isDefault ? " · 默认" : ""}`}
+                </option>
+              ))}
+            </select>
+            <span className="settings__hint">
+              换网关就是换"谁付钱、谁算"。一个网关不够用时，到「模型设置」里再加一个。
+            </span>
+          </label>
+        )}
+
+        <label className="settings__field">
+          <span className="settings__label">模型名（可留空）</span>
+          <input
+            className="settings__input"
+            maxLength={200}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="留空 = 用网关默认的那个；填了就只用这个模型"
+            value={modelOverride}
+            onChange={(event) => {
+              setDirty(true);
+              setModelOverride(event.target.value);
+            }}
+            data-testid="bot-model"
+          />
+        </label>
 
         <div className="settings__field">
           <label className="settings__label" htmlFor="bot-persona">
@@ -1962,21 +2345,27 @@ function ArchivedPanel({
 function SessionsPanel({
   client,
   agent,
+  agents,
   currentSessionId,
   onClose,
   onSelect,
   onNew,
+  onNewGroup,
   onLoaded,
   onSearchHit,
   onDeleted,
 }: {
   client: HibotClient;
   agent: AgentSummary;
+  /** 全部 Bot：群聊行要显示人数，搜索命中要写清是哪位同事说的 */
+  agents: AgentSummary[];
   currentSessionId: string | null;
   onClose: () => void;
   onSelect: (session: SessionSummary) => void;
   /** 新建对话。成功返回 null（面板自己收起来），失败返回给用户看的人话 */
   onNew: () => Promise<string | null>;
+  /** 打开「新建群聊」弹层（面板先关掉，两个弹层叠着没人受得了） */
+  onNewGroup: () => void;
   /** 列表拉到了：顶栏标题要靠它校正——按 agent.sessionId 恢复的会话本地手里没有对象 */
   onLoaded: (sessions: SessionSummary[]) => void;
   /** 点了搜索命中：关面板并跳到那条消息所在的会话，换会话与顶栏标题由 App 负责 */
@@ -2128,6 +2517,74 @@ function SessionsPanel({
 
   // 时间只按打开面板这一刻算：列表不会在这里实时走动，没必要每来一个 token 重算一遍
   const now = Date.now();
+  const agentNames = new Map(agents.map((a) => [a.id, a.name]));
+
+  // ── 群成员 ────────────────────────────────────────────────
+  // 加人/退群只在群聊里出现：单聊下面挂一排"群成员"会让一对一显得很奇怪
+  const [memberBusy, setMemberBusy] = useState(false);
+  const [memberError, setMemberError] = useState<string | null>(null);
+  const agentById = new Map(agents.map((a) => [a.id, a]));
+  const currentGroup =
+    sessions?.find((s) => s.id === currentSessionId && s.participants.length > 1) ?? null;
+  const addable =
+    currentGroup === null ? [] : agents.filter((a) => !currentGroup.participants.includes(a.id));
+
+  /**
+   * 自动群名里写着成员名单，成员一变它就过时了（顶栏写"群聊 · 小周、HiBot"，徽标却是 3）。
+   *
+   * 只改自动生成的那种（以「群聊」开头）：用户自己起的名字是他们的话，不该被系统改写。
+   * 改名失败不算加人失败——人已经进群了，名字下次还能改。
+   */
+  async function refreshGroupTitle(session: SessionSummary): Promise<SessionSummary> {
+    if (session.title === null || !session.title.startsWith("群聊")) return session;
+    const names = session.participants
+      .map((id) => agentById.get(id)?.name)
+      .filter((name): name is string => name !== undefined);
+    if (names.length === 0) return session;
+    const title = Array.from(`群聊 · ${names.join("、")}`).slice(0, 100).join("");
+    if (title === session.title) return session;
+    try {
+      return await client.renameSession(session.id, title);
+    } catch {
+      return session;
+    }
+  }
+
+  /** 加人/退群共用：替换列表里那一行，并让 App 顶栏的群徽标跟着变 */
+  function applyMemberChange(updated: SessionSummary): void {
+    setSessions((rows) => rows?.map((s) => (s.id === updated.id ? updated : s)) ?? rows);
+    onLoaded([updated]);
+  }
+
+  async function addMember(agentId: string): Promise<void> {
+    if (currentGroup === null || agentId === "") return;
+    setMemberBusy(true);
+    setMemberError(null);
+    try {
+      const updated = await refreshGroupTitle(await client.addParticipant(currentGroup.id, agentId));
+      applyMemberChange(updated);
+      setNotice({ text: `已把 ${agentById.get(agentId)?.name ?? "这位同事"} 拉进群`, tone: "ok" });
+    } catch (err) {
+      setMemberError(errorText(err));
+    } finally {
+      setMemberBusy(false);
+    }
+  }
+
+  async function removeMember(agentId: string): Promise<void> {
+    if (currentGroup === null) return;
+    setMemberBusy(true);
+    setMemberError(null);
+    try {
+      const updated = await refreshGroupTitle(await client.removeParticipant(currentGroup.id, agentId));
+      applyMemberChange(updated);
+      setNotice({ text: `已请 ${agentById.get(agentId)?.name ?? "这位同事"} 退群`, tone: "ok" });
+    } catch (err) {
+      setMemberError(errorText(err));
+    } finally {
+      setMemberBusy(false);
+    }
+  }
   /** 确认条要写出删的是哪个对话的标题；列表还没拉到时退回一句通用文案 */
   const deletingSession = sessions?.find((s) => s.id === confirmDeleteId) ?? null;
 
@@ -2172,7 +2629,80 @@ function SessionsPanel({
           >
             {busy ? "新建中…" : "+ 新建对话"}
           </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={onNewGroup}
+            disabled={agents.length < 2}
+            title={agents.length < 2 ? "至少要有两个 Bot 才能组群聊" : "建一个多人群聊"}
+            data-testid="session-new-group"
+          >
+            + 新建群聊
+          </button>
         </div>
+
+        {currentGroup === null ? null : (
+          <div className="group-manage" data-testid="group-members">
+            <div className="group-manage__row">
+              <span className="group-manage__label">群成员</span>
+              {currentGroup.participants.map((pid) => {
+                const member = agentById.get(pid);
+                const primary = pid === currentGroup.agentId;
+                return (
+                  <span className="group-chip" key={pid} data-testid="group-member-chip">
+                    <span className="group-chip__name">
+                      {member === undefined ? "已归档的同事" : `${member.emoji} ${member.name}`}
+                    </span>
+                    {primary ? (
+                      <span className="group-chip__tag" title="主 Bot：这个对话属于它">
+                        主
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="group-chip__remove"
+                        aria-label={`请 ${member?.name ?? "这位同事"} 退群`}
+                        title="请它退群"
+                        disabled={memberBusy}
+                        onClick={() => void removeMember(pid)}
+                        data-testid="group-member-remove"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+              {addable.length === 0 ? null : (
+                <select
+                  className="settings__input group-manage__add"
+                  value=""
+                  disabled={memberBusy}
+                  aria-label="加一位同事进群"
+                  data-testid="group-member-add"
+                  onChange={(event) => void addMember(event.target.value)}
+                >
+                  <option value="">+ 加人</option>
+                  {addable.map((a) => (
+                    <option key={a.id} value={a.id}>{`${a.emoji} ${a.name}`}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+            <p className="group-manage__hint">
+              发消息时 <code>@名字</code> 只叫某一位；不点名就是大家依次回。
+            </p>
+            {memberError === null ? null : (
+              <div
+                className="settings__status settings__status--bad"
+                role="alert"
+                data-testid="group-member-error"
+              >
+                {memberError}
+              </div>
+            )}
+          </div>
+        )}
 
         {notice === null ? null : (
           <div
@@ -2244,7 +2774,13 @@ function SessionsPanel({
                     <span className="search-hit__meta">
                       <span className="search-hit__title">{sessionTitle(hit)}</span>
                       <span className="search-hit__role">
-                        {hit.role === "user" ? "你" : hit.role === "assistant" ? agent.name : "系统"}
+                        {hit.role === "user"
+                          ? "你"
+                          : hit.role === "assistant"
+                            ? (hit.authorAgentId === null
+                                ? agent.name
+                                : (agentNames.get(hit.authorAgentId) ?? "已归档的同事"))
+                            : "系统"}
                       </span>
                     </span>
                   </button>
@@ -2304,6 +2840,18 @@ function SessionsPanel({
                       onClick={() => onSelect(session)}
                     >
                       <span className="session-row__title">{sessionTitle(session)}</span>
+                      {session.participants.length > 1 ? (
+                        <span
+                          className="session-row__group"
+                          title={`群聊：${session.participants
+                            .map((id) => agentNames.get(id))
+                            .filter((name): name is string => name !== undefined)
+                            .join("、")}`}
+                          data-testid="session-group"
+                        >
+                          👥 {session.participants.length}
+                        </span>
+                      ) : null}
                       {active ? (
                         <span className="session-row__now" data-testid="session-current">
                           当前
@@ -2364,6 +2912,150 @@ function SessionsPanel({
     </div>
   );
 }
+/**
+ * 新建群聊。
+ *
+ * 群聊是"一队同事在一个话题里"：你发一句话，参与者依次各自回。
+ * 一个人不叫群聊，所以至少要再选一位；只剩一个 Bot 时按钮直接禁用，
+ * 不给用户一个点完才告诉他"不行"的按钮。
+ */
+function GroupCreateModal({
+  agents,
+  currentAgent,
+  onClose,
+  onCreate,
+}: {
+  agents: AgentSummary[];
+  currentAgent: AgentSummary;
+  onClose: () => void;
+  /** 参与者（不含主 Bot）与群名。失败会抛，弹层负责显示人话 */
+  onCreate: (participantIds: string[], title: string) => Promise<void>;
+}): React.JSX.Element {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dialogRef = useDialogFocus<HTMLDivElement>(() => {
+    if (!busy) onClose();
+  });
+  // 主 Bot 不进候选：它一定在群里，多一个勾选框只会让人以为可以不选自己
+  const candidates = agents.filter((a) => a.id !== currentAgent.id);
+  const chosen = [currentAgent, ...candidates.filter((a) => selected.includes(a.id))];
+  const fallbackTitle = Array.from(`群聊 · ${chosen.map((a) => a.name).join("、")}`).slice(0, 100).join("");
+  const canCreate = selected.length > 0 && !busy;
+
+  function toggle(id: string): void {
+    setSelected((current) =>
+      current.includes(id) ? current.filter((value) => value !== id) : [...current, id],
+    );
+  }
+
+  async function submit(): Promise<void> {
+    if (!canCreate) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onCreate(selected, title.trim() === "" ? fallbackTitle : title.trim());
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="settings"
+      data-testid="group-backdrop"
+      onClick={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="settings__panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="group-title"
+        data-testid="group-panel"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={keepFocusInside}
+      >
+        <h2 className="settings__title" id="group-title">
+          新建群聊
+        </h2>
+        <p className="settings__intro">
+          选几个同事一起聊。你发一条消息，他们会依次各自回复；每个人用自己的模型和权限。
+        </p>
+
+        <label className="settings__field">
+          <span>群名（不填就用名字拼一个）</span>
+          <input
+            className="settings__input"
+            value={title}
+            maxLength={100}
+            disabled={busy}
+            placeholder={fallbackTitle}
+            onChange={(event) => setTitle(event.target.value)}
+            data-testid="group-title-input"
+          />
+        </label>
+
+        <div className="group-members" data-testid="group-members">
+          <div className="group-members__host">
+            <span className="group-members__emoji" aria-hidden="true">
+              {currentAgent.emoji}
+            </span>
+            <span>{currentAgent.name}</span>
+            <span className="group-members__tag">当前对话的 Bot</span>
+          </div>
+          {candidates.length === 0 ? (
+            <p className="panel__empty">现在只有这一个 Bot。先在左栏新建一个，才能组群聊。</p>
+          ) : (
+            candidates.map((a) => (
+              <label key={a.id} className="group-member">
+                <input
+                  type="checkbox"
+                  checked={selected.includes(a.id)}
+                  disabled={busy}
+                  onChange={() => toggle(a.id)}
+                  data-testid="group-member"
+                />
+                <span className="group-member__emoji" aria-hidden="true">
+                  {a.emoji}
+                </span>
+                <span>{a.name}</span>
+              </label>
+            ))
+          )}
+        </div>
+
+        {error === null ? null : (
+          <div className="settings__status settings__status--bad" role="alert" data-testid="group-error">
+            {error}
+          </div>
+        )}
+
+        <div className="settings__actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void submit()}
+            disabled={!canCreate}
+            data-testid="group-create"
+          >
+            {busy ? "创建中…" : "创建群聊"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** 授权范围的中文。用户不需要知道 `exact_args` 是什么意思，只需要知道"它被允许了什么"。 */
 /** 后台任务的状态文案。四个状态都要能一眼分清——"已停止"和"已超时"是两件事。 */
 const JOB_STATUS_LABEL: Record<JobSummary["status"], string> = {

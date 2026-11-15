@@ -878,6 +878,14 @@ body {
   padding-bottom: var(--space-5);
   margin-bottom: calc(-1 * var(--space-5));
   background: var(--color-surface);
+  /* 动作条里的状态行吃掉剩余宽度：按钮永远靠右，长提示自己换行 */
+  align-items: center;
+}
+
+.settings__actions .settings__status {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
 }
 
 /* ---------- 归档确认层与「已归档」弹层 ---------- */
@@ -1700,3 +1708,256 @@ body {
 .topbar__jobs {
   position: relative;
 }
+
+/* 群聊：顶栏人数、面板里的成员多选、会话行的人数标记 */
+.topbar__group {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.session-row__group {
+  margin-left: 6px;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.group-members {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 12px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.group-members__host,
+.group-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+
+/* 主 Bot 不是"可选之一"，虚线框区分一下 */
+.group-members__host {
+  border-style: dashed;
+}
+
+.group-member {
+  cursor: pointer;
+}
+
+.group-member:hover {
+  background: var(--color-hover);
+}
+
+.group-member input {
+  margin: 0;
+}
+
+.group-member__emoji,
+.group-members__emoji {
+  font-size: 16px;
+}
+
+.group-members__tag {
+  margin-left: auto;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+/* ---------- 群成员管理（「对话」面板里，只对群聊出现） ---------- */
+/*
+ * 加人/退群是"这个群由谁组成"的事，和列会话不是一回事，
+ * 所以单独一块、放在搜索与列表之间：不打开对话框就能看到并修改。
+ */
+.group-manage {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.group-manage__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.group-manage__label {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* 一个成员一个胶囊：名字 + 主标记/移除按钮，群大了会换行而不是撑破面板 */
+.group-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px 3px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-bg);
+  color: var(--color-text-primary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.group-chip__tag {
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+  padding: 0 4px;
+}
+
+/* 点击区域给够 18px：12px 的字配一个小叉，点起来像在拆炸弹 */
+.group-chip__remove {
+  width: 18px;
+  height: 18px;
+  display: inline-grid;
+  place-items: center;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.group-chip__remove:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text-primary);
+}
+
+.group-chip__remove:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.group-manage__add {
+  width: auto;
+  height: 28px;
+  padding: 0 var(--space-2);
+  font-size: 12px;
+}
+
+.group-manage__hint {
+  margin: 6px 0 0;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+.group-manage__hint code {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+}
+
+/* ---------- 多网关：设置面板里的网关列表 ---------- */
+/* 网关多起来之后面板会比一屏高：内容区自己滚，底部按钮不跟着滚、也不盖住内容 */
+.settings__panel--providers {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.settings__panel--providers .settings__scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  /* 滚动条贴内容边，不压住输入框的焦点环 */
+  padding-right: 4px;
+}
+
+.settings__panel--providers .settings__actions {
+  position: static;
+  padding-bottom: 0;
+  margin-bottom: 0;
+  margin-top: var(--space-3);
+}
+
+.providers__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: var(--space-2) 0;
+}
+
+.providers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+}
+
+.provider-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.provider-row__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.provider-row__name {
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.provider-row__badge {
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-ok-bg);
+  color: var(--color-ok-fg);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.provider-row__meta {
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.provider-form__title {
+  margin: var(--space-3) 0 var(--space-1);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+

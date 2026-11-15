@@ -12,6 +12,11 @@ export type HealthResponse = z.infer<typeof HealthResponse>;
 export const CreateSessionInput = z.object({
   agentId: z.string().min(1),
   title: z.string().max(200).optional(),
+  /**
+   * 群聊的参与者（不含主 Bot 也行，主 Bot 会自动加进去）。
+   * 上限 12：再多一个群就是"一场会"，每个 Bot 都要跑一轮，钱和时间都按人数乘。
+   */
+  participantIds: z.array(z.string().min(1)).max(12).optional(),
 });
 export type CreateSessionInput = z.infer<typeof CreateSessionInput>;
 
@@ -19,6 +24,8 @@ export const SessionSummary = z.object({
   id: z.string(),
   agentId: z.string(),
   title: z.string().nullable(),
+  /** 参与者（含主 Bot），主 Bot 排第一；单聊只有一个。界面靠长度区分群聊 */
+  participants: z.array(z.string()),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });
@@ -45,6 +52,10 @@ export const InterruptResult = z.object({
   aborted: z.boolean(),
 });
 export type InterruptResult = z.infer<typeof InterruptResult>;
+
+/** 往群聊里加人。上限 12（连同主 Bot）由路由层按现有参与者数校验，这里只管"加谁"。 */
+export const AddParticipantInput = z.object({ agentId: z.string().min(1) });
+export type AddParticipantInput = z.infer<typeof AddParticipantInput>;
 
 /** 审批决定。决定后宿主恢复挂起的工具调用（《10-架构/04》§4.4）。 */
 export const DecideApprovalInput = z.object({

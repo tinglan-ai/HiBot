@@ -26,6 +26,8 @@ export const SearchHit = z.object({
   role: z.enum(["user", "assistant", "system"]),
   /** 命中位置前后各一小段，前端直接显示，不需要自己再截 */
   snippet: z.string(),
+  /** 这条消息的作者（群聊里搜到的是谁说的）；用户消息为 null */
+  authorAgentId: z.string().nullable(),
   createdAt: z.number().int(),
 });
 export type SearchHit = z.infer<typeof SearchHit>;

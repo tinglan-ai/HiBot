@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import {
   API_PREFIX,
+  AddParticipantInput,
   ApprovalSummary,
   CreateAgentInput,
   CreateSessionInput,
@@ -11,18 +12,20 @@ import {
   RenameSessionInput,
   RollbackPersonaInput,
   SaveModelSettingsInput,
+  SaveProviderInput,
   SearchResponse,
   SendMessageInput,
   UpdateAgentInput,
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
-import type { ApprovalRow, MessageRow, PartRow, SessionRow } from "@hibot/store";
+import type { AgentRow, ApprovalRow, MessageRow, PartRow, SessionRow } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import type { EventBus } from "./events.js";
 import type { ModelRuntime } from "./model-runtime.js";
 import type { Logger } from "./logger.js";
-import { DuplicateMessageError, runTurn } from "./turn.js";
+import { DuplicateMessageError, appendUserMessage, runAssistantTurn } from "./turn.js";
+import { parseMentions } from "./mentions.js";
 import type {
   AgentsRepo,
   ApprovalsRepo,
@@ -114,6 +117,9 @@ const EXPORT_MAX_MESSAGES = 10_000;
 
 /** 搜索词上限。再长就不是搜索，是往 LIKE 里塞一整段文章 */
 const SEARCH_QUERY_MAX_CHARS = 200;
+
+/** 群聊人数上限，与 CreateSessionInput.participantIds 的 max(12) 对齐 */
+const GROUP_PARTICIPANTS_MAX = 12;
 const SEARCH_DEFAULT_LIMIT = 20;
 const SEARCH_MAX_LIMIT = 50;
 
@@ -159,9 +165,19 @@ function renderToolCall(content: string): string | null {
  * system 也不导出：那是拼给模型的规则，不是两个人之间的对话。
  * 文本与工具卡按片段顺序穿插；返回 null 表示这条消息没有可导出的内容。
  */
-function renderMessage(message: MessageRow & { parts: PartRow[] }, botName: string): string | null {
+function renderMessage(
+  message: MessageRow & { parts: PartRow[] },
+  fallbackBotName: string,
+  names: ReadonlyMap<string, string>,
+): string | null {
   if (message.role !== "user" && message.role !== "assistant") return null;
-  const label = message.role === "user" ? EXPORT_USER_LABEL : botName;
+  // 群聊里每条回复署自己的作者；旧数据没有作者，退回会话的主 Bot
+  const label =
+    message.role === "user"
+      ? EXPORT_USER_LABEL
+      : message.authorAgentId !== null
+        ? (names.get(message.authorAgentId) ?? fallbackBotName)
+        : fallbackBotName;
   const blocks: string[] = [];
   let text = "";
   const flushText = (): void => {
@@ -187,15 +203,20 @@ function renderMessage(message: MessageRow & { parts: PartRow[] }, botName: stri
 /** 导出全文：标题 + Bot 与导出时间 + 按顺序的各方消息 */
 function renderExport(input: {
   title: string | null;
-  botName: string;
+  /** 顶栏那行"和谁聊的"：单聊是 Bot 名，群聊是参与者名单 */
+  botLabel: string;
+  /** Bot id → 名字：群聊里每条回复署自己的作者 */
+  names: ReadonlyMap<string, string>;
+  /** 查不到作者时的兜底名字（会话的主 Bot，或升级前的历史数据） */
+  fallbackBotName: string;
   exportedAt: number;
   messages: Array<MessageRow & { parts: PartRow[] }>;
 }): string {
   const rawTitle = input.title?.trim() ?? "";
   const title = rawTitle === "" ? UNTITLED_EXPORT : rawTitle;
-  const header = `# ${title}\n\n> Bot：${input.botName} · 导出时间：${localIso(input.exportedAt)}\n\n---`;
+  const header = `# ${title}\n\n> Bot：${input.botLabel} · 导出时间：${localIso(input.exportedAt)}\n\n---`;
   const blocks = input.messages
-    .map((m) => renderMessage(m, input.botName))
+    .map((m) => renderMessage(m, input.fallbackBotName, input.names))
     .filter((b): b is string => b !== null);
   return `${[header, ...blocks].join("\n\n")}\n`;
 }
@@ -258,9 +279,13 @@ export function buildApp(options: BuildAppOptions): Hono {
    * 注入的 provider 优先（测试与 E2E 靠它可复现），否则读用户设置；
    * 两者都没有就是**没配模型**——这时不能拿 mock 假装能聊，要明确告诉用户去设置。
    */
-  function pickModel(): { provider: LlmProvider; model: string } | null {
-    if (options.provider) return { provider: options.provider, model: defaultModel };
-    return model.resolve();
+  function pickModel(agent?: {
+    providerId?: string | null;
+    model?: string | null;
+  }): { provider: LlmProvider; model: string } | null {
+    // 注入的 provider 是测试/E2E 的替身，不分网关；模型名仍然尊重 Bot 的选择
+    if (options.provider) return { provider: options.provider, model: agent?.model ?? defaultModel };
+    return model.resolve(agent);
   }
   const app = new Hono();
 
@@ -369,9 +394,15 @@ export function buildApp(options: BuildAppOptions): Hono {
     source: readonly T[],
   ): Array<T & { sessionId: string | null; lastActiveAt: number | null }> {
     const recent = new Map<string, { id: string; updatedAt: number }>();
-    // sessions.list() 已按 updated_at DESC 排好，第一个就是每个 Bot 最近的会话
+    // sessions.list() 已按 updated_at DESC 排好，第一个就是每个 Bot 最近的会话。
+    // 群聊里"最近聊过"要算到每个参与者头上：B 在群里刚说过话，
+    // 回到左栏却显示"没聊过"，用户会以为那句没发出去。
+    // N+1 在这里可以接受：本地应用，会话数量级是几十，SQLite 是内存查询。
     for (const session of sessions.list()) {
-      if (!recent.has(session.agentId)) recent.set(session.agentId, session);
+      const participants = sessions.participants(session.id);
+      for (const id of participants.length > 0 ? participants : [session.agentId]) {
+        if (!recent.has(id)) recent.set(id, session);
+      }
     }
     return source.map((agent) => {
       const last = recent.get(agent.id);
@@ -409,6 +440,7 @@ export function buildApp(options: BuildAppOptions): Hono {
         ...(parsed.data.emoji !== undefined ? { emoji: parsed.data.emoji } : {}),
         ...(parsed.data.persona !== undefined ? { persona: parsed.data.persona } : {}),
         ...(parsed.data.model !== undefined ? { model: parsed.data.model } : {}),
+        ...(parsed.data.providerId !== undefined ? { providerId: parsed.data.providerId } : {}),
         ...(parsed.data.tier !== undefined ? { tier: parsed.data.tier } : {}),
       });
       // 第一版人格：没有它，"改过一次之后就找不回最初的设定"了。
@@ -561,6 +593,28 @@ export function buildApp(options: BuildAppOptions): Hono {
     return session !== null && session.deletedAt === null ? session : null;
   }
 
+  /**
+   * 会话对外形状：原始行 + 参与者。
+   *
+   * 界面靠 participants 区分单聊与群聊、给消息署名。宿主在这里补，
+   * 而不是让每个调用方自己查一遍——漏一个地方就是"群聊看起来像单聊"。
+   */
+  function toSessionDto(row: SessionRow) {
+    return { ...row, participants: sessions.participants(row.id) };
+  }
+
+  /**
+   * 一条审批是谁发起的。
+   *
+   * 群聊里同一会话有多只 Bot，先看审批自己记的 agent_id；
+   * 升级前的老审批没有这一列，退回会话的主 Bot（那是当时唯一可能的人）。
+   * 名字用 getAny：Bot 归档了，它当初想干什么仍然发生过。
+   */
+  function approvalAgentName(row: ApprovalRow): string | null {
+    const id = row.agentId ?? sessions.get(row.sessionId)?.agentId ?? null;
+    return id === null ? null : (agents.getAny(id)?.name ?? null);
+  }
+
   app.post(`${API_PREFIX}/sessions`, async (c) => {
     // as: req.json() 的静态类型是 unknown/any；这里立刻过 zod，不再把裸值往下传
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
@@ -568,6 +622,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     const parsed = CreateSessionInput.safeParse({
       agentId: typeof rawAgentId === "string" ? rawAgentId.trim() : rawAgentId,
       ...(body["title"] === undefined ? {} : { title: body["title"] }),
+      ...(body["participantIds"] === undefined ? {} : { participantIds: body["participantIds"] }),
     });
     if (!parsed.success) {
       return c.json(
@@ -583,13 +638,112 @@ export function buildApp(options: BuildAppOptions): Hono {
     if (!agents.get(agentId)) {
       return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot，它可能已经被删除了。" }), 404);
     }
-    const session = sessions.create({ agentId, title: parsed.data.title ?? null });
-    return c.json({ session }, 201);
+
+    // 群聊参与者：去重后逐个确认还活着。已归档的 Bot 不能拉进群——
+    // 它不会回话，用户却以为群里有两个人在听。
+    const participantIds = [...new Set(parsed.data.participantIds ?? [])].filter((id) => id !== agentId);
+    const missing = participantIds.filter((id) => !agents.get(id));
+    if (missing.length > 0) {
+      return c.json(
+        makeProblem("NOT_FOUND", { detail: "参与者里有找不到或已归档的 Bot，刷新一下再试。" }),
+        404,
+      );
+    }
+
+    const session = sessions.create({
+      agentId,
+      title: parsed.data.title ?? null,
+      ...(participantIds.length > 0 ? { participantIds } : {}),
+    });
+    return c.json({ session: toSessionDto(session) }, 201);
   });
 
   app.get(`${API_PREFIX}/sessions`, (c) => {
     const agentId = c.req.query("agentId") ?? undefined;
-    return c.json({ sessions: sessions.list(agentId) });
+    return c.json({ sessions: sessions.list(agentId).map(toSessionDto) });
+  });
+
+  /**
+   * 单个会话的摘要。
+   *
+   * 应用重启后，渲染器手里只有 agent.sessionId 这一个字符串：标题和群成员
+   * 都在列表接口里，而用户可能一直不打开「对话」面板。没有这个接口，
+   * 顶栏就一直是兜底的「新对话」，群聊徽标也不亮——数据没丢，界面在说谎。
+   */
+  app.get(`${API_PREFIX}/sessions/:id`, (c) => {
+    const session = findLiveSession(c.req.param("id"));
+    if (!session) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在，它可能已经被删了。" }), 404);
+    }
+    return c.json({ session: toSessionDto(session) });
+  });
+
+  /**
+   * 往群里加人。
+   *
+   * 上限与建群一致：每个参与者都要完整跑一轮，人越多等得越久、花得越多。
+   * 已归档的 Bot 不加——它不会回话，用户却以为群里多了一个人在听。
+   */
+  app.post(`${API_PREFIX}/sessions/:id/participants`, async (c) => {
+    const id = c.req.param("id");
+    const session = findLiveSession(id);
+    if (!session) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在，它可能已经被删了。" }), 404);
+    }
+
+    const parsed = AddParticipantInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "agentId 必须是非空字符串。" }), 400);
+    }
+    const agentId = parsed.data.agentId;
+    if (!agents.get(agentId)) {
+      return c.json(
+        makeProblem("NOT_FOUND", { detail: "找不到这个 Bot，它可能已经被归档或删除了。" }),
+        404,
+      );
+    }
+
+    // 已在群里就不算一次"加人"：幂等返回当前状态，不重复插行，也不刷 updated_at
+    const current = sessions.participants(id);
+    if (!current.includes(agentId)) {
+      if (current.length >= GROUP_PARTICIPANTS_MAX) {
+        return c.json(
+          makeProblem("CONFLICT", {
+            detail: `一个群最多 ${GROUP_PARTICIPANTS_MAX} 个人。每个人都要跑一整轮，再多就不是聊天了。`,
+          }),
+          409,
+        );
+      }
+      sessions.addParticipant(id, agentId);
+      logger.info("群聊加了人", { sessionId: id, agentId });
+    }
+    return c.json({ session: toSessionDto(session) });
+  });
+
+  /**
+   * 请人退群。
+   *
+   * 主 Bot 不能退：会话的归属就是它，群列表、导出、审计都按它查。
+   * 想让另一个 Bot 当主 Bot，是"新建一个对话"的事，不是改一行参与者。
+   */
+  app.delete(`${API_PREFIX}/sessions/:id/participants/:agentId`, (c) => {
+    const id = c.req.param("id");
+    const session = findLiveSession(id);
+    if (!session) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在，它可能已经被删了。" }), 404);
+    }
+    const agentId = c.req.param("agentId");
+    if (agentId === session.agentId) {
+      return c.json(
+        makeProblem("CONFLICT", { detail: "主 Bot 不能退群：这个会话属于它。想换个归属，新建一个对话。" }),
+        409,
+      );
+    }
+    if (!sessions.removeParticipant(id, agentId)) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "它不在这个群里。" }), 404);
+    }
+    logger.info("群聊请人退群", { sessionId: id, agentId });
+    return c.json({ session: toSessionDto(session) });
   });
 
   /**
@@ -617,7 +771,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     }
     sessions.rename(id, parsed.data.title);
     // rename 只写 title 一列，其余字段用刚读到的那份就是改完之后的状态
-    return c.json({ session: { ...session, title: parsed.data.title } });
+    return c.json({ session: { ...toSessionDto(session), title: parsed.data.title } });
   });
 
   /**
@@ -686,9 +840,18 @@ export function buildApp(options: BuildAppOptions): Hono {
     if (!session) {
       return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在，它可能已经被删了。" }), 404);
     }
+    // 群聊导出：顶部写参与者名单，每条消息署自己的作者
+    const names = new Map<string, string>();
+    for (const participantId of sessions.participants(id)) {
+      const bot = agents.getAny(participantId);
+      if (bot) names.set(participantId, bot.name);
+    }
+    const primaryName = agents.getAny(session.agentId)?.name ?? FALLBACK_BOT_NAME;
     const markdown = renderExport({
       title: session.title,
-      botName: agents.get(session.agentId)?.name ?? FALLBACK_BOT_NAME,
+      botLabel: names.size > 1 ? [...names.values()].join("、") : primaryName,
+      names,
+      fallbackBotName: primaryName,
       exportedAt: Date.now(),
       messages: messages.listBySession(id, EXPORT_MAX_MESSAGES),
     });
@@ -725,36 +888,71 @@ export function buildApp(options: BuildAppOptions): Hono {
       );
     }
 
-    const chosen = pickModel();
-    if (!chosen) {
+    const startedTurnAt = Date.now();
+
+    // 再查一次：上面那次校验与这里之间隔着 await，会话可能刚被删
+    const session = findLiveSession(sessionId);
+    if (!session) return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
+    /**
+     * 这一轮由谁来回答。
+     *
+     * 单聊只有一个；群聊按参与者顺序依次回（主 Bot 先）。已归档的参与者跳过：
+     * 它不在列表里，也没法执行工具——让它"占一个回复位"只会让用户白等。
+     */
+    const responders = sessions
+      .participants(sessionId)
+      .map((id) => agents.get(id))
+      .filter((a): a is AgentRow => a !== null);
+    if (responders.length === 0) {
       return c.json(
-        makeProblem("MODEL_NOT_CONFIGURED", {
-          detail: "还没有配置模型。点右上角「设置」，填上网关地址、模型名和 API Key。",
+        makeProblem("CONFLICT", {
+          detail: "这个会话里的 Bot 都被归档了。先恢复它们，或者新建一个对话。",
         }),
         409,
       );
     }
 
-    const startedTurnAt = Date.now();
-    logger.info("回合开始", { sessionId, model: chosen.model, historyLimit: undefined });
-
-    // 再查一次：上面那次校验与这里之间隔着 await，会话可能刚被删
-    const session = findLiveSession(sessionId);
-    if (!session) return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
-    const agent = agents.get(session.agentId);
-    const systemPrompt = composeSystemPrompt(agent, options.systemPrompt);
-    // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
-    const modelName = agent?.model ?? chosen.model;
+    /**
+     * @ 点名：群聊里被点到的人回话，其他人不抢答。
+     *
+     * 没点中任何人就全员回——"@" 打错一个名字时全员沉默，比全员回答更让人困惑。
+     * 解析规则（全角/半角、长名优先）在 mentions.ts，纯函数可单测，不靠模型猜。
+     */
+    const mentionedIds = parseMentions(
+      parsed.data.text,
+      responders.map((a) => ({ id: a.id, name: a.name })),
+    );
+    const active =
+      mentionedIds.length > 0
+        ? responders.filter((a) => mentionedIds.includes(a.id))
+        : responders;
 
     /**
-     * 实际生效的档位：Bot 的档位只能收紧，不能放大（《10-架构/04》§3.1）。
+     * 每个人用哪个网关：Bot 自己的优先，没选就默认网关（多网关在 model-runtime 里）。
      *
-     * 取更严的那个而不是直接信 agent.tier：全局档位是宿主启动时的安全边界，
-     * 一个 Bot 的配置不该能把它撬开。反过来，Bot 设成只读就必须真的是只读——
-     * 以前这个字段存了、能改，但一次都没被读过。
+     * 先全部解析成功再落用户消息：否则中途发现第二只 Bot 的网关没配，第一只已经回了半场，
+     * 用户看到的是"群里只有一个人在"——那是假象，不是产品行为。
      */
-    const effectiveTier: PermissionTier =
-      agent && tierRank(agent.tier) < tierRank(options.tier) ? agent.tier : options.tier;
+    const plans = active.map((agent) => ({ agent, resolved: pickModel(agent) }));
+    const unconfigured = plans.filter((p) => p.resolved === null).map((p) => p.agent.name);
+    if (unconfigured.length > 0) {
+      return c.json(
+        makeProblem("MODEL_NOT_CONFIGURED", {
+          detail:
+            unconfigured.length === responders.length
+              ? "还没有配置模型。点右上角「设置」，填上网关地址、模型名和 API Key。"
+              : `这些同事的网关还没配好：${unconfigured.join("、")}。到「设置」里给它们选一个网关，或换个默认网关。`,
+        }),
+        409,
+      );
+    }
+
+    logger.info("回合开始", {
+      sessionId,
+      models: plans.map((p) => p.resolved?.model),
+      responders: plans.length,
+      mentioned: mentionedIds.length > 0,
+    });
 
     // 同一会话同时只允许一个回合：两条并行回合会交错写同一份消息流，
     // 而且后一条的 finally 会把前一条的取消器删掉，"停止"从此对它失效。
@@ -778,33 +976,83 @@ export function buildApp(options: BuildAppOptions): Hono {
     const controller = new AbortController();
     running.set(sessionId, controller);
     try {
-      const { assistantMessageId } = await runTurn(
-        {
-          sessions,
-          messages,
-          approvals,
-          grants,
-          audit,
-          logger,
-          jobs,
-          bus,
-          workspaceRoot: options.workspaceRoot,
-          tier: effectiveTier,
-          awaitApproval,
-        },
+      // 用户消息只落一次。群聊里如果每只 Bot 都落一遍，历史里会出现三条一模一样的提问。
+      appendUserMessage(
+        { sessions, messages, bus },
         {
           sessionId,
-          userText: parsed.data.text,
+          text: parsed.data.text,
           clientMessageId: parsed.data.clientMessageId,
-          provider: chosen.provider,
-          model: modelName,
-          signal: controller.signal,
-          systemPrompt,
         },
       );
 
-      logger.info("回合结束", { sessionId, durationMs: Date.now() - startedTurnAt, messageId: assistantMessageId });
-      return c.json({ messageId: assistantMessageId });
+      const participantsForHistory = responders.map((a) => ({ id: a.id, name: a.name }));
+      // 被点名时告诉模型"这轮只点了谁"：它看得见群里其他人，才可能说"让 X 来答"
+      const mentionNote =
+        active.length < responders.length
+          ? `这一轮用户点名了：${active.map((a) => a.name).join("、")}，只有被点名的人回话。`
+          : "";
+      const groupNote =
+        responders.length > 1
+          ? `\n\n【群聊】这是一个群聊，参与者：${participantsForHistory.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。${mentionNote}`
+          : "";
+
+      const assistantMessageIds: string[] = [];
+      for (const plan of plans) {
+        const { agent, resolved } = plan;
+        // 上面已确认每个 active 的网关都解得出；这里只是给类型收窄
+        if (resolved === null) continue;
+        // 用户点了停止：已经在跑的那一轮会正常收尾，后面的不再开口
+        if (controller.signal.aborted) break;
+
+        /**
+         * 实际生效的档位：Bot 的档位只能收紧，不能放大（《10-架构/04》§3.1）。
+         *
+         * 取更严的那个而不是直接信 agent.tier：全局档位是宿主启动时的安全边界，
+         * 一个 Bot 的配置不该能把它撬开。反过来，Bot 设成只读就必须真的是只读——
+         * 以前这个字段存了、能改，但一次都没被读过。
+         */
+        const effectiveTier: PermissionTier =
+          tierRank(agent.tier) < tierRank(options.tier) ? agent.tier : options.tier;
+
+        const { assistantMessageId } = await runAssistantTurn(
+          {
+            sessions,
+            messages,
+            approvals,
+            grants,
+            audit,
+            logger,
+            jobs,
+            bus,
+            workspaceRoot: options.workspaceRoot,
+            tier: effectiveTier,
+            awaitApproval,
+          },
+          {
+            sessionId,
+            authorAgentId: agent.id,
+            authorName: agent.name,
+            ...(responders.length > 1 ? { groupParticipants: participantsForHistory } : {}),
+            userText: parsed.data.text,
+            provider: resolved.provider,
+            // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
+            model: resolved.model,
+            systemPrompt: `${composeSystemPrompt(agent, options.systemPrompt)}${groupNote}`,
+            signal: controller.signal,
+          },
+        );
+        assistantMessageIds.push(assistantMessageId);
+      }
+
+      const lastMessageId = assistantMessageIds.at(-1) ?? "";
+      logger.info("回合结束", {
+        sessionId,
+        durationMs: Date.now() - startedTurnAt,
+        messageId: lastMessageId,
+        replies: assistantMessageIds.length,
+      });
+      return c.json({ messageId: lastMessageId });
     } catch (error) {
       if (error instanceof DuplicateMessageError) {
         // 客户端重试了同一条消息。重复执行写/删是真实副作用，必须明确拒绝
@@ -900,6 +1148,81 @@ export function buildApp(options: BuildAppOptions): Hono {
     return c.json(await model.testConnection());
   });
 
+  // ── 多网关 ────────────────────────────────────────────────
+  // 每只 Bot 可以有自己的网关与密钥：便宜模型做初稿、贵模型做终稿。
+  // 所有响应都只有密钥尾号，明文一步都不出这个进程。
+
+  app.get(`${API_PREFIX}/settings/providers`, (c) => c.json(model.providers()));
+
+  /** 新建网关。第一个自动成为默认网关，否则新 Bot 会像"没配模型"一样不能聊。 */
+  app.post(`${API_PREFIX}/settings/providers`, async (c) => {
+    const parsed = SaveProviderInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json(
+        makeProblem("VALIDATION_FAILED", {
+          detail: "名称 1-40 字，地址要以 http:// 或 https:// 开头，模型名不能为空。",
+          context: { issues: parsed.error.issues },
+        }),
+        400,
+      );
+    }
+    const provider = model.createProvider(parsed.data);
+    logger.info("网关已添加", {
+      providerId: provider.id,
+      baseURL: provider.baseURL,
+      model: provider.model,
+      keyTail: provider.keyTail,
+    });
+    return c.json({ provider }, 201);
+  });
+
+  app.patch(`${API_PREFIX}/settings/providers/:id`, async (c) => {
+    const parsed = SaveProviderInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json(
+        makeProblem("VALIDATION_FAILED", {
+          detail: "名称 1-40 字，地址要以 http:// 或 https:// 开头，模型名不能为空。",
+          context: { issues: parsed.error.issues },
+        }),
+        400,
+      );
+    }
+    const op = model.updateProvider(c.req.param("id"), parsed.data);
+    if (!op.ok) {
+      return c.json(
+        makeProblem(op.code === "not_found" ? "NOT_FOUND" : "CONFLICT", { detail: op.message }),
+        op.code === "not_found" ? 404 : 409,
+      );
+    }
+    return c.json({ provider: op.provider });
+  });
+
+  /** 设默认网关：没单独挑网关的 Bot 与新建的 Bot 都用它 */
+  app.post(`${API_PREFIX}/settings/providers/:id/default`, (c) => {
+    const op = model.setDefaultProvider(c.req.param("id"));
+    if (!op.ok) {
+      return c.json(makeProblem("NOT_FOUND", { detail: op.message }), 404);
+    }
+    return c.json(model.providers());
+  });
+
+  app.delete(`${API_PREFIX}/settings/providers/:id`, (c) => {
+    const op = model.removeProvider(c.req.param("id"));
+    if (!op.ok) {
+      return c.json(
+        makeProblem(op.code === "not_found" ? "NOT_FOUND" : "CONFLICT", { detail: op.message }),
+        op.code === "not_found" ? 404 : 409,
+      );
+    }
+    logger.info("网关已删除", { providerId: c.req.param("id") });
+    return c.json({ removed: true });
+  });
+
+  /** 测某个网关通不通。不传 id 就测默认的（旧界面的「测试连接」）。 */
+  app.post(`${API_PREFIX}/settings/providers/:id/test`, async (c) => {
+    return c.json(await model.testProvider(c.req.param("id")));
+  });
+
   /**
    * 中断当前回合。幂等：没有回合在跑时返回 aborted=false。
    * 中断不等于回滚——已经写进库的消息片段留着，用户看到的部分就是真实发生的部分。
@@ -918,7 +1241,15 @@ export function buildApp(options: BuildAppOptions): Hono {
     approvals.expireStale();
     const sessionId = c.req.query("sessionId");
     const rows = sessionId ? approvals.listPending(sessionId) : approvals.listPendingAll();
-    return c.json({ approvals: rows.map((row) => toApprovalDto(row, null)) });
+    // 待办卡也要写清"是谁想干"：群聊里多个 Bot 共用一个会话，用户得知道在批谁
+    const names = new Map<string, string | null>();
+    return c.json({
+      approvals: rows.map((row) => {
+        const name = approvalAgentName(row);
+        names.set(row.sessionId, name);
+        return toApprovalDto(row, name);
+      }),
+    });
   });
 
   /**
@@ -955,16 +1286,17 @@ export function buildApp(options: BuildAppOptions): Hono {
     const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 50;
     const rows = approvals.listHistoryAll(limit);
 
-    // 会话 → Bot 名。一条审批只有 sessionId，而用户认的是 Bot 的名字。
+    // 用户认的是 Bot 的名字；群聊里一条会话对应多只 Bot，必须按审批自己记的 agent_id 查。
+    // 同一条审批只查一次名字（limit 最多 200 条）。
     const agentNames = new Map<string, string | null>();
-    for (const row of rows) {
-      if (agentNames.has(row.sessionId)) continue;
-      const session = sessions.get(row.sessionId);
-      agentNames.set(row.sessionId, session ? (agents.get(session.agentId)?.name ?? null) : null);
-    }
+    const nameOf = (row: ApprovalRow): string | null => {
+      const key = row.agentId ?? row.sessionId;
+      if (!agentNames.has(key)) agentNames.set(key, approvalAgentName(row));
+      return agentNames.get(key) ?? null;
+    };
 
     return c.json({
-      approvals: rows.map((row) => toApprovalDto(row, agentNames.get(row.sessionId) ?? null)),
+      approvals: rows.map((row) => toApprovalDto(row, nameOf(row))),
     });
   });
 

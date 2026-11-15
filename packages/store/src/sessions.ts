@@ -31,7 +31,14 @@ const toSession = (r: RawSession): SessionRow => ({
 
 export function createSessionsRepo(db: Db) {
   return {
-    create(input: { agentId: string; title?: string | null }): SessionRow {
+    /**
+     * 建会话。
+     *
+     * participantIds 是群聊的参与者；主 Bot（agentId）一定在里面。
+     * 会话行与参与者行必须一起成功：只落了会话、参与者一条没写，界面会显示
+     * "一个没有人的群"，而且消息发出去谁都不回。
+     */
+    create(input: { agentId: string; title?: string | null; participantIds?: string[] }): SessionRow {
       const now = Date.now();
       const row: SessionRow = {
         id: newId(),
@@ -41,10 +48,75 @@ export function createSessionsRepo(db: Db) {
         updatedAt: now,
         deletedAt: null,
       };
-      db.prepare(
-        "INSERT INTO sessions (id, agent_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-      ).run(row.id, row.agentId, row.title, row.createdAt, row.updatedAt);
+      // 去重后主 Bot 排第一：调用方可能把主 Bot 也写进 participantIds 里
+      const participantIds = [...new Set([input.agentId, ...(input.participantIds ?? [])])];
+
+      db.exec("BEGIN");
+      try {
+        db.prepare(
+          "INSERT INTO sessions (id, agent_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ).run(row.id, row.agentId, row.title, row.createdAt, row.updatedAt);
+        const insertParticipant = db.prepare(
+          "INSERT INTO session_participants (session_id, agent_id, joined_at) VALUES (?, ?, ?)",
+        );
+        for (const id of participantIds) insertParticipant.run(row.id, id, now);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
       return row;
+    },
+
+    /**
+     * 会话的参与者，主 Bot 排第一。
+     *
+     * 群聊里"谁先说"要是随机的，用户每次看到的顺序都不一样。
+     * 主 Bot（建会话的那只）先开口，其余按入群顺序。
+     */
+    participants(sessionId: string): string[] {
+      return allRows<{ agent_id: string }>(
+        db,
+        `SELECT p.agent_id FROM session_participants p
+           JOIN sessions s ON s.id = p.session_id
+          WHERE p.session_id = ?
+          ORDER BY (p.agent_id = s.agent_id) DESC, p.joined_at ASC, p.agent_id ASC`,
+        sessionId,
+      ).map((r) => r.agent_id);
+    },
+
+    /**
+     * 加人。已经在群里返回 false——重复点一次「加入」不该多插一行，也不该报错。
+     *
+     * 不先查再写：查完到插入之间有个窗口，连点两下会撞主键。靠主键
+     * (session_id, agent_id) 去重，再用 changes 判断到底插没插进去。
+     * 会话不存在时让外键自己抛——那是路由层的 404，不该被当成"加成功了"。
+     */
+    addParticipant(sessionId: string, agentId: string): boolean {
+      const result = db
+        .prepare("INSERT OR IGNORE INTO session_participants (session_id, agent_id, joined_at) VALUES (?, ?, ?)")
+        .run(sessionId, agentId, Date.now());
+      // changes 是 BigInt 还是 number 取决于驱动，两种都收
+      return Number(result.changes) > 0;
+    },
+
+    /**
+     * 退群。主 Bot 退不了，不在群里也返回 false。
+     *
+     * 主 Bot（sessions.agent_id）是会话的归属者：它走了这个群就没人兜底，
+     * 参与者列表也会出现"主 Bot 不在里面"的怪状态。判定跟着 DELETE 一条 SQL 走完，
+     * 不先查再删——查完到删之间它可能已经被别的地方加回来或删掉了。
+     */
+    removeParticipant(sessionId: string, agentId: string): boolean {
+      const result = db
+        .prepare(
+          `DELETE FROM session_participants
+            WHERE session_id = ?
+              AND agent_id = ?
+              AND agent_id <> (SELECT sessions.agent_id FROM sessions WHERE sessions.id = ?)`,
+        )
+        .run(sessionId, agentId, sessionId);
+      return Number(result.changes) > 0;
     },
 
     /**
@@ -56,15 +128,36 @@ export function createSessionsRepo(db: Db) {
       return raw ? toSession(raw) : null;
     },
 
-    /** 只列活会话：已归档的在对话列表里不该占位，用户是要"删掉它" */
+    /**
+     * 只列活会话：已归档的在对话列表里不该占位，用户是要"删掉它"。
+     *
+     * 按 Bot 过滤时，"我是主 Bot"和"我是参与者"都算——群聊里每个参与者都要
+     * 能在自己的对话列表里找到它，否则 B 在群里说过话，回到 B 却找不到那个群。
+     */
     list(agentId?: string): SessionRow[] {
       // rowid 兜底：同一毫秒创建的两个会话，updated_at 相同，
       // 只按时间排序结果是不确定的（SQLite 不保证稳定序）。加 rowid DESC 才可复现。
-      const sql = agentId
-        ? "SELECT * FROM sessions WHERE agent_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC, rowid DESC"
-        : "SELECT * FROM sessions WHERE deleted_at IS NULL ORDER BY updated_at DESC, rowid DESC";
-      const rows = agentId ? allRows<RawSession>(db, sql, agentId) : allRows<RawSession>(db, sql);
-      return rows.map(toSession);
+      if (agentId === undefined) {
+        return allRows<RawSession>(
+          db,
+          "SELECT * FROM sessions WHERE deleted_at IS NULL ORDER BY updated_at DESC, rowid DESC",
+        ).map(toSession);
+      }
+      return allRows<RawSession>(
+        db,
+        `SELECT s.* FROM sessions s
+          WHERE s.deleted_at IS NULL
+            AND (
+              s.agent_id = ?
+              OR EXISTS (
+                SELECT 1 FROM session_participants p
+                 WHERE p.session_id = s.id AND p.agent_id = ?
+              )
+            )
+          ORDER BY s.updated_at DESC, s.rowid DESC`,
+        agentId,
+        agentId,
+      ).map(toSession);
     },
 
     /**

@@ -14,6 +14,8 @@ export const AgentSummary = z.object({
   persona: z.string(),
   /** 覆盖全局配置的模型名；null = 用设置里那个 */
   model: z.string().nullable(),
+  /** 用哪个网关；null = 设置里的默认网关（老 Bot 升级后都是 null，行为不变） */
+  providerId: z.string().nullable(),
   tier: z.enum(["readonly", "workspace", "full"]),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
@@ -37,6 +39,7 @@ export const CreateAgentInput = z.object({
   emoji: z.string().min(1).max(8).optional(),
   persona: z.string().max(4000).optional(),
   model: z.string().max(200).optional(),
+  providerId: z.string().max(100).nullable().optional(),
   tier: z.enum(["readonly", "workspace", "full"]).optional(),
 });
 export type CreateAgentInput = z.infer<typeof CreateAgentInput>;
@@ -68,6 +71,8 @@ export const UpdateAgentInput = z.object({
   emoji: z.string().min(1).max(8).optional(),
   persona: z.string().max(4000).optional(),
   model: z.string().max(200).nullable().optional(),
+  /** null = 退回默认网关。和 model 一样，显式置 null 与"没传"是两件事 */
+  providerId: z.string().max(100).nullable().optional(),
   tier: z.enum(["readonly", "workspace", "full"]).optional(),
 });
 export type UpdateAgentInput = z.infer<typeof UpdateAgentInput>;

@@ -68,6 +68,32 @@ async function liveSessionIds(app: App): Promise<string[]> {
   return ((await res.json()) as { sessions: SessionDto[] }).sessions.map((s) => s.id);
 }
 
+describe("单个会话摘要", () => {
+  it("返回标题与参与者：重启后按 agent.sessionId 恢复靠它补顶栏与群成员", async () => {
+    const { app, db } = makeHost();
+    const sessionId = await createSession(app);
+    await rename(app, sessionId, "周会");
+    const res = await app.request(`/v1/sessions/${sessionId}`, { headers: auth });
+    expect(res.status).toBe(200);
+    const { session } = (await res.json()) as {
+      session: SessionDto & { participants: string[] };
+    };
+    expect(session.id).toBe(sessionId);
+    expect(session.title).toBe("周会");
+    expect(session.participants).toEqual(["default"]);
+    db.close();
+  });
+
+  it("不存在或已删的都 404：软删之后点开旧链接不能接着聊", async () => {
+    const { app, db } = makeHost();
+    const sessionId = await createSession(app);
+    expect((await app.request("/v1/sessions/nope", { headers: auth })).status).toBe(404);
+    expect((await app.request(`/v1/sessions/${sessionId}`, { method: "DELETE", headers: auth })).status).toBe(200);
+    expect((await app.request(`/v1/sessions/${sessionId}`, { headers: auth })).status).toBe(404);
+    db.close();
+  });
+});
+
 describe("重命名会话", () => {
   it("改标题后返回新会话，列表与库里都跟着变（标题先 trim）", async () => {
     const { app, sessions, db } = makeHost();

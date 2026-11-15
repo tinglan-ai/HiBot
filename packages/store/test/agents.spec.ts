@@ -120,4 +120,42 @@ describe("Bot 仓储", () => {
     expect(agents.list()).toHaveLength(1);
     db.close();
   });
+
+  it("Bot 可以指定自己的网关；不指定时是 null（跟着默认网关）", () => {
+    const db = freshDb();
+    const agents = createAgentsRepo(db);
+    // 迁移只加列不回填：存量 Bot 留着 NULL，升级后行为不变
+    expect(agents.get("default")?.providerId).toBeNull();
+
+    const created = agents.create({ name: "小周", providerId: "gw-work" });
+    expect(created.providerId).toBe("gw-work");
+    expect(agents.get(created.id)?.providerId).toBe("gw-work");
+    expect(agents.list().find((a) => a.id === created.id)?.providerId).toBe("gw-work");
+    db.close();
+  });
+
+  it("改网关：只改传了的字段，显式置 null 能退回默认网关", () => {
+    const db = freshDb();
+    const agents = createAgentsRepo(db);
+    const created = agents.create({ name: "小周", providerId: "gw-work" });
+
+    // 改名字不该顺手把网关清掉
+    expect(agents.update(created.id, { name: "老周" })?.providerId).toBe("gw-work");
+    expect(agents.update(created.id, { providerId: "gw-home" })?.providerId).toBe("gw-home");
+    // null = 用默认网关，和"没传"是两件事
+    expect(agents.update(created.id, { providerId: null })?.providerId).toBeNull();
+    expect(agents.get(created.id)?.providerId).toBeNull();
+    db.close();
+  });
+
+  it("归档列表也带 providerId，恢复后还是原来那个网关", () => {
+    const db = freshDb();
+    const agents = createAgentsRepo(db);
+    const created = agents.create({ name: "小周", providerId: "gw-work" });
+    agents.archive(created.id);
+
+    expect(agents.listArchived().find((a) => a.id === created.id)?.providerId).toBe("gw-work");
+    expect(agents.restore(created.id)?.providerId).toBe("gw-work");
+    db.close();
+  });
 });

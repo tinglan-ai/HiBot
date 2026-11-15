@@ -10,6 +10,8 @@ export interface MessageRow {
   role: Role;
   seq: number;
   clientMessageId: string | null;
+  /** assistant 消息的作者（群聊里区分是哪只 Bot 说的）；用户/系统消息为 null */
+  authorAgentId: string | null;
   createdAt: number;
 }
 
@@ -28,6 +30,7 @@ interface RawMessage {
   role: Role;
   seq: number;
   client_message_id: string | null;
+  author_agent_id: string | null;
   created_at: number;
 }
 interface RawPart {
@@ -49,6 +52,8 @@ export interface SearchHitRow {
   role: Role;
   /** 命中位置前后各一小段，换行已压成空格 */
   snippet: string;
+  /** 这条消息的作者（群聊里用户要认出是谁说的）；用户消息为 null */
+  authorAgentId: string | null;
   createdAt: number;
 }
 
@@ -58,6 +63,7 @@ interface RawSearchHit {
   agent_id: string;
   title: string | null;
   role: Role;
+  author_agent_id: string | null;
   content: string;
   created_at: number;
 }
@@ -106,6 +112,7 @@ const toMessage = (r: RawMessage): MessageRow => ({
   role: r.role,
   seq: r.seq,
   clientMessageId: r.client_message_id,
+  authorAgentId: r.author_agent_id ?? null,
   createdAt: r.created_at,
 });
 
@@ -123,6 +130,8 @@ export function createMessagesRepo(db: Db) {
       sessionId: string;
       role: Role;
       clientMessageId?: string | null;
+      /** 群聊里的作者；用户消息不传 */
+      authorAgentId?: string | null;
     }): { message: MessageRow; created: boolean } {
       if (input.clientMessageId) {
         const existing = getRow<RawMessage>(
@@ -141,19 +150,21 @@ export function createMessagesRepo(db: Db) {
         role: input.role,
         seq: nextSeq(input.sessionId),
         clientMessageId: input.clientMessageId ?? null,
+        authorAgentId: input.authorAgentId ?? null,
         createdAt: now,
       };
 
       db.exec("BEGIN");
       try {
         db.prepare(
-          "INSERT INTO messages (id, session_id, role, seq, client_message_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         ).run(
           message.id,
           message.sessionId,
           message.role,
           message.seq,
           message.clientMessageId,
+          message.authorAgentId,
           message.createdAt,
         );
         db.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(now, input.sessionId);
@@ -255,18 +266,26 @@ export function createMessagesRepo(db: Db) {
       const rows = allRows<RawSearchHit>(
         db,
         `SELECT m.id AS message_id, m.session_id AS session_id, m.role AS role,
-                m.created_at AS created_at, s.agent_id AS agent_id, s.title AS title,
+                m.created_at AS created_at, m.author_agent_id AS author_agent_id,
+                s.agent_id AS agent_id, s.title AS title,
                 p.content AS content, min(p.ordinal) AS first_ordinal
            FROM messages m
            JOIN sessions s ON s.id = m.session_id
            JOIN message_parts p ON p.message_id = m.id
           WHERE s.deleted_at IS NULL
-            AND s.agent_id = ?
+            AND (
+              s.agent_id = ?
+              OR EXISTS (
+                SELECT 1 FROM session_participants sp
+                 WHERE sp.session_id = s.id AND sp.agent_id = ?
+              )
+            )
             AND p.kind = 'text'
             AND p.content LIKE ? ESCAPE '\\'
           GROUP BY m.id
           ORDER BY m.created_at DESC, m.rowid DESC
           LIMIT ?`,
+        input.agentId,
         input.agentId,
         `%${escapeLike(input.query)}%`,
         limit,
@@ -278,6 +297,7 @@ export function createMessagesRepo(db: Db) {
         messageId: r.message_id,
         role: r.role,
         snippet: makeSnippet(r.content, input.query),
+        authorAgentId: r.author_agent_id ?? null,
         createdAt: r.created_at,
       }));
     },
