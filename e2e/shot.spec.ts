@@ -539,3 +539,41 @@ test("截图：审批卡影响面与任务中心 @shot", async () => {
   }
 });
 
+
+/**
+ * 快捷键速查浮层（Ctrl+/）。
+ *
+ * 四组说明是纯文本，只能靠人眼判断"分组标题与条目是否挤在一起、暗色下是否读得清"。
+ */
+test("截图：快捷键速查浮层 @shot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-keymap-"));
+  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+  const app = await electron.launch({
+    args: electronArgs(home),
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+
+    await win.keyboard.press("Control+/");
+    await expect(win.locator("[data-testid=keymap-overlay]")).toBeVisible({ timeout: 10_000 });
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/keymap-overlay.png") });
+
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/keymap-overlay-dark.png") });
+  } finally {
+    await app.close();
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* 交给系统清理 */
+    }
+  }
+});
+
