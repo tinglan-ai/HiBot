@@ -754,11 +754,18 @@ export function App(): React.JSX.Element {
   // 一个 Bot 都不剩（把最后一个归档掉了）：主区域要说清下一步，别继续吊着"跟 HiBot 说点什么"
   const noBot = agents.length === 0 && conn === "online";
 
-  /** 贴底。重试成功后显式调用：用户刚点完按钮，应该立刻看到新回复 */
+  /**
+   * 贴底，**但只在用户本来就贴着底时**。
+   *
+   * 以前这里无条件滚到底：用户正往上翻历史时发一句话（或点重试），视线会被
+   * 一把拽回最下面——他刚翻到的那段就白翻了。判断交给 stickToBottomRef，
+   * 它与 handleScroll 是同一个来源，不会出现"按钮说在上翻、这里却说贴底"。
+   */
   const scrollToBottom = useCallback(() => {
+    if (!stickToBottomRef.current) return;
     requestAnimationFrame(() => {
       const el = scrollRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
+      if (el !== null) el.scrollTop = el.scrollHeight;
     });
   }, []);
 
