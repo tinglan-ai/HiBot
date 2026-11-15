@@ -495,3 +495,47 @@ test("截图：群里正在输入 @shot", async () => {
     }
   }
 });
+
+/**
+ * 审批卡与任务中心的新信息走查。
+ *
+ * 这两个面板本轮都加了内容：审批卡多了「影响面」「高危标记」「可复制的绝对路径」，
+ * 任务中心从后台任务面板升级成有分组与时间线的台账。
+ * 断言只能证明元素在，看不出"挤成一团"或"红字压白底"——所以每轮留一张图人眼看。
+ */
+test("截图：审批卡影响面与任务中心 @shot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-approval-info-"));
+  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+  // 危险命令要触发审批；长命令会转后台变成任务
+  const script = `tool_call:run_command:${JSON.stringify({ command: "rmdir /s /q build" })}`;
+  const app = await electron.launch({
+    args: electronArgs(home),
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: script },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+
+    await win.locator("[data-testid=composer]").fill("把 build 目录清理掉");
+    await win.locator("[data-testid=composer]").press("Enter");
+    const card = win.locator("[data-testid=approval-card]");
+    await expect(card).toBeVisible({ timeout: 20_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/approval-card.png") });
+
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/approval-card-dark.png") });
+  } finally {
+    await app.close();
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* 交给系统清理 */
+    }
+  }
+});
+

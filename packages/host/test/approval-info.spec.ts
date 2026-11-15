@@ -36,9 +36,15 @@ describe("describeApproval", () => {
     );
     expect(withCwd.highRisk).toBe(true);
 
-    const withoutCwd = describeApproval("run_command", '{"command":"npm test"}');
-    expect(withoutCwd.targetPath).toBeNull();
-    expect(withoutCwd.impact).toContain("当前工作区");
+    /**
+     * 没有 cwd 时**仍然要给出路径**：命令会在宿主的工作区里跑，那就是它的目标。
+     *
+     * 以前这里是 null，界面于是没有可复制的路径——而命令类审批恰恰是最该被
+     * 复核的一类。用户想核对"它到底在哪个目录里跑"时，不能只给他一句"当前工作区"。
+     */
+    const withoutCwd = describeApproval("run_command", '{"command":"npm test"}', base);
+    expect(withoutCwd.targetPath).toBe(resolve(base));
+    expect(withoutCwd.impact).toContain(resolve(base));
     expect(withoutCwd.highRisk).toBe(true);
   });
 

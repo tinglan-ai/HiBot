@@ -67,7 +67,15 @@ export function describeApproval(
       impact = "将修改文件内容，旧内容会备份";
       break;
     case "run_command":
-      impact = `将在 ${targetPath ?? "当前工作区"} 执行命令，可能修改工作区文件或访问网络`;
+      /**
+       * 命令的"目标"是它的工作目录，不是某个 path 参数。
+       *
+       * 参数里没有 cwd 时用 baseDir（宿主的工作区）：那才是命令真正落地的地方，
+       * 也是用户最想核对、最想复制去终端里自己跑一遍的那个路径。
+       * 不给 targetPath 的话，命令类审批在界面上就没有可复制的路径——
+       * 而它恰恰是最该被复核的一类。
+       */
+      impact = `将在 ${targetPath ?? baseDir} 执行命令，可能修改工作区文件或访问网络`;
       break;
     case "read_file":
       impact = "将读取文件内容并发送给模型";
@@ -87,5 +95,7 @@ export function describeApproval(
     toolName === "run_command" ||
     (targetPath !== null && (looksLikeSecret(targetPath) || isSystemDir(targetPath)));
 
-  return { targetPath, impact, highRisk };
+  // 命令类一律给出工作目录：没有 cwd 参数时退回 baseDir，界面上才有可复制的路径
+  const resolvedTarget = toolName === "run_command" ? (targetPath ?? resolve(baseDir)) : targetPath;
+  return { targetPath: resolvedTarget, impact, highRisk };
 }
