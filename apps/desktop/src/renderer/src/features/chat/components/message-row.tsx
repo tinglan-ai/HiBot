@@ -9,6 +9,8 @@ export function MessageRow({
   streaming,
   botName,
   author,
+  posInSet,
+  setSize,
 }: {
   message: MessageView;
   streaming: boolean;
@@ -16,15 +18,25 @@ export function MessageRow({
   botName: string;
   /** 群聊里这条消息的作者；单聊为 null */
   author: { name: string; emoji: string; avatar?: string | null } | null;
+  /**
+   * 这条消息在整个列表里的位置（1 起）与总数。
+   *
+   * 虚拟化只把窗口内的行挂进 DOM，读屏据此算出的"第 n 条，共 m 条"会变成窗口自己的数字。
+   * 显式给出去，屏外内容被省略才不会读成"到头了"。
+   */
+  posInSet: number;
+  setSize: number;
 }): React.JSX.Element {
   const isUser = message.role === "user";
   const text = messageText(message);
   const reasoning = messageReasoning(message);
+  // 虚拟列表靠这个属性把 DOM 节点映射回消息 id 采集高度
+  const vrow = { "data-vrow-id": message.id, "aria-posinset": posInSet, "aria-setsize": setSize };
 
   // 系统提示不是谁说的话：居中的浅色一行，不能显示"你/角色"标签
   if (message.role === "system") {
     return (
-      <li className="msg msg--system">
+      <li className="msg msg--system" {...vrow}>
         <div className="msg__system" data-testid="system-notice">
           {text}
         </div>
@@ -33,7 +45,7 @@ export function MessageRow({
   }
 
   return (
-    <li className={`msg msg--${isUser ? "user" : "bot"}`}>
+    <li className={`msg msg--${isUser ? "user" : "bot"}`} {...vrow}>
       <div className="msg__role">
         {isUser ? (
           "你"
