@@ -163,6 +163,16 @@ export function App(): React.JSX.Element {
     if (sid !== null) draftsRef.current.set(sid, draftRef.current);
   }, []);
 
+  /** 切走前把当前 scrollTop 与是否贴底记到会话名下；切回时 loadSession 用它恢复 */
+  const rememberScroll = useCallback((sid: string) => {
+    const el = scrollRef.current;
+    if (el === null) return;
+    scrollMemoryRef.current.set(sid, {
+      scrollTop: el.scrollTop,
+      atBottom: stickToBottomRef.current,
+    });
+  }, []);
+
   // 左栏、顶栏、对话面板都读这一条：派生值，不另存一份 state，否则要多处手工同步
   const currentAgent = agents.find((a) => a.id === currentAgentId) ?? null;
   // 群聊里每条消息的作者不同，按 id 查一次比每条消息线性扫一遍列表省事
@@ -235,13 +245,7 @@ export function App(): React.JSX.Element {
       if (previousSid !== null && previousSid !== sid) {
         draftsRef.current.set(previousSid, draftRef.current);
         // 切走前记住滚动位置：用户翻到一半去看了眼别的对话，回来该停在原处
-        const el = scrollRef.current;
-        if (el !== null) {
-          scrollMemoryRef.current.set(previousSid, {
-            scrollTop: el.scrollTop,
-            atBottom: stickToBottomRef.current,
-          });
-        }
+        rememberScroll(previousSid);
       }
       setLoadingSession(true);
       setHasMore(false);
@@ -306,7 +310,7 @@ export function App(): React.JSX.Element {
         if (seq === loadSeqRef.current) setLoadingSession(false);
       }
     },
-    [client],
+    [client, rememberScroll],
   );
 
   /**
@@ -322,6 +326,8 @@ export function App(): React.JSX.Element {
       if (agent.sessionId === null) {
         // 建会话要等一次网络往返：这段窗口里不能让回车把消息发到上一个 Bot。
         // 正文也必须一起清：顶栏已经是新 Bot，消息区还挂着上一个 Bot 的话就是串台。
+        // 但切走前的滚动位置要留住：用户可能还要切回刚才那个对话
+        if (activeSessionRef.current !== null) rememberScroll(activeSessionRef.current);
         activeSessionRef.current = null;
         setSessionId(null);
         setCurrentSession(null);
@@ -348,7 +354,7 @@ export function App(): React.JSX.Element {
         if (seq === loadSeqRef.current) dispatch({ type: "error", message: errorText(error) });
       }
     },
-    [client, loadSession, rememberDraft],
+    [client, loadSession, rememberDraft, rememberScroll],
   );
 
   // 1) 健康探测 + 拉 Bot 列表 + 载入第一个 Bot 的会话
@@ -825,6 +831,8 @@ export function App(): React.JSX.Element {
     // 先把手里的会话摘掉（输入框随之禁用），建好之后再由 loadSession 交还。
     rememberDraft();
     const fallbackSessionId = currentAgent.sessionId;
+    // 新建会话也是一次切换：旧会话滚到哪，切回来时要能恢复
+    if (activeSessionRef.current !== null) rememberScroll(activeSessionRef.current);
     activeSessionRef.current = null;
     setSessionId(null);
     try {
@@ -845,7 +853,7 @@ export function App(): React.JSX.Element {
       }
       return errorText(error);
     }
-  }, [client, currentAgent, loadSession, rememberDraft]);
+  }, [client, currentAgent, loadSession, rememberDraft, rememberScroll]);
 
   /**
    * 新建群聊。
