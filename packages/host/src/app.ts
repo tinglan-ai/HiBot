@@ -21,11 +21,24 @@ import {
   SearchResponse,
   SendMessageInput,
   SessionMessagesResponse,
+  StopTaskResult,
+  TaskList,
+  TaskOutput,
+  TaskSummary,
   UpdateAgentInput,
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
-import type { AgentRow, ApprovalRow, JournalRow, MessageRow, PartRow, SessionRow, TurnPlanRow } from "@hibot/store";
+import type {
+  AgentRow,
+  ApprovalRow,
+  JournalRow,
+  MessageRow,
+  PartRow,
+  SessionRow,
+  TaskRunRow,
+  TurnPlanRow,
+} from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import { AvatarValidationError, type AvatarStore } from "./avatars.js";
 import type { EventBus } from "./events.js";
@@ -53,6 +66,7 @@ import type {
   MessagesRepo,
   PersonaRepo,
   SessionsRepo,
+  TasksRepo,
   TurnPlansRepo,
 } from "./ports.js";
 
@@ -82,6 +96,8 @@ export interface BuildAppOptions {
   logger: Logger;
   /** 后台命令服务。run_command 超过 5 秒会把命令交给它 */
   jobs: JobService;
+  /** 任务中心台账。和 jobs 的区别：它落库，跨重启 */
+  tasks: TasksRepo;
   agents: AgentsRepo;
   /** 人格历史。每次保存人格留一版，最近 20 版可回滚 */
   personaVersions: PersonaRepo;
@@ -108,6 +124,21 @@ const STALE_AGENT_DETAIL = "这个 Bot 刚在别处改过，刷新一下再改";
 
 /** 任务被清理后的统一说法（列表只留最近 20 个结束的 job） */
 const JOB_NOT_FOUND_DETAIL = "找不到这个后台任务，它可能已经结束并被清理了。";
+
+/** 任务中心查不到记录时的统一说法 */
+const TASK_NOT_FOUND_DETAIL = "找不到这个任务。它可能已经被删除，或者链接里的 id 不对。";
+
+/** 任务列表默认/最大条数。任务中心是"最近干过什么"，不是全量归档 */
+const TASK_LIST_DEFAULT_LIMIT = 50;
+const TASK_LIST_MAX_LIMIT = 200;
+
+/**
+ * 宿主重启后旧输出去哪了的说明。
+ *
+ * 这句话必须出现在界面上，不能只是留白：用户会以为任务没输出，
+ * 而真相是进程内的输出缓冲随宿主一起没了，任务本身还做完了。
+ */
+const TASK_OUTPUT_LOST_NOTE = "宿主重启前的输出不再可读";
 
 /**
  * 群聊并行上限。
@@ -345,6 +376,31 @@ function toApprovalDto(
 }
 
 /**
+ * 任务行转 DTO。
+ *
+ * agentName 从 agents 表现查：任务表只存 id，Bot 改名后任务列表应该显示新名字。
+ * 用 getAny 而不是 get：归档的 Bot 也要显示名字，历史任务不能突然变成"未知 Bot"。
+ */
+function toTaskDto(row: TaskRunRow, agentName: string | null, liveOutputBytes?: number): TaskSummary {
+  return TaskSummary.parse({
+    id: row.id,
+    sessionId: row.sessionId,
+    agentId: row.agentId,
+    agentName,
+    jobId: row.jobId,
+    command: row.command,
+    status: row.status,
+    createdAt: row.createdAt,
+    startedAt: row.startedAt,
+    finishedAt: row.finishedAt,
+    exitCode: row.exitCode,
+    // 进行中的任务 output_bytes 只在结束时落库；列表要显示"已经产生了多少"时，
+    // 从还活着的 JobService 快照补，避免一直显示 0。
+    outputBytes: liveOutputBytes ?? row.outputBytes,
+  });
+}
+
+/**
  * 只构造 Hono 应用，不监听。
  * 拆出来的理由：单元测试可以直接 `app.request(...)`，不需要真的开端口。
  */
@@ -366,6 +422,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     modelCatalog,
     logger,
     jobs,
+    tasks,
     agents,
     personaVersions,
     avatars,
@@ -461,6 +518,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       journal,
       logger,
       jobs,
+      tasks,
       bus,
       workspaceRoot: options.workspaceRoot,
       tier,
@@ -1469,6 +1527,117 @@ export function buildApp(options: BuildAppOptions): Hono {
       // 这一轮结束后，把同会话里"已批准但没执行"的断点接上（例如决定与回合抢跑时留下的）
       recoverApprovedCheckpoints(sessionId);
     }
+  });
+
+  // ── 任务中心（HIB-066/067） ─────────────────────────────────
+  // 任务中心与 /v1/jobs 的区别：jobs 是"这台机器上现在有哪些进程"（内存），
+  // tasks 是"用户让 Bot 干过哪些后台活"（落库、跨重启）。任务列表按
+  // active（进行中）/ done（所有终态）分组；老接口保留，供旧客户端与排障使用。
+
+  /**
+   * 任务列表。status 缺省为 all：面板一次拿全量，前端分组。
+   * 非法 status 返回 400：悄悄当成 all 会让"进行中"页签混进已完成任务。
+   */
+  app.get(`${API_PREFIX}/tasks`, (c) => {
+    const status = c.req.query("status") ?? "all";
+    if (status !== "active" && status !== "done" && status !== "all") {
+      return c.json(
+        makeProblem("VALIDATION_FAILED", { detail: "status 只能是 active、done 或 all。" }),
+        400,
+      );
+    }
+    const rawLimit = Number(c.req.query("limit") ?? TASK_LIST_DEFAULT_LIMIT);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.trunc(rawLimit), 1), TASK_LIST_MAX_LIMIT)
+      : TASK_LIST_DEFAULT_LIMIT;
+
+    const rows = tasks.list(status, limit);
+    return c.json(
+      TaskList.parse({
+        tasks: rows.map((row) =>
+          toTaskDto(
+            row,
+            row.agentId === null ? null : (agents.getAny(row.agentId)?.name ?? null),
+            jobs.get(row.jobId)?.outputBytes,
+          ),
+        ),
+      }),
+    );
+  });
+
+  /** 单条任务详情。时间线（创建/开始/结束）与退出码都在这里 */
+  app.get(`${API_PREFIX}/tasks/:id`, (c) => {
+    const row = tasks.get(c.req.param("id"));
+    if (!row) {
+      return c.json(makeProblem("NOT_FOUND", { detail: TASK_NOT_FOUND_DETAIL }), 404);
+    }
+    return c.json({
+      task: toTaskDto(
+        row,
+        row.agentId === null ? null : (agents.getAny(row.agentId)?.name ?? null),
+        jobs.get(row.jobId)?.outputBytes,
+      ),
+    });
+  });
+
+  /**
+   * 任务输出（增量）。
+   *
+   * 活 job 走 JobService 的缓冲，offset 语义与 /v1/jobs/:id 一致；
+   * 已结束且不在内存里（重启或已淘汰）时明确返回 lost note，而不是假装空输出。
+   */
+  app.get(`${API_PREFIX}/tasks/:id/output`, (c) => {
+    const row = tasks.get(c.req.param("id"));
+    if (!row) {
+      return c.json(makeProblem("NOT_FOUND", { detail: TASK_NOT_FOUND_DETAIL }), 404);
+    }
+    const snapshot = jobs.get(row.jobId);
+    if (snapshot === null) {
+      return c.json(
+        TaskOutput.parse({
+          output: "",
+          nextOffset: 0,
+          finished: true,
+          note: TASK_OUTPUT_LOST_NOTE,
+        }),
+      );
+    }
+
+    const rawOffset = Number(c.req.query("offset") ?? 0);
+    const offset = Number.isFinite(rawOffset)
+      ? Math.min(Math.max(Math.trunc(rawOffset), 0), snapshot.outputChars)
+      : 0;
+    const read = jobs.read(row.jobId, offset);
+    if (read === null) {
+      // get 与 read 之间刚好被淘汰：同样按"读不到了"处理，不返回半个对象
+      return c.json(
+        TaskOutput.parse({ output: "", nextOffset: 0, finished: true, note: TASK_OUTPUT_LOST_NOTE }),
+      );
+    }
+    return c.json(
+      TaskOutput.parse({
+        output: read.chunk,
+        nextOffset: read.nextOffset,
+        finished: read.snapshot.status !== "running",
+        truncated: read.snapshot.truncated,
+      }),
+    );
+  });
+
+  /**
+   * 停止任务。幂等：已结束或未知 job 返回 stopped=false，不当错误。
+   * 任务行本身由 JobService 的终态回调改成 killed；这里不抢着写，
+   * 否则"喊了停但进程还没死"会被记成已经停好。
+   */
+  app.post(`${API_PREFIX}/tasks/:id/stop`, (c) => {
+    const row = tasks.get(c.req.param("id"));
+    if (!row) {
+      return c.json(makeProblem("NOT_FOUND", { detail: TASK_NOT_FOUND_DETAIL }), 404);
+    }
+    if (row.status !== "running") {
+      return c.json(StopTaskResult.parse({ stopped: false }));
+    }
+    return c.json(StopTaskResult.parse({ stopped: jobs.kill(row.jobId) }));
   });
 
   // ── 后台任务 ────────────────────────────────────────────────

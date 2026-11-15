@@ -10,6 +10,7 @@ import {
   createMessagesRepo,
   createPersonaRepo,
   createSessionsRepo,
+  createTaskRunsRepo,
   createTurnPlansRepo,
   defaultMigrationsDir,
   migrate,
@@ -25,6 +26,7 @@ import { createLogger, type Logger } from "./logger.js";
 import { createModelCatalog } from "./model-catalog.js";
 import { createModelRuntime } from "./model-runtime.js";
 import { createMemorySecretBox, createSecretStore, type SecretBox } from "./secrets.js";
+import { recordSettledJob } from "./tasks.js";
 
 export type { EventBus, Subscriber } from "./events.js";
 export type { Logger } from "./logger.js";
@@ -116,6 +118,13 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const journal = createJournalRepo(db);
   // 群聊回合计划：重启后补齐没轮到的参与者，已回完的人不重跑
   const turnPlans = createTurnPlansRepo(db);
+  // 任务中心：上一个宿主的进程已经没了，它留下的 running 任务只能标 interrupted。
+  // 不能保留 running：JobService 是内存的，新进程里根本没有那条命令。
+  const tasks = createTaskRunsRepo(db);
+  const interrupted = tasks.interruptRunning();
+  if (interrupted > 0) {
+    logger.info("上次退出时有后台任务没跑完，已标记为中断", { count: interrupted });
+  }
   // 上一个进程的等待者已经不存在了，但"等待者没了"不等于"这个回合没救了"：
   // 有断点的转 suspended，决定一到就从断点续跑；没断点的才真的只能标超时。
   approvals.reclaimPending();
@@ -132,6 +141,18 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   // 模型清单缓存与网关配置同目录：换密钥/改地址时缓存键自动失效
   const modelCatalog = createModelCatalog({ dataDir, secrets });
   const jobs = createJobService();
+  // job 结束（成功/失败/停止/超时）时把任务台账改成终态。库可能在关闭时先关，
+  // 那时写入会抛——进程都要退了，下个启动会把它标 interrupted，记日志就够。
+  jobs.onSettled((job) => {
+    try {
+      recordSettledJob(tasks, job);
+    } catch (error) {
+      logger.warn("任务终态未写入（宿主可能正在关闭）", {
+        jobId: job.id,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
   // 头像 blob 跟数据目录走：内容寻址，备份时整目录拷贝即可
   const avatars = createAvatarStore(join(dataDir, "blobs"));
 
@@ -155,6 +176,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     turnPlans,
     logger,
     jobs,
+    tasks,
     ...(injected ? { provider: injected } : {}),
     defaultModel: options.defaultModel ?? "mock-model",
     dbVersion: schemaVersion(db),

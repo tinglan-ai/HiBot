@@ -27,6 +27,14 @@ export {
   type ToolCallSnapshot,
 } from "./journal.js";
 export { createPersonaRepo, type PersonaVersionRow } from "./persona.js";
+export {
+  createTaskRunsRepo,
+  type TaskListKind,
+  type TaskRunInput,
+  type TaskRunRow,
+  type TaskRunStatus,
+  type TaskRunTerminalStatus,
+} from "./tasks.js";
 export { newId } from "./ids.js";
 export { createSessionsRepo, type SessionRow } from "./sessions.js";
 export { createTurnPlansRepo, type TurnPlanRow, type TurnPlanStatus } from "./turn-plans.js";

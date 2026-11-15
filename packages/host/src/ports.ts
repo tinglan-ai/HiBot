@@ -7,6 +7,7 @@ import type {
   createMessagesRepo,
   createPersonaRepo,
   createSessionsRepo,
+  createTaskRunsRepo,
   createTurnPlansRepo,
 } from "@hibot/store";
 
@@ -21,3 +22,5 @@ export type PersonaRepo = ReturnType<typeof createPersonaRepo>;
 export type JournalRepo = ReturnType<typeof createJournalRepo>;
 /** 群聊回合计划：谁该回、已经回了谁，重启后据此补齐剩余参与者 */
 export type TurnPlansRepo = ReturnType<typeof createTurnPlansRepo>;
+/** 任务中心台账：后台命令跨重启的任务记录（HIB-066/067） */
+export type TasksRepo = ReturnType<typeof createTaskRunsRepo>;

@@ -9,8 +9,6 @@ import {
   type DomainEvent,
   type GrantSummary,
   type HealthResponse,
-  type JobOutput,
-  type JobSummary,
   type ModelSettings,
   type ModelTestResult,
   type PersonaVersion,
@@ -22,6 +20,8 @@ import {
   type SaveProviderInput,
   type SearchHit,
   type SessionSummary,
+  type TaskOutput,
+  type TaskSummary,
   type UpdateAgentInput,
 } from "@hibot/protocol";
 
@@ -73,12 +73,14 @@ export interface HibotClient {
   searchMessages(query: string, agentId: string, limit?: number): Promise<SearchHit[]>;
   /** 导出为 Markdown 文本。不直接落盘：落哪由外壳弹保存框决定 */
   exportSession(sessionId: string): Promise<string>;
-  /** 后台任务。面板打开时轮询；关掉面板就不再拉 */
-  listJobs(): Promise<JobSummary[]>;
-  /** 从 offset 开始读增量输出；offset 传上一次的 nextOffset */
-  readJob(jobId: string, offset?: number): Promise<JobOutput>;
-  /** 停止任务。幂等：已经结束的返回 false */
-  killJob(jobId: string): Promise<boolean>;
+  /** 任务中心：按状态取任务（active/done/all），面板与徽标共用 */
+  listTasks(status?: "active" | "done" | "all", limit?: number): Promise<TaskSummary[]>;
+  /** 单条任务详情；列表轮询之外的点开刷新用 */
+  getTask(taskId: string): Promise<TaskSummary>;
+  /** 从 offset 开始读任务增量输出；offset 传上一次的 nextOffset */
+  readTaskOutput(taskId: string, offset?: number): Promise<TaskOutput>;
+  /** 停止任务。幂等：已结束或找不到对应进程返回 false */
+  stopTask(taskId: string): Promise<boolean>;
   createSession(agentId: string, title?: string, participantIds?: string[]): Promise<SessionSummary>;
   /** 群聊加人；返回更新后的会话（参与者已变）。已在群里时幂等 */
   addParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
@@ -337,20 +339,26 @@ export function createClient(origin: string, token: string): HibotClient {
 
     avatarUrl,
 
-    async listJobs() {
-      const body = await json<{ jobs: JobSummary[] }>("/v1/jobs");
-      return body.jobs;
+    async listTasks(status = "all", limit = 50) {
+      const params = new URLSearchParams({ status, limit: String(limit) });
+      const body = await json<{ tasks: TaskSummary[] }>(`/v1/tasks?${params.toString()}`);
+      return body.tasks;
     },
 
-    async readJob(jobId, offset = 0) {
-      return await json<JobOutput>(`/v1/jobs/${encodeURIComponent(jobId)}?offset=${offset}`);
+    async getTask(taskId) {
+      const body = await json<{ task: TaskSummary }>(`/v1/tasks/${encodeURIComponent(taskId)}`);
+      return body.task;
     },
 
-    async killJob(jobId) {
-      const body = await json<{ killed: boolean }>(`/v1/jobs/${encodeURIComponent(jobId)}/kill`, {
+    async readTaskOutput(taskId, offset = 0) {
+      return await json<TaskOutput>(`/v1/tasks/${encodeURIComponent(taskId)}/output?offset=${offset}`);
+    },
+
+    async stopTask(taskId) {
+      const body = await json<{ stopped: boolean }>(`/v1/tasks/${encodeURIComponent(taskId)}/stop`, {
         method: "POST",
       });
-      return body.killed;
+      return body.stopped;
     },
 
     async listSessions(agentId) {
