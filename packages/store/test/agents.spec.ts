@@ -158,4 +158,25 @@ describe("Bot 仓储", () => {
     expect(agents.restore(created.id)?.providerId).toBe("gw-work");
     db.close();
   });
+
+  it("avatar 迁移后默认 null，创建/更新能往返，显式置空能退回 emoji", () => {
+    const db = freshDb();
+    const agents = createAgentsRepo(db);
+    // 存量 Bot 升级后继续用 emoji：迁移只加列不回填
+    expect(agents.get("default")?.avatar).toBeNull();
+
+    const created = agents.create({ name: "小周", avatar: "preset:animal-cat" });
+    expect(created.avatar).toBe("preset:animal-cat");
+    expect(agents.get(created.id)?.avatar).toBe("preset:animal-cat");
+
+    const uploadId = "a".repeat(64);
+    expect(agents.update(created.id, { avatar: `upload:${uploadId}` })?.avatar).toBe(
+      `upload:${uploadId}`,
+    );
+    // 改名不该顺手把头像清掉
+    expect(agents.update(created.id, { name: "老周" })?.avatar).toBe(`upload:${uploadId}`);
+    // null = 换回 emoji，和"没传"是两件事
+    expect(agents.update(created.id, { avatar: null })?.avatar).toBeNull();
+    db.close();
+  });
 });

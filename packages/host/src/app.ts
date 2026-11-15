@@ -4,6 +4,8 @@ import {
   API_PREFIX,
   AddParticipantInput,
   ApprovalSummary,
+  AvatarUploadInput,
+  AvatarUploadResult,
   CreateAgentInput,
   CreateSessionInput,
   DecideApprovalInput,
@@ -21,6 +23,7 @@ import {
 import type { LlmProvider } from "@hibot/llm";
 import type { AgentRow, ApprovalRow, JournalRow, MessageRow, PartRow, SessionRow } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
+import { AvatarValidationError, type AvatarStore } from "./avatars.js";
 import type { EventBus } from "./events.js";
 import type { ModelRuntime } from "./model-runtime.js";
 import type { Logger } from "./logger.js";
@@ -76,6 +79,8 @@ export interface BuildAppOptions {
   tier: PermissionTier;
   /** 数据库 schema 版本，健康检查如实上报（以前恒为 0，等于没有这个人） */
   dbVersion?: number;
+  /** 头像 blob。测试可以不注入；不注入时头像接口整体不挂载 */
+  avatars?: AvatarStore;
 }
 
 /** 审批等不到决定时的兜底（与 turn.ts 的 TTL 一致） */
@@ -263,6 +268,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     jobs,
     agents,
     personaVersions,
+    avatars,
   } = options;
 
   /**
@@ -370,6 +376,14 @@ export function buildApp(options: BuildAppOptions): Hono {
 
   app.use(`${API_PREFIX}/*`, async (c, next) => {
     if (c.req.path === `${API_PREFIX}/health`) return next();
+    /**
+     * 头像读取是唯一豁免鉴权的 GET：<img src> 带不了 Authorization 头。
+     *
+     * 敢免鉴权的前提是 id 为 128px PNG 的 sha256（256 位，猜不出来），
+     * 接口只读、只返回图片，宿主又只监听 127.0.0.1；上传接口仍然要令牌。
+     * 这里显式放行而不是把整条 /v1/* 放开，避免以后新增 GET 时被顺手带出去。
+     */
+    if (c.req.method === "GET" && c.req.path.startsWith(`${API_PREFIX}/avatars/`)) return next();
     if (c.req.header("authorization") !== `Bearer ${token}`) {
       return c.json(makeProblem("UNAUTHORIZED", { detail: "缺少或错误的访问令牌。" }), 401);
     }
@@ -387,6 +401,50 @@ export function buildApp(options: BuildAppOptions): Hono {
       }),
     ),
   );
+
+  // ── 头像 ───────────────────────────────────────────────────
+  if (avatars) {
+    app.post(`${API_PREFIX}/avatars`, async (c) => {
+      const parsed = AvatarUploadInput.safeParse(await c.req.json().catch(() => ({})));
+      if (!parsed.success) {
+        return c.json(
+          makeProblem("VALIDATION_FAILED", {
+            detail: "头像必须是 32/64/128 三张 PNG dataURL。",
+            context: { issues: parsed.error.issues },
+          }),
+          400,
+        );
+      }
+      try {
+        const result = avatars.put(parsed.data);
+        return c.json(AvatarUploadResult.parse(result), 201);
+      } catch (error) {
+        if (error instanceof AvatarValidationError) {
+          return c.json(makeProblem("VALIDATION_FAILED", { detail: error.message }), 400);
+        }
+        throw error;
+      }
+    });
+
+    /**
+     * 取头像。Content-Type 固定 image/png，缓存一年且 immutable：
+     * 内容寻址意味着同一个 id 永远不会变，浏览器可以放心缓存。
+     */
+    app.get(`${API_PREFIX}/avatars/:id`, (c) => {
+      const size = Number(c.req.query("size") ?? "64");
+      const found = avatars.get(c.req.param("id"), size);
+      if (!found) {
+        return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个头像。" }), 404);
+      }
+      return new Response(found.bytes, {
+        status: 200,
+        headers: {
+          "content-type": found.contentType,
+          "cache-control": "public, max-age=31536000, immutable",
+        },
+      });
+    });
+  }
 
   app.get(`${API_PREFIX}/events`, (c) => {
     /**
@@ -489,6 +547,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       const agent = agents.create({
         name: parsed.data.name.trim(),
         ...(parsed.data.emoji !== undefined ? { emoji: parsed.data.emoji } : {}),
+        ...(parsed.data.avatar !== undefined ? { avatar: parsed.data.avatar } : {}),
         ...(parsed.data.persona !== undefined ? { persona: parsed.data.persona } : {}),
         ...(parsed.data.model !== undefined ? { model: parsed.data.model } : {}),
         ...(parsed.data.providerId !== undefined ? { providerId: parsed.data.providerId } : {}),

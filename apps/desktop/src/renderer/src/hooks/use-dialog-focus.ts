@@ -7,10 +7,22 @@ import { useEffect, useRef } from "react";
 const FOCUSABLE_SELECTOR =
   "button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, a[href]";
 
+/**
+ * 真正能聚焦的元素。
+ *
+ * display:none 的 input 也会被 querySelectorAll 找到（上传头像的 file input 就是），
+ * 把它算进陷阱会让 Tab 落到一个看不见的元素上，焦点像消失了一样。
+ */
+function focusablesInside(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+    (element) => element.getClientRects().length > 0,
+  );
+}
+
 /** Tab 不该摸到遮罩后面的输入框（设计系统 §4 Dialog：焦点陷阱） */
 export function keepFocusInside(event: React.KeyboardEvent<HTMLElement>): void {
   if (event.key !== "Tab") return;
-  const focusables = [...event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)];
+  const focusables = focusablesInside(event.currentTarget);
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
   if (!first || !last) return;
@@ -37,7 +49,7 @@ export function useDialogFocus<T extends HTMLElement>(onClose: () => void): Reac
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
     // 优先聚焦第一个可聚焦元素（输入框或按钮）；没有就聚焦面板本身（面板带 tabIndex={-1}）
-    (dialog?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ?? dialog)?.focus();
+    (dialog === null ? null : (focusablesInside(dialog)[0] ?? dialog))?.focus();
 
     function onKey(event: KeyboardEvent): void {
       if (event.key === "Escape") onClose();

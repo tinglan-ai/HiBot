@@ -4,6 +4,7 @@ import type {
 } from "@hibot/protocol";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+import { BotAvatar } from "../../bots/components/bot-avatar.js";
 
 /**
  * 新建群聊。
@@ -97,9 +98,7 @@ export function GroupCreateModal({
 
         <div className="group-members" data-testid="group-members">
           <div className="group-members__host">
-            <span className="group-members__emoji" aria-hidden="true">
-              {currentAgent.emoji}
-            </span>
+            <BotAvatar agent={currentAgent} size={20} />
             <span>{currentAgent.name}</span>
             <span className="group-members__tag">当前对话的 Bot</span>
           </div>
@@ -115,9 +114,7 @@ export function GroupCreateModal({
                   onChange={() => toggle(a.id)}
                   data-testid="group-member"
                 />
-                <span className="group-member__emoji" aria-hidden="true">
-                  {a.emoji}
-                </span>
+                <BotAvatar agent={a} size={20} />
                 <span>{a.name}</span>
               </label>
             ))

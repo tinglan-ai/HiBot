@@ -17,6 +17,7 @@ import { type HibotClient } from "../../../lib/client.js";
 import { formatLastActive } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+import { AvatarPicker } from "../avatar/avatar-picker.js";
 import { PersonaEditor } from "./persona-editor.js";
 
 /**
@@ -30,7 +31,7 @@ export type BotFormTarget = { mode: "create" } | { mode: "edit"; agent: AgentSum
 /**
  * 新建 / 编辑 Bot。
  *
- * 只做"名字 + 头像 + 档位 + 人格"这几件事：12 个 SVG 头像、上传裁剪、三走向导是 HIB-050a~e 的事。
+ * 只做"名字 + 头像 + 档位 + 人格"这几件事：头像里的预设与上传裁剪都在 AvatarPicker 内完成。
  * 新建和编辑共用同一套字段与校验，差别只在标题、按钮文案和提交的接口——
  * 拆成两个弹层的话，字段迟早长歪。
  * 遮罩 + 面板 + Esc + 点遮罩关这套照搬设置面板——两个弹层长得像两个产品，用户要多想一遍。
@@ -63,6 +64,8 @@ export function BotFormModal({
     [editing],
   );
   const [form, setForm] = useState<BotFormValues>(initialForm);
+  // 头像单独存：它不走 BotFormValues 的文本校验，但同样要参与 dirty 比较
+  const [avatar, setAvatar] = useState<string | null>(editing?.avatar ?? null);
   // 一打开就满屏红字太凶：动过手才显示校验
   const [dirty, setDirty] = useState(false);
   const [status, setStatus] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
@@ -83,6 +86,7 @@ export function BotFormModal({
   const isDirty =
     form.name !== initialForm.name ||
     form.emoji !== initialForm.emoji ||
+    avatar !== (editing?.avatar ?? null) ||
     form.persona !== initialForm.persona ||
     form.tier !== initialForm.tier ||
     providerId !== (editing?.providerId ?? null) ||
@@ -159,12 +163,15 @@ export function BotFormModal({
         editing === null
           ? await client.createAgent({
               ...result.payload,
+              avatar,
               providerId,
               // 新建接口里 model 只能是字符串或省略："留空"就是省略，不是传 null
               ...(modelOverride.trim() === "" ? {} : { model: modelOverride.trim() }),
             })
           : await client.updateAgent(editing.id, {
               ...result.payload,
+              // 头像在 picker 里已经上传成 upload:<id> 或 preset:<id>，这里只负责写引用
+              avatar,
               persona: result.payload.persona ?? "",
               ...placement,
             }),
@@ -259,23 +266,20 @@ export function BotFormModal({
         </label>
 
         <div className="settings__field">
-          <span className="settings__label" id="bot-emoji-label">
-            头像
-          </span>
-          <div className="bot-emoji" role="group" aria-labelledby="bot-emoji-label" data-testid="bot-emoji">
-            {BOT_EMOJIS.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                className={`bot-emoji__option${form.emoji === emoji ? " bot-emoji__option--active" : ""}`}
-                aria-pressed={form.emoji === emoji}
-                aria-label={`头像 ${emoji}`}
-                onClick={() => setForm((f) => ({ ...f, emoji }))}
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
+          <span className="settings__label">头像</span>
+          <AvatarPicker
+            client={client}
+            avatar={avatar}
+            emoji={form.emoji}
+            onAvatarChange={(next) => {
+              setDirty(true);
+              setAvatar(next);
+            }}
+            onEmojiChange={(emoji) => {
+              setDirty(true);
+              setForm((f) => ({ ...f, emoji }));
+            }}
+          />
         </div>
 
         <div className="settings__field">

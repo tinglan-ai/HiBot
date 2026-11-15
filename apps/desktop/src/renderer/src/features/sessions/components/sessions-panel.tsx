@@ -10,6 +10,7 @@ import { formatLastActive } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { ExportIcon, RenameIcon, TrashIcon } from "../../../components/ui/icons.js";
+import { BotAvatar } from "../../bots/components/bot-avatar.js";
 
 /**
  * 搜索防抖。
@@ -335,7 +336,14 @@ export function SessionsPanel({
                 return (
                   <span className="group-chip" key={pid} data-testid="group-member-chip">
                     <span className="group-chip__name">
-                      {member === undefined ? "已归档的同事" : `${member.emoji} ${member.name}`}
+                      {member === undefined ? (
+                        "已归档的同事"
+                      ) : (
+                        <>
+                          <BotAvatar agent={member} size={16} />
+                          <span>{member.name}</span>
+                        </>
+                      )}
                     </span>
                     {primary ? (
                       <span className="group-chip__tag" title="主 Bot：这个对话属于它">

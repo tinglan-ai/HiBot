@@ -18,6 +18,7 @@ import {
 import { createJobService, type PermissionTier } from "@hibot/tools";
 import { createMockProvider, createScriptedToolProvider, type LlmProvider } from "@hibot/llm";
 import { buildApp, newToken } from "./app.js";
+import { createAvatarStore } from "./avatars.js";
 import { createEventBus } from "./events.js";
 import { createLogger, type Logger } from "./logger.js";
 import { createModelRuntime } from "./model-runtime.js";
@@ -30,6 +31,7 @@ export type { SecretBox } from "./secrets.js";
 export type { ModelRuntime } from "./model-runtime.js";
 export { buildApp } from "./app.js";
 export { runTurn } from "./turn.js";
+export { AvatarValidationError, createAvatarStore, type AvatarStore } from "./avatars.js";
 
 export interface HostHandle {
   readonly origin: string;
@@ -123,6 +125,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const secrets = createSecretStore({ dataDir, box: secretBox });
   const model = createModelRuntime({ dataDir, secrets });
   const jobs = createJobService();
+  // 头像 blob 跟数据目录走：内容寻址，备份时整目录拷贝即可
+  const avatars = createAvatarStore(join(dataDir, "blobs"));
 
   // 显式注入 > 环境变量脚本 > 用户在设置里配的模型
   const injected = options.provider ?? providerFromEnv();
@@ -135,6 +139,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     sessions,
     agents,
     personaVersions,
+    avatars,
     messages,
     approvals,
     grants,

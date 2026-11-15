@@ -3,6 +3,8 @@ import {
   DomainEvent as DomainEventSchema,
   type AgentSummary,
   type ApprovalSummary,
+  type AvatarSize,
+  type AvatarUploadInput,
   type CreateAgentInput,
   type DomainEvent,
   type GrantSummary,
@@ -44,6 +46,10 @@ export interface HibotClient {
   listPersonaVersions(agentId: string): Promise<PersonaVersion[]>;
   /** 回滚到某一版；回滚本身也记一版，所以滚错了还能滚回来 */
   rollbackPersona(agentId: string, versionId: number): Promise<AgentSummary>;
+  /** 上传裁剪好的 32/64/128 三张 PNG，返回内容 id；成功后用 avatarUrl 取图 */
+  uploadAvatar(input: AvatarUploadInput): Promise<string>;
+  /** 头像图片地址。GET /v1/avatars 免鉴权，<img src> 可以直接用 */
+  avatarUrl(id: string, size: AvatarSize): string;
   /** 会话列表。传 agentId 只看这个 Bot 的——「对话」面板要的是当前同事的对话，不是全部 */
   listSessions(agentId?: string): Promise<SessionSummary[]>;
   /** 单个会话的摘要：重启后按 agent.sessionId 恢复时，标题与群成员只能从这里拿 */
@@ -192,6 +198,16 @@ function safeJson(text: string): unknown {
   }
 }
 
+/**
+ * 头像图片地址。
+ *
+ * 不把 origin 当参数传：渲染器里到处都是组件，多传一层就多一个传错的机会；
+ * preload 已经把宿主 origin 注入到 window.hibot。
+ */
+export function avatarUrl(id: string, size: AvatarSize): string {
+  return `${window.hibot.origin}/v1/avatars/${encodeURIComponent(id)}?size=${size}`;
+}
+
 export function createClient(origin: string, token: string): HibotClient {
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
 
@@ -279,6 +295,16 @@ export function createClient(origin: string, token: string): HibotClient {
       );
       return body.agent;
     },
+
+    async uploadAvatar(input) {
+      const body = await json<{ id: string }>("/v1/avatars", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      return body.id;
+    },
+
+    avatarUrl,
 
     async listJobs() {
       const body = await json<{ jobs: JobSummary[] }>("/v1/jobs");

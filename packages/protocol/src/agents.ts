@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AgentAvatarRef } from "./avatars.js";
 
 /**
  * Bot（Agent）。产品上叫"同事"，数据上就是一个有人格、有模型、有权限的身份。
@@ -8,8 +9,10 @@ import { z } from "zod";
 export const AgentSummary = z.object({
   id: z.string(),
   name: z.string(),
-  /** 头像就是一个 emoji。真做 SVG 头像集是 M2 的事（HIB-050a） */
+  /** emoji 兜底；老 Bot 与没挑过头像的 Bot 都靠它 */
   emoji: z.string(),
+  /** 头像引用；null = 继续用 emoji（老 Bot 升级后都是 null，行为不变） */
+  avatar: AgentAvatarRef.nullable(),
   /** 人格描述，会拼进系统提示。空字符串表示"就按默认的来" */
   persona: z.string(),
   /** 覆盖全局配置的模型名；null = 用设置里那个 */
@@ -37,6 +40,8 @@ export const CreateAgentInput = z.object({
   // 先 trim 再判长度：全是空格的名字等于没名字，但它能通过 min(1)
   name: z.string().trim().min(1).max(40),
   emoji: z.string().min(1).max(8).optional(),
+  /** 新建时可以不给（null / 省略都行）；显式给 null 表示"先用 emoji" */
+  avatar: AgentAvatarRef.nullable().optional(),
   persona: z.string().max(4000).optional(),
   model: z.string().max(200).optional(),
   providerId: z.string().max(100).nullable().optional(),
@@ -69,6 +74,8 @@ export type RollbackPersonaInput = z.infer<typeof RollbackPersonaInput>;
 export const UpdateAgentInput = z.object({
   name: z.string().trim().min(1).max(40).optional(),
   emoji: z.string().min(1).max(8).optional(),
+  /** null = 换回 emoji；省略 = 不改 */
+  avatar: AgentAvatarRef.nullable().optional(),
   persona: z.string().max(4000).optional(),
   model: z.string().max(200).nullable().optional(),
   /** null = 退回默认网关。和 model 一样，显式置 null 与"没传"是两件事 */

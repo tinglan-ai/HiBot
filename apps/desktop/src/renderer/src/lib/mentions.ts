@@ -11,6 +11,8 @@ export interface MentionTarget {
   id: string;
   name: string;
   emoji: string;
+  /** 头像引用；不传时按 emoji 渲染（单测与旧调用方不必补） */
+  avatar?: string | null;
 }
 
 /** 光标前那一段 "@xxx" 的位置（start 指向 @ 本身，end 是光标） */

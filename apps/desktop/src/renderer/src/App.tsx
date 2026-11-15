@@ -15,6 +15,7 @@ import { formatLastActive } from "./lib/time.js";
 import { chatReducer, initialChatState } from "./state/chat.js";
 import { ArchiveIcon } from "./components/ui/icons.js";
 import { ApprovalCard } from "./features/approvals/components/approval-card.js";
+import { BotAvatar } from "./features/bots/components/bot-avatar.js";
 import { ApprovalsPanel } from "./features/approvals/components/approvals-panel.js";
 import { ArchiveConfirm } from "./features/bots/components/archive-confirm.js";
 import { ArchivedPanel } from "./features/bots/components/archived-panel.js";
@@ -121,7 +122,9 @@ export function App(): React.JSX.Element {
     if (currentSession === null || currentSession.participants.length < 2) return [];
     return currentSession.participants.flatMap((id) => {
       const agent = agentById.get(id);
-      return agent === undefined ? [] : [{ id: agent.id, name: agent.name, emoji: agent.emoji }];
+      return agent === undefined
+        ? []
+        : [{ id: agent.id, name: agent.name, emoji: agent.emoji, avatar: agent.avatar }];
     });
   }, [currentSession, agentById]);
 
@@ -744,8 +747,15 @@ export function App(): React.JSX.Element {
             title="Bot 设置"
             data-testid="bot-edit"
           >
-            <span data-testid="current-bot">
-              {currentAgent ? `${currentAgent.emoji} ${currentAgent.name}` : ""}
+            <span className="topbar__bot-id" data-testid="current-bot">
+              {currentAgent ? (
+                <>
+                  <BotAvatar agent={currentAgent} size={18} />
+                  <span className="topbar__bot-name">{currentAgent.name}</span>
+                </>
+              ) : (
+                ""
+              )}
             </span>
           </button>
           {/*
@@ -842,9 +852,7 @@ export function App(): React.JSX.Element {
                       onClick={() => void selectAgent(agent)}
                       data-testid="bot-item"
                     >
-                      <span className="bot-item__emoji" aria-hidden="true">
-                        {agent.emoji}
-                      </span>
+                      <BotAvatar agent={agent} size={18} />
                       <span className="bot-item__name">{agent.name}</span>
                       <span className="bot-item__meta">{formatLastActive(agent.lastActiveAt, Date.now())}</span>
                     </button>
@@ -932,7 +940,11 @@ export function App(): React.JSX.Element {
                     author={
                       m.authorAgentId === null
                         ? null
-                        : (agentById.get(m.authorAgentId) ?? { name: "已归档的同事", emoji: "👤" })
+                        : (agentById.get(m.authorAgentId) ?? {
+                            name: "已归档的同事",
+                            emoji: "👤",
+                            avatar: null,
+                          })
                     }
                   />
                 ))}
@@ -987,9 +999,7 @@ export function App(): React.JSX.Element {
                     }}
                     data-testid="mention-option"
                   >
-                    <span className="mentions__emoji" aria-hidden="true">
-                      {target.emoji}
-                    </span>
+                    <BotAvatar agent={{ emoji: target.emoji, avatar: target.avatar ?? null }} size={20} />
                     <span className="mentions__name">{target.name}</span>
                   </li>
                 ))}

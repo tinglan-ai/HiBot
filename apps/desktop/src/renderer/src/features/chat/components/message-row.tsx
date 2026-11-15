@@ -1,5 +1,6 @@
 import { type MessageView } from "../../../lib/client.js";
 import { messageReasoning, messageText, parseToolCard } from "../../../state/chat.js";
+import { BotAvatar } from "../../bots/components/bot-avatar.js";
 import { ToolCardView } from "./tool-card.js";
 
 export function MessageRow({
@@ -13,17 +14,27 @@ export function MessageRow({
   /** 兜底名字：消息没记作者（旧数据/单聊）时用它 */
   botName: string;
   /** 群聊里这条消息的作者；单聊为 null */
-  author: { name: string; emoji: string } | null;
+  author: { name: string; emoji: string; avatar?: string | null } | null;
 }): React.JSX.Element {
   const isUser = message.role === "user";
   const text = messageText(message);
   const reasoning = messageReasoning(message);
-  // 群聊里同一个回复区里坐着几个人，不署名用户只能靠语气猜是谁
-  const authorLabel = author === null ? botName : `${author.emoji} ${author.name}`;
 
   return (
     <li className={`msg msg--${isUser ? "user" : "bot"}`}>
-      <div className="msg__role">{isUser ? "你" : authorLabel}</div>
+      <div className="msg__role">
+        {isUser ? (
+          "你"
+        ) : author === null ? (
+          botName
+        ) : (
+          <>
+            {/* 群聊里同一个回复区里坐着几个人，不署名用户只能靠语气猜是谁 */}
+            <BotAvatar agent={author} size={16} />
+            <span>{author.name}</span>
+          </>
+        )}
+      </div>
       {reasoning ? <div className="msg__reasoning">{reasoning}</div> : null}
 
       {/* 按片段顺序渲染：文本、工具卡交替出现时顺序才对 */}

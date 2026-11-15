@@ -7,6 +7,8 @@ export interface AgentRow {
   id: string;
   name: string;
   emoji: string;
+  /** 头像引用；null = 用 emoji。值由协议层校验，仓储只负责存取 */
+  avatar: string | null;
   persona: string;
   /** 覆盖全局模型名；null = 用设置里那个 */
   model: string | null;
@@ -21,6 +23,7 @@ interface RawAgent {
   id: string;
   name: string;
   emoji: string;
+  avatar: string | null;
   persona: string;
   model: string | null;
   provider_id: string | null;
@@ -34,6 +37,7 @@ const toRow = (r: RawAgent): AgentRow => ({
   id: r.id,
   name: r.name,
   emoji: r.emoji,
+  avatar: r.avatar,
   persona: r.persona,
   model: r.model,
   providerId: r.provider_id,
@@ -57,6 +61,7 @@ export function createAgentsRepo(db: Db) {
     create(input: {
       name: string;
       emoji?: string;
+      avatar?: string | null;
       persona?: string;
       model?: string | null;
       providerId?: string | null;
@@ -67,6 +72,7 @@ export function createAgentsRepo(db: Db) {
         id: newId(),
         name: input.name,
         emoji: input.emoji ?? "🤖",
+        avatar: input.avatar ?? null,
         persona: input.persona ?? "",
         model: input.model ?? null,
         providerId: input.providerId ?? null,
@@ -75,12 +81,13 @@ export function createAgentsRepo(db: Db) {
         updatedAt: now,
       };
       db.prepare(
-        `INSERT INTO agents (id, name, emoji, persona, model, provider_id, tier, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO agents (id, name, emoji, avatar, persona, model, provider_id, tier, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         row.id,
         row.name,
         row.emoji,
+        row.avatar,
         row.persona,
         row.model,
         row.providerId,
@@ -135,6 +142,7 @@ export function createAgentsRepo(db: Db) {
       patch: {
         name?: string | undefined;
         emoji?: string | undefined;
+        avatar?: string | null | undefined;
         persona?: string | undefined;
         model?: string | null | undefined;
         providerId?: string | null | undefined;
@@ -145,9 +153,10 @@ export function createAgentsRepo(db: Db) {
       if (!current) return null;
       runStatement(
         db,
-        `UPDATE agents SET name = ?, emoji = ?, persona = ?, model = ?, provider_id = ?, tier = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE agents SET name = ?, emoji = ?, avatar = ?, persona = ?, model = ?, provider_id = ?, tier = ?, updated_at = ? WHERE id = ?`,
         patch.name ?? current.name,
         patch.emoji ?? current.emoji,
+        patch.avatar === undefined ? current.avatar : patch.avatar,
         patch.persona ?? current.persona,
         patch.model === undefined ? current.model : patch.model,
         patch.providerId === undefined ? current.providerId : patch.providerId,
