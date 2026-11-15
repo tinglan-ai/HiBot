@@ -77,8 +77,12 @@ export function SettingsPanel({
         const list = await client.listProviders();
         if (cancelled) return;
         setProviders(list);
-        // 打开时选中默认网关：用户多半是来改它，而不是来新建的
-        editProvider(list.providers.find((p) => p.isDefault) ?? list.providers[0] ?? null);
+        // 打开时选中默认网关：用户多半是来改它，而不是来新建的。
+        // 一条都没有时不要碰表单：用户可能已经开始填第一个网关，异步返回的"重置成空"
+        // 会把他刚敲的名字/地址/密钥全部抹掉，保存按钮一直是灰的。
+        if (list.providers.length > 0) {
+          editProvider(list.providers.find((p) => p.isDefault) ?? list.providers[0] ?? null);
+        }
       } catch (error) {
         if (!cancelled) setStatus({ text: errorText(error), tone: "bad" });
       }

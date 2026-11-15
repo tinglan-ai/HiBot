@@ -420,3 +420,77 @@ test("截图：人格分项填写与 @ 联想 @shot", async () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+test("截图：头像与人格说话式 @shot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-avatar-"));
+  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+  const app = await electron.launch({
+    args: [appRoot],
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+
+    await win.locator("[data-testid=bot-edit]").click();
+    await expect(win.locator("[data-testid=avatar-picker]")).toBeVisible();
+    await win.locator("[data-testid=avatar-picker]").scrollIntoViewIfNeeded();
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/avatar-picker.png") });
+
+    // 说话式：先点模板有一份人格，再写一句要求；截图展示默认视图与输入框
+    await win.locator("[data-testid=bot-template]").first().click();
+    await win.locator("[data-testid=persona-instruction]").fill("更简洁一点，不要说套话");
+    await win.locator("[data-testid=persona-editor]").scrollIntoViewIfNeeded();
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/persona-speaking.png") });
+  } finally {
+    await app.close();
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* 交给系统清理 */
+    }
+  }
+});
+
+test("截图：群里正在输入 @shot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-typing-"));
+  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+  const app = await electron.launch({
+    args: [appRoot],
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo", HIBOT_MOCK_DELAY_MS: "800" },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+
+    await win.locator("[data-testid=bot-new]").click();
+    await win.locator("[data-testid=bot-name]").fill("小周");
+    await win.locator("[data-testid=bot-save]").click();
+    await expect(win.locator("[data-testid=current-bot]")).toContainText("小周", { timeout: 10_000 });
+    await win.locator("[data-testid=open-sessions]").click();
+    await win.locator("[data-testid=session-new-group]").click();
+    await win.locator("[data-testid=group-member]").first().check();
+    await win.locator("[data-testid=group-create]").click();
+    await expect(win.locator("[data-testid=group-panel]")).toHaveCount(0, { timeout: 10_000 });
+
+    await win.locator("[data-testid=composer]").fill("周会改到周四，你们看下行不行");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await expect(win.locator("[data-testid=typing]")).toBeVisible({ timeout: 15_000 });
+    await win.waitForTimeout(200);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/group-typing.png") });
+  } finally {
+    await app.close();
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* 交给系统清理 */
+    }
+  }
+});
