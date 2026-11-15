@@ -247,7 +247,10 @@ test("「加载更早」「回到最新」能被 Tab 到且焦点环可见", asy
 
     const { app, win } = await launchApp(home);
     try {
-      await expect(win.locator(".msg")).toHaveCount(50, { timeout: 20_000 });
+      // 虚拟滚动之后 DOM 里只有窗口那几十个 .msg，已加载的总数看 data-total
+      await expect(win.locator("[data-testid=thread]")).toHaveAttribute("data-total", "50", {
+        timeout: 20_000,
+      });
 
       const earlier = win.locator("[data-testid=load-earlier]");
       await expect(earlier).toBeVisible();
@@ -255,7 +258,9 @@ test("「加载更早」「回到最新」能被 Tab 到且焦点环可见", asy
       // 键盘真的能按下去：聚焦后回车 = 加载一页
       await earlier.focus();
       await win.keyboard.press("Enter");
-      await expect(win.locator(".msg")).toHaveCount(60, { timeout: 10_000 });
+      await expect(win.locator("[data-testid=thread]")).toHaveAttribute("data-total", "60", {
+        timeout: 10_000,
+      });
 
       // 往上翻才出现「回到最新」：滚到顶触发 handleScroll
       await win.locator("[data-testid=chat-scroll]").evaluate((el) => {
