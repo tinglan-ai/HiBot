@@ -61,6 +61,16 @@ test("配两个网关，Bot 各用各的；新增/测试/挑网关都在界面�
     await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
     await expect(win.locator("[data-testid=bot-item]").first()).toBeVisible({ timeout: 20_000 });
 
+    /*
+     * 本用例要验的是「在设置面板里配多个网关」这条路径，而首次启动且没配模型时
+     * 启动向导（HIB-053）会盖在主界面之上。这里像真实用户一样点「跳过」——
+     * 顺带也验了"跳过之后设置照常可用"，不是把它藏起来。
+     * 不注入 HIBOT_MOCK_SCRIPT：这条用例要的就是"用户自己配的网关"这条真实路径。
+     */
+    await expect(win.locator("[data-testid=onboarding]")).toBeVisible({ timeout: 20_000 });
+    await win.locator("[data-testid=onboarding-skip]").click();
+    await expect(win.locator("[data-testid=onboarding]")).toHaveCount(0);
+
     // 第一个网关：全部在设置面板里点出来
     await win.locator("[data-testid=open-settings]").click();
     await expect(win.locator("[data-testid=settings-panel]")).toBeVisible();

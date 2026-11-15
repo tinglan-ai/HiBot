@@ -43,6 +43,8 @@ export interface HostOptions {
   modelRuntime?: ModelRuntime;
   /** 自定义模型清单（复用同一套密钥时用；不传就按 dataDir 新建） */
   modelCatalog?: ModelCatalog;
+  /** 【仅测试】让 GET /v1/agents 的前 N 次请求返回 500（假空态用例） */
+  agentsFailures?: number;
   /**
    * 复用已有的库而不是新开一份。
    *
@@ -113,6 +115,7 @@ export function makeHost(options: HostOptions = {}) {
     jobs,
     workspaceRoot,
     tier: options.tier ?? "workspace",
+    ...(options.agentsFailures === undefined ? {} : { agentsFailures: options.agentsFailures }),
   });
 
   return {

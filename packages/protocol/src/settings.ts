@@ -13,6 +13,14 @@ export const ModelSettings = z.object({
   model: z.string(),
   /** 明文密钥的后 4 位，例如 "ab12"；未配置时为 null */
   keyTail: z.string().nullable(),
+  /**
+   * 模型是宿主注入的（开发/E2E 的替身），不是用户自己配的网关。
+   *
+   * 首屏要据此决定弹不弹启动向导：注入的模型本来就能聊，逼用户去填一个
+   * 他根本不需要的网关，等于把一个能用的应用挡在门外。
+   * 省略 = false：老宿主不认这个字段时行为不变。
+   */
+  injected: z.boolean().optional(),
 });
 export type ModelSettings = z.infer<typeof ModelSettings>;
 
