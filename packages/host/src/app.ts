@@ -10,6 +10,8 @@ import {
   HealthResponse,
   PROTOCOL_VERSION,
   RenameSessionInput,
+  RewritePersonaInput,
+  RewritePersonaResult,
   RollbackPersonaInput,
   SaveModelSettingsInput,
   SaveProviderInput,
@@ -32,6 +34,7 @@ import {
   type RunTurnDeps,
 } from "./turn.js";
 import { parseMentions } from "./mentions.js";
+import { rewritePersona } from "./persona-rewrite.js";
 import type {
   AgentsRepo,
   ApprovalsRepo,
@@ -105,6 +108,19 @@ function autoTitleFrom(text: string): string {
 /** 重名靠数据库唯一索引兜住——先查一遍再插会在并发下漏掉（"两个都查了都没有"） */
 function isUniqueViolation(error: unknown): boolean {
   return error instanceof Error && /UNIQUE constraint failed/.test(error.message);
+}
+
+/**
+ * 模型错误会原样进 HTTP 响应，先擦掉可能回显的凭据再截断。
+ *
+ * provider 的报错里可能带请求头或 URL（有的网关会把带 key 的地址写进错误页），
+ * detail 是给界面展示的，不能顺手把密钥送到渲染器里。
+ */
+function safeModelErrorDetail(message: string): string {
+  return message
+    .replace(/Bearer\s+[^\s"']+/gi, "Bearer ***")
+    .replace(/\bsk-[A-Za-z0-9_-]{4,}/g, "sk-***")
+    .slice(0, 200);
 }
 
 /** 导出件里说话人的标签。用户一侧固定是「你」，助手一侧用 Bot 当前的名字 */
@@ -578,6 +594,53 @@ export function buildApp(options: BuildAppOptions): Hono {
     logger.info("人格已回滚", { agentId: id, versionId: personaVersion.id });
     const summary = summarizeAgents(agents.list()).find((a) => a.id === id);
     return c.json({ agent: summary ?? { ...updated, sessionId: null, lastActiveAt: null } });
+  });
+
+  /**
+   * 说话式改写人格：给一句要求，模型把整篇人格重写一遍。
+   *
+   * **不落库**：返回值只是草稿建议，用户点「用这一版」也只是替换弹层里的草稿，
+   * 真正写进 Bot 仍然要经过保存。挂在 /v1/persona 而不是 /agents/:id 下，
+   * 是因为新建 Bot 时还没有 id，说话式在那时也得能用。
+   */
+  app.post(`${API_PREFIX}/persona/rewrite`, async (c) => {
+    const parsed = RewritePersonaInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json(
+        makeProblem("VALIDATION_FAILED", {
+          detail: "改写要求要 1-500 个字，人格最多 4000 字。",
+          context: { issues: parsed.error.issues },
+        }),
+        400,
+      );
+    }
+
+    const resolved = pickModel();
+    if (resolved === null) {
+      return c.json(
+        makeProblem("MODEL_NOT_CONFIGURED", {
+          detail: "还没有配置模型。点右上角「设置」，填上网关地址、模型名和 API Key。",
+        }),
+        409,
+      );
+    }
+
+    try {
+      const persona = await rewritePersona({
+        provider: resolved.provider,
+        model: resolved.model,
+        persona: parsed.data.persona,
+        instruction: parsed.data.instruction,
+      });
+      return c.json(RewritePersonaResult.parse({ persona }));
+    } catch (error) {
+      const detail = safeModelErrorDetail(error instanceof Error ? error.message : String(error));
+      logger.warn("人格改写失败", { detail });
+      return c.json(
+        makeProblem("MODEL_UNAVAILABLE", { detail: `模型没能改写人格：${detail}`, retryable: true }),
+        503,
+      );
+    }
   });
 
   /**

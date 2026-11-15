@@ -13,6 +13,7 @@ import {
   type ModelTestResult,
   type PersonaVersion,
   type ProviderList,
+  type RewritePersonaInput,
   type ProviderSettings,
   type SaveModelSettingsInput,
   type SaveProviderInput,
@@ -44,6 +45,12 @@ export interface HibotClient {
   listPersonaVersions(agentId: string): Promise<PersonaVersion[]>;
   /** 回滚到某一版；回滚本身也记一版，所以滚错了还能滚回来 */
   rollbackPersona(agentId: string, versionId: number): Promise<AgentSummary>;
+  /**
+   * 说话式改写人格：给一句要求，模型返回改写后的草稿文本。
+   *
+   * 只是草稿：宿主不落库，用户点保存才写进 Bot。
+   */
+  rewritePersona(input: RewritePersonaInput): Promise<string>;
   /** 会话列表。传 agentId 只看这个 Bot 的——「对话」面板要的是当前同事的对话，不是全部 */
   listSessions(agentId?: string): Promise<SessionSummary[]>;
   /** 单个会话的摘要：重启后按 agent.sessionId 恢复时，标题与群成员只能从这里拿 */
@@ -278,6 +285,14 @@ export function createClient(origin: string, token: string): HibotClient {
         { method: "POST", body: JSON.stringify({ versionId }) },
       );
       return body.agent;
+    },
+
+    async rewritePersona(input) {
+      const body = await json<{ persona: string }>("/v1/persona/rewrite", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      return body.persona;
     },
 
     async listJobs() {

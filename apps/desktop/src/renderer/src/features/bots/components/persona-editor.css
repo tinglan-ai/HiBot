@@ -1,0 +1,46 @@
+/*
+ * 说话式视图的样式单独放这里，不并进 styles.css：
+ * 这块还在迭代，独立文件能避免和其它分支在大文件上撞冲突。
+ */
+.persona-editor__chat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* 当前人格摘要：一句话让用户确认"改的是哪份人格" */
+.persona-editor__summary {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.persona-editor__ask {
+  display: flex;
+  gap: var(--space-1);
+  align-items: stretch;
+}
+
+/* 输入框吃掉整行，按钮只占自己那点宽度 */
+.persona-editor__ask .settings__input {
+  flex: 1;
+}
+
+.persona-editor__note {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.persona-editor__diff-title {
+  font-weight: 600;
+}
+
+.persona-editor__proposal-actions {
+  display: flex;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
