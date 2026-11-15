@@ -5,8 +5,10 @@ import {
   createSession,
   makeHost,
   scriptedProvider,
+  slowProvider,
   textEvents,
   toolCallEvents,
+  waitForEvent,
 } from "./helpers.js";
 
 interface AgentDto {
@@ -277,6 +279,76 @@ describe("归档与恢复", () => {
     const { app, db } = makeHost();
     const res = await app.request("/v1/agents/ghost/restore", { method: "POST", headers: auth });
     expect(res.status).toBe(404);
+    db.close();
+  });
+
+  it("归档 Bot 会停掉它参与会话里正在跑的回合", async () => {
+    const { app, bus, db } = makeHost({ provider: slowProvider(200) });
+    const created = await app.request("/v1/agents", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "慢助手" }),
+    });
+    const id = ((await created.json()) as { agent: AgentDto }).agent.id;
+    const sessionId = await createSession(app, id);
+
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+    const started = Date.now();
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "写篇长文", clientMessageId: "arch-1" }),
+    });
+    await waitForEvent(events, (s) => s.includes("event: message.part.delta"));
+
+    expect((await app.request(`/v1/agents/${id}`, { method: "DELETE", headers: auth })).status).toBe(200);
+    await pending;
+    expect(Date.now() - started).toBeLessThan(1500);
+    db.close();
+  });
+
+  it("归档 Bot 会过期它参与会话的待审批并删除断点，不能再续跑", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-arch", "delete_path", { path: "keep.txt", recursive: false }),
+      textEvents("不该走到这里"),
+    ]);
+    const { app, bus, approvals, journal, db } = makeHost({ provider });
+    const created = await app.request("/v1/agents", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "要归档的助手" }),
+    });
+    const id = ((await created.json()) as { agent: AgentDto }).agent.id;
+    const sessionId = await createSession(app, id);
+
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "删掉 keep.txt", clientMessageId: "arch-2" }),
+    });
+    const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+    const approvalId = /"approvalId":"([^"]+)"/.exec(all)?.[1];
+    if (!approvalId) throw new Error("没找到 approvalId");
+    expect(journal.getByApproval(approvalId)).toBeDefined();
+
+    expect((await app.request(`/v1/agents/${id}`, { method: "DELETE", headers: auth })).status).toBe(200);
+    await pending;
+
+    expect(approvals.get(approvalId)?.status).toBe("expired");
+    expect(journal.getByApproval(approvalId)).toBeUndefined();
+    const list = await app.request("/v1/approvals", { headers: auth });
+    const body = (await list.json()) as { approvals: Array<{ id: string }> };
+    expect(body.approvals.map((a) => a.id)).not.toContain(approvalId);
+
+    const decide = await app.request(`/v1/approvals/${approvalId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "once" }),
+    });
+    expect(decide.status).toBe(409);
     db.close();
   });
 });

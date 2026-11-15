@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -177,6 +177,64 @@ describe("多网关配置", () => {
     expect(newKeyId).not.toBe(oldKeyId);
     expect(existsSync(secretFile(dir, oldKeyId))).toBe(false);
     expect(existsSync(secretFile(dir, newKeyId))).toBe(true);
+  });
+
+  it("写配置失败时换 Key 不丢旧密钥，新密文也不留孤儿", () => {
+    const dir = tempDir();
+    const rt = runtime(dir);
+    const created = rt.createProvider({
+      name: "公司网关",
+      baseURL: "https://a.example.com/v1",
+      model: "m-a",
+      apiKey: "sk-old-8888",
+    });
+    const oldKeyId = readProvidersConfig(dir).providers[0]?.keyId ?? "";
+    expect(existsSync(secretFile(dir, oldKeyId))).toBe(true);
+
+    // 让 writeProvidersConfig 的第一步就失败：tmp 路径被一个目录占着
+    mkdirSync(join(dir, "config.json.tmp"));
+
+    expect(() =>
+      rt.updateProvider(created.id, {
+        name: "公司网关",
+        baseURL: "https://a.example.com/v1",
+        model: "m-a",
+        apiKey: "sk-new-9999",
+      }),
+    ).toThrow();
+
+    // 旧配置仍然完整指向旧密钥，旧密钥文件必须还在
+    expect(readProvidersConfig(dir).providers[0]?.keyId).toBe(oldKeyId);
+    expect(existsSync(secretFile(dir, oldKeyId))).toBe(true);
+    // 新密文已经清理：secrets 目录里只剩原来那一份
+    expect(readdirSync(join(dir, "secrets"))).toHaveLength(1);
+    expect(rt.resolve()?.model).toBe("m-a");
+  });
+
+  it("删网关时写配置失败不能先删密钥", () => {
+    const dir = tempDir();
+    const rt = runtime(dir);
+    const keep = rt.createProvider({
+      name: "默认网关",
+      baseURL: "https://a.example.com/v1",
+      model: "m-default",
+      apiKey: "sk-keep-0001",
+    });
+    const drop = rt.createProvider({
+      name: "临时网关",
+      baseURL: "https://b.example.com/v1",
+      model: "m-drop",
+      apiKey: "sk-drop-0002",
+    });
+    const dropKeyId = readProvidersConfig(dir).providers.find((p) => p.id === drop.id)?.keyId ?? "";
+    expect(existsSync(secretFile(dir, dropKeyId))).toBe(true);
+
+    mkdirSync(join(dir, "config.json.tmp"));
+    expect(() => rt.removeProvider(drop.id)).toThrow();
+
+    // 配置没写成，网关和密钥都得原样还在
+    expect(readProvidersConfig(dir).providers.map((p) => p.id)).toEqual([keep.id, drop.id]);
+    expect(existsSync(secretFile(dir, dropKeyId))).toBe(true);
   });
 
   it("删默认网关返回 conflict；找不到的 id 返回 not_found", () => {

@@ -34,6 +34,13 @@ export const ApprovalSummary = z.object({
    * 会话或 Bot 已被删时给 null，不编造。
    */
   agentName: z.string().nullable().optional(),
+  /**
+   * 启动恢复失败的原因（只有"已批准但未执行"的断点会带）。
+   *
+   * 这条审批已经是终态，不能再点"批准"，但操作确实没执行。不能装作它处理完了：
+   * 待办列表把这个字段原样交给用户，说明该恢复 Bot / 补网关后重启。
+   */
+  resumeError: z.string().nullable().optional(),
 });
 export type ApprovalSummary = z.infer<typeof ApprovalSummary>;
 

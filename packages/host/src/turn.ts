@@ -329,7 +329,12 @@ export interface ResumeTurnInput {
  * 一模一样：模型不会因为"少了几条历史"而把已经做过的事再做一遍。
  *
  * 返回 null 表示没跑：审批还没落定（留着断点等用户下次决定），或者审批已经不在库里。
- * 返回非 null 表示这一趟已经把断点消费掉并跑完了。
+ * 返回非 null 表示这一趟已经跑完；断点是在那次工具真正执行完（写完审计与
+ * tool.call.finished）之后才删的，不是一进函数就删。
+ *
+ * 已知限制（群聊）：断点只描述挂起的这一只 Bot 的回合。宿主重启后从断点续跑完
+ * 当前这只 Bot，原 HTTP 回合里排在它后面的参与者不会自动接上——journal 里没有
+ * 存那份"剩下谁还要回复"的队列。这是已知缺口，不假装已经修好。
  */
 export async function resumeTurn(
   deps: RunTurnDeps,
@@ -350,7 +355,13 @@ export async function resumeTurn(
 
   const stored = readDecision(approval.status);
   if (stored === null) {
-    // 还没决定（或已过期）：断点留着，等用户下次点
+    if (approval.status === "expired") {
+      // 超时的审批永远不可能再产生决定：断点没有继续留着的理由
+      deps.journal.delete(journal.id);
+      deps.logger.warn("续跑时审批已过期，断点作废", { journalId: journal.id, approvalId: journal.approvalId });
+      return null;
+    }
+    // 还没决定：断点留着，等用户下次点
     deps.logger.warn("续跑时审批还没有决定，断点保留", {
       journalId: journal.id,
       approvalId: journal.approvalId,
@@ -367,8 +378,9 @@ export async function resumeTurn(
     });
   }
 
-  // 决定已经落定，断点被这一趟消费掉：先删再执行，同一个 approval 不可能被续跑两次
-  deps.journal.delete(journal.id);
+  // 断点在这里不能删：删除发生在本次调用执行完、审计与 tool.call.finished 写好之后
+  // （runOneTool 的 finally 出口）。先删再执行的话，进程在执行前被杀，审批是
+  // approved、断点却没了，操作永远不执行。
 
   const state: TurnState = {
     sessionId: journal.sessionId,
@@ -640,7 +652,7 @@ function writeCheckpoint(
 }
 
 /** 库里的状态 → 这次调用该怎么走。pending/suspended/expired 都没有可执行的决定。 */
-function readDecision(status: ApprovalStatus): ApprovalDecision | null {
+export function readDecision(status: ApprovalStatus): ApprovalDecision | null {
   if (status === "approved_once") return "once";
   if (status === "approved_always") return "always";
   if (status === "denied") return "deny";
@@ -696,6 +708,18 @@ async function runOneTool(
   const { messages, approvals, grants, audit, bus } = deps;
   const argsPreview = previewArgs(call.arguments);
   const startedAt = Date.now();
+
+  /**
+   * 这次调用挂在哪条审批上（没走审批就是 null）。
+   *
+   * 断点必须活到这次调用真正执行完（或确定不执行）为止：批准之后、工具执行之前
+   * 进程被杀，审批是 approved、断点没了，操作就永远不会发生。所有"确定不执行"
+   * 的出口先 discardCheckpoint；执行出口在 finish 写完审计与 tool.call.finished 后删。
+   */
+  let consultedApprovalId: string | null = options.decided?.approval.id ?? null;
+  const discardCheckpoint = (): void => {
+    if (consultedApprovalId !== null) deps.journal.deleteByApproval(consultedApprovalId);
+  };
 
   // 审计三元组：判定结论、命中的规则、参数指纹。每个出口都通过 finish 落一行，
   // 所以"工具调用没写审计"在结构上不可能发生（《10-架构/04》§7 红线 3）。
@@ -756,6 +780,7 @@ async function runOneTool(
 
   const tool = getTool(call.name);
   if (!tool) {
+    discardCheckpoint();
     return finish(
       {
         // 不要说"可用工具"全量清单：模型会照着它直接调，然后第二次撞墙
@@ -771,12 +796,14 @@ async function runOneTool(
   try {
     rawArgs = call.arguments.trim() === "" ? {} : JSON.parse(call.arguments);
   } catch {
+    discardCheckpoint();
     return finish({ content: `工具参数不是合法 JSON：${argsPreview}`, isError: true }, "error", "参数格式错");
   }
 
   const parsed = tool.inputSchema.safeParse(rawArgs);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(根)"}: ${i.message}`).join("；");
+    discardCheckpoint();
     return finish({ content: `工具参数不合法：${issues}`, isError: true }, "error", "参数不合法");
   }
 
@@ -796,6 +823,8 @@ async function runOneTool(
   auditRuleId = decision.ruleId;
 
   if (decision.verdict === "deny") {
+    // 续跑时规则可能比当初更严：确定不执行，断点没有继续留着的理由
+    discardCheckpoint();
     return finish(
       { content: `这个操作被拒绝：${decision.reason}`, isError: true },
       "denied",
@@ -820,6 +849,7 @@ async function runOneTool(
       grantScope: decision.grantScope ?? null,
       ttlMs: APPROVAL_TTL_MS,
     });
+    consultedApprovalId = approval.id;
     bus.emit({
       type: "approval.requested",
       sessionId: ctx.sessionId,
@@ -838,12 +868,12 @@ async function runOneTool(
     options.onAsk(approval.id, part.id);
 
     const verdict = await deps.awaitApproval(approval.id, ctx.signal);
-    // 决定已经落地，断点被消费掉；后面无论走哪条出口都不该再被续跑
-    deps.journal.deleteByApproval(approval.id);
 
     if (verdict === "aborted") {
       // 用户点的是"停止"，不是"拒绝"：历史里记超时，不伪造一次否决。
       // 界面只需要把卡移除，事件枚举没有 aborted，沿用 deny 的移除语义。
+      // 确定不执行，断点在这里就可以删；执行出口在工具跑完之后才删。
+      discardCheckpoint();
       approvals.expire(approval.id);
       bus.emit({ type: "approval.resolved", sessionId: ctx.sessionId, approvalId: approval.id, decision: "deny" });
       return finish({ content: "操作被用户中断了。", isError: true }, "denied", "已中断");
@@ -858,8 +888,9 @@ async function runOneTool(
        *
        * 必须顺手把它转成 expired。不转的话它会一直挂在「需要你」里，
        * 点下去只会拿到 409"对应的操作已经不在运行了"——一张永远点不动的红点。
-       * 断点上面已经删了，重启也救不回来，所以这里就是它该结束的地方。
+       * 没有决定 = 确定不执行，断点也一起收掉。
        */
+      discardCheckpoint();
       approvals.expire(approval.id);
       bus.emit({ type: "approval.resolved", sessionId: ctx.sessionId, approvalId: approval.id, decision: "deny" });
       return finish(
@@ -877,6 +908,7 @@ async function runOneTool(
   if (granted !== null) {
     const { approval } = granted;
     if (granted.decision === "deny") {
+      discardCheckpoint();
       bus.emit({ type: "approval.resolved", sessionId: ctx.sessionId, approvalId: approval.id, decision: "deny" });
       return finish({ content: DENIED_TOOL_RESULT, isError: true }, "denied", "用户拒绝了");
     }
@@ -891,6 +923,7 @@ async function runOneTool(
     if (recheck.verdict === "deny" || (recheck.verdict === "ask" && recheck.ruleId !== decision.ruleId)) {
       auditVerdict = "deny";
       auditRuleId = "recheck.failed";
+      discardCheckpoint();
       bus.emit({
         type: "approval.resolved",
         sessionId: ctx.sessionId,
@@ -925,6 +958,13 @@ async function runOneTool(
     });
   }
 
+  // 批准之后、执行之前用户可能点了停止或删了会话：不能把工具真的放出去。
+  // 工具自己未必检查 signal（delete_path 这类同步操作就不会），必须在这里拦。
+  if (ctx.signal.aborted) {
+    discardCheckpoint();
+    return finish({ content: "操作被用户中断了。", isError: true }, "denied", "已中断");
+  }
+
   try {
     const result = await tool.execute(parsed.data, {
       workspaceRoot: deps.workspaceRoot,
@@ -932,10 +972,16 @@ async function runOneTool(
       signal: ctx.signal,
       jobs: deps.jobs,
     });
-    return finish(result, result.isError ? "error" : "ok", summarize(result));
+    const outcome = finish(result, result.isError ? "error" : "ok", summarize(result));
+    // 工具真的执行完了，审计与 tool.call.finished 也已经写好：现在才能消费断点。
+    // 提前删会留下"审批 approved 但操作没执行"的永久空洞。
+    discardCheckpoint();
+    return outcome;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return finish({ content: `工具执行失败：${message}`, isError: true }, "error", "执行失败");
+    const outcome = finish({ content: `工具执行失败：${message}`, isError: true }, "error", "执行失败");
+    discardCheckpoint();
+    return outcome;
   }
 }
 

@@ -111,34 +111,66 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
 
 
 
+  interface PreparedProvider {
+    config: ProviderConfig;
+    /** 本次新落盘的密文；写配置失败时要删掉，不能留孤儿 */
+    newKeyId: string | null;
+    /** 配置写成功之后才能删的旧密文 */
+    obsoleteKeyId: string | null;
+  }
+
   /**
-   * 拼出要落盘的一条网关。
+   * 拼出要落盘的一条网关，但**不删旧密文**。
    *
-   * 密钥生命周期：先存新的再删旧的——中途崩溃最多多一个孤儿密文，
-   * 不会出现"配置指向已删除的密钥"这种直接不能用的状态。
+   * 顺序必须是：存新密文 → 写配置 → 删旧密文。先删旧密文再写配置的话，
+   * 写盘失败时旧配置还指向一个已经不存在的密钥，用户刚填的 Key 直接丢了。
+   * 新密文先落盘则最多在写盘失败时多一个孤儿，清理掉即可。
    */
   const toProviderConfig = (
     id: string,
     name: string,
     before: ProviderConfig | null,
     input: { baseURL: string; model: string; apiKey?: string | undefined },
-  ): ProviderConfig => {
+  ): PreparedProvider => {
     let keyId = before?.keyId ?? null;
     let keyTail = before?.keyTail ?? null;
+    let newKeyId: string | null = null;
+    let obsoleteKeyId: string | null = null;
     if (input.apiKey !== undefined) {
       const stored = secrets.put(input.apiKey);
-      if (before !== null && before.keyId !== null) secrets.remove(before.keyId);
+      newKeyId = stored.keyId;
+      // 旧 keyId 与新 keyId 必然不同（每次 put 都是新的 UUID），写完配置再删
+      if (before !== null && before.keyId !== null) obsoleteKeyId = before.keyId;
       keyId = stored.keyId;
       keyTail = stored.tail;
     }
     return {
-      id,
-      name,
-      baseURL: normalizeBaseURL(input.baseURL),
-      model: input.model.trim(),
-      keyId,
-      keyTail,
+      config: {
+        id,
+        name,
+        baseURL: normalizeBaseURL(input.baseURL),
+        model: input.model.trim(),
+        keyId,
+        keyTail,
+      },
+      newKeyId,
+      obsoleteKeyId,
     };
+  };
+
+  /**
+   * 写配置；失败回滚新密文，成功后才删旧密文。
+   *
+   * 任何一步失败都不能让磁盘上出现"配置指向不存在的密钥"或"旧配置的密钥被提前删掉"。
+   */
+  const commitProvider = (config: ProvidersConfig, prepared: PreparedProvider): void => {
+    try {
+      writeProvidersConfig(dataDir, config);
+    } catch (error) {
+      if (prepared.newKeyId !== null) secrets.remove(prepared.newKeyId);
+      throw error;
+    }
+    if (prepared.obsoleteKeyId !== null) secrets.remove(prepared.obsoleteKeyId);
   };
 
   const probe = async (id: string | null): Promise<{ ok: boolean; message: string }> => {
@@ -185,9 +217,9 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
       const current = defaultOf(config);
       // 老接口只碰默认网关：id 与名字沿用；一个都没有时用固定的 "default"，
       // 这样老配置文件升级过来的那条会被原地改，而不是多出一条影子网关
-      const next = toProviderConfig(current?.id ?? DEFAULT_PROVIDER_ID, current?.name ?? DEFAULT_PROVIDER_NAME, current, input);
-      writeProvidersConfig(dataDir, upsert(config, next));
-      return toModelSettings(next);
+      const prepared = toProviderConfig(current?.id ?? DEFAULT_PROVIDER_ID, current?.name ?? DEFAULT_PROVIDER_NAME, current, input);
+      commitProvider(upsert(config, prepared.config), prepared);
+      return toModelSettings(prepared.config);
     },
 
     providers() {
@@ -200,19 +232,19 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
 
     createProvider(input) {
       const config = readProvidersConfig(dataDir);
-      const next = toProviderConfig(randomUUID(), input.name.trim(), null, input);
+      const prepared = toProviderConfig(randomUUID(), input.name.trim(), null, input);
       const isDefault = config.defaultProviderId === null;
-      writeProvidersConfig(dataDir, upsert(config, next));
-      return describe(next, isDefault);
+      commitProvider(upsert(config, prepared.config), prepared);
+      return describe(prepared.config, isDefault);
     },
 
     updateProvider(id, input) {
       const config = readProvidersConfig(dataDir);
       const current = config.providers.find((p) => p.id === id) ?? null;
       if (current === null) return { ok: false, code: "not_found", message: "找不到这个网关" };
-      const next = toProviderConfig(current.id, input.name.trim(), current, input);
-      writeProvidersConfig(dataDir, upsert(config, next));
-      return { ok: true, provider: describe(next, config.defaultProviderId === id) };
+      const prepared = toProviderConfig(current.id, input.name.trim(), current, input);
+      commitProvider(upsert(config, prepared.config), prepared);
+      return { ok: true, provider: describe(prepared.config, config.defaultProviderId === id) };
     },
 
     removeProvider(id) {
@@ -227,12 +259,14 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
       if (config.providers.length <= 1) {
         return { ok: false, code: "conflict", message: "至少要留一个网关" };
       }
-      // 删网关顺手删掉它自己的密钥：留着就是永远不会被解开的垃圾密文
-      if (current.keyId !== null) secrets.remove(current.keyId);
+      // 先写配置、确认落盘成功，再删密钥：反过来的话写盘失败会留下
+      // "配置还引用着这个网关，密钥文件已经没了"的不可用状态
       writeProvidersConfig(dataDir, {
         providers: config.providers.filter((p) => p.id !== id),
         defaultProviderId: config.defaultProviderId,
       });
+      // 删网关顺手删掉它自己的密钥：留着就是永远不会被解开的垃圾密文
+      if (current.keyId !== null) secrets.remove(current.keyId);
       return { ok: true };
     },
 

@@ -172,19 +172,21 @@ export function createApprovalsRepo(db: Db) {
      *
      * 以前是一律转 expired，理由是"等待者随进程没了"。有了回合断点之后这句话
      * 只对一半：有断点的审批能续跑，把它标成超时等于让用户看着一条能救回来的待办死掉。
-     * 所以分成三类：
+     * 所以分成四类：
      * - 过期的一律 expired（有效期不因为重启而延长，US-021）
      * - 有断点的 → suspended，界面照常显示"需要你"，决定之后续跑
      * - 没断点的 → expired，等待者确实没了，点下去只会 409
+     * - 已批准且断点还在 → 原样保留，启动时自动续跑。这是"批准后、执行前被杀"
+     *   留下的现场；把断点删掉等于用户白点了一次批准。
      *
-     * 顺带清掉断点对应审批已经不在待决状态的行：那种断点永远续不回来，
-     * 留着只会让下次启动多扫一遍。
+     * 顺带清掉断点对应审批已经不会再执行的行（denied/expired）：那种断点续不回来。
+     * approved_* 不在此列——它可能只是还没来得及执行。
      */
     reclaimPending(now = Date.now()): { suspended: number; expired: number } {
       const expired = this.expireStale(now);
       runStatement(
         db,
-        "DELETE FROM turn_journal WHERE approval_id NOT IN (SELECT id FROM approvals WHERE status IN ('pending', 'suspended'))",
+        "DELETE FROM turn_journal WHERE approval_id NOT IN (SELECT id FROM approvals WHERE status IN ('pending', 'suspended', 'approved_once', 'approved_always'))",
       );
       const suspended = Number(
         db
@@ -199,6 +201,21 @@ export function createApprovalsRepo(db: Db) {
           .run(now).changes ?? 0,
       );
       return { suspended, expired: expired + orphans };
+    },
+
+    /**
+     * 会话被删时把这批待决审批一起结掉。
+     *
+     * 用户删掉对话 = 不要这场对话里的操作了。留着 pending/suspended 只会让审批中心
+     * 出现一堆点不动的卡，而断点续跑还会去执行一个用户已经放弃的操作。
+     */
+    expireBySession(sessionId: string, now = Date.now()): number {
+      const result = db
+        .prepare(
+          "UPDATE approvals SET status = 'expired', decided_at = ? WHERE session_id = ? AND status IN ('pending', 'suspended')",
+        )
+        .run(now, sessionId);
+      return Number(result.changes ?? 0);
     },
 
     /** 过期的待决审批转 expired（含挂起的：挂起不等于永不过期）。启动时与每次查询前各跑一次。 */

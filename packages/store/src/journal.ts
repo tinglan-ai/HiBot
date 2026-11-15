@@ -46,7 +46,13 @@ export interface JournalRow {
   userText: string;
   requestedTools: string[];
   authorName: string;
-  /** 群聊参与者；单聊为 null */
+  /**
+   * 群聊参与者；单聊为 null。
+   *
+   * 注意：这里只是"群里有哪些人"，不是"原 HTTP 回合里排在当前 Bot 后面还要回复的
+   * 队列"。所以重启续跑只能接上挂起的这一只 Bot，其余参与者不会自动接着回话。
+   * 这是已知限制（需要把剩余的 responder 队列也落进断点才能补齐）。
+   */
   participants: ParticipantSnapshot[] | null;
   createdAt: number;
 }
@@ -203,15 +209,31 @@ export function createJournalRepo(db: Db) {
       ).map(toRow);
     },
 
+    /** 启动恢复要扫全表：决定已经落定但工具还没执行的断点，谁也不属于了 */
+    listAll(): JournalRow[] {
+      return allRows<RawJournal>(db, "SELECT * FROM turn_journal ORDER BY created_at ASC").map(toRow);
+    },
+
     delete(id: string): boolean {
       const result = db.prepare("DELETE FROM turn_journal WHERE id = ?").run(id);
       return Number(result.changes ?? 0) > 0;
     },
 
-    /** 决定一落地就调它：断点已经被这一趟消费掉，留着只会招来第二次执行 */
+    /**
+     * 这次调用真的执行完（或确定不执行）之后才调它。
+     *
+     * 不能在"决定刚到"时删：批准之后、工具执行之前进程被杀，审批是 approved、
+     * 断点却没了，操作就永远不执行。拒绝/复核失败/超时这些不会再执行的出口可以删。
+     */
     deleteByApproval(approvalId: string): boolean {
       const result = db.prepare("DELETE FROM turn_journal WHERE approval_id = ?").run(approvalId);
       return Number(result.changes ?? 0) > 0;
+    },
+
+    /** 会话被删时整批清掉：会话都不在了，断点续跑只会骚扰用户 */
+    deleteBySession(sessionId: string): number {
+      const result = db.prepare("DELETE FROM turn_journal WHERE session_id = ?").run(sessionId);
+      return Number(result.changes ?? 0);
     },
   };
 }

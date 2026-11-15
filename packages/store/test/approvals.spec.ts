@@ -175,6 +175,19 @@ describe("reclaimPending（进程启动清理）", () => {
     db.close();
   });
 
+  it("已批准但未执行的断点必须保留：用户点过的批准不能被启动清理抹掉", () => {
+    const { db, session, approvals } = setup();
+    const journal = createJournalRepo(db);
+    const approved = addApproval(approvals, session.id);
+    approvals.decide(approved.id, "once");
+    addJournal(journal, session.id, approved.id, "msg-1");
+
+    expect(approvals.reclaimPending()).toEqual({ suspended: 0, expired: 0 });
+    expect(approvals.get(approved.id)?.status, "已决定的审批不能被改写").toBe("approved_once");
+    expect(journal.getByApproval(approved.id), "批准后执行前崩溃的断点是唯一恢复现场").toBeDefined();
+    db.close();
+  });
+
   it("挂起的审批决定后要能进历史，不能还挂在待办里", () => {
     const { db, session, approvals } = setup();
     const journal = createJournalRepo(db);

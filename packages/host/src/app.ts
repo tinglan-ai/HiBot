@@ -32,8 +32,10 @@ import type { Logger } from "./logger.js";
 import {
   DuplicateMessageError,
   appendUserMessage,
+  readDecision,
   resumeTurn,
   runAssistantTurn,
+  type ApprovalDecision,
   type RunTurnDeps,
 } from "./turn.js";
 import { parseMentions } from "./mentions.js";
@@ -268,8 +270,16 @@ function renderExport(input: {
  * 之前直接把行对象塞进响应，等于把一个可能夹带密钥的完整命令交给渲染进程——
  * 一次 XSS 就能把它带走。ApprovalSummary 是白名单，zod 会剔除多余字段。
  */
-function toApprovalDto(row: ApprovalRow, agentName: string | null): ApprovalSummary {
-  return ApprovalSummary.parse({ ...row, agentName });
+function toApprovalDto(
+  row: ApprovalRow,
+  agentName: string | null,
+  resumeError?: string | null,
+): ApprovalSummary {
+  return ApprovalSummary.parse({
+    ...row,
+    agentName,
+    ...(resumeError !== undefined ? { resumeError } : {}),
+  });
 }
 
 /**
@@ -346,6 +356,14 @@ export function buildApp(options: BuildAppOptions): Hono {
   /** 正在续跑的断点：审批 id → 那一趟的 Promise。同一个审批只允许一趟在跑。 */
   const resuming = new Map<string, Promise<void>>();
 
+  /**
+   * 启动时恢复不了的"已批准但未执行"断点：审批 id → 给用户看的原因。
+   *
+   * 这些审批已经是终态，点不了第二次，但操作确实没执行。GET /v1/approvals 会把它们
+   * 连同 resumeError 一起返回，不能假装处理完了。
+   */
+  const stuckResumes = new Map<string, string>();
+
   function awaitApproval(approvalId: string, signal: AbortSignal): Promise<"decided" | "aborted"> {
     return new Promise((resolve) => {
       const settle = (v: "decided" | "aborted"): void => {
@@ -388,9 +406,11 @@ export function buildApp(options: BuildAppOptions): Hono {
 
   /**
    * 断点续跑要的模型与档位。返回 null 表示这个断点已经跑不起来了
-   * （Bot 被归档、或网关没配），调用方必须明确告诉用户，而不是假装成功。
+   * （会话被删、Bot 被归档、或网关没配），调用方必须明确告诉用户，而不是假装成功。
    */
   function planResume(row: JournalRow): { provider: LlmProvider; model: string; tier: PermissionTier } | null {
+    // 会话删了就不再续跑：断点里的工具调用属于一场用户已经放弃的对话
+    if (findLiveSession(row.sessionId) === null) return null;
     const agent = row.agentId === null ? null : agents.get(row.agentId);
     if (row.agentId !== null && agent === null) return null;
     const resolved = pickModel(agent ?? undefined);
@@ -746,10 +766,14 @@ export function buildApp(options: BuildAppOptions): Hono {
       );
     }
     const name = agents.get(id)?.name;
+    // 归档前先记下它参与的会话：归档后 agents.get 就查不到它了，但会话本身还要清理
+    const affected = sessions.list(id).map((session) => session.id);
     if (!agents.archive(id)) {
       return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个 Bot，它可能已经被归档了。" }), 404);
     }
-    logger.info("Bot 已归档", { agentId: id, name });
+    // 它参与的每一个会话都不能再继续跑：归档一只群成员不等于让群聊继续对着空气说话
+    for (const sessionId of affected) abandonSessionWork(sessionId);
+    logger.info("Bot 已归档", { agentId: id, name, stoppedSessions: affected.length });
     return c.json({ archived: true });
   });
 
@@ -791,6 +815,22 @@ export function buildApp(options: BuildAppOptions): Hono {
   function findLiveSession(id: string): SessionRow | null {
     const session = sessions.get(id);
     return session !== null && session.deletedAt === null ? session : null;
+  }
+
+  /**
+   * 放弃一个会话里所有正在进行/等待中的工作。
+   *
+   * 删除会话或归档 Bot 时必须做这三件事：不 abort 的话回合会继续往一个用户已经
+   * 放弃的会话里写消息、执行工具；不 expire 的话审批中心会挂着一张永远点不动的卡；
+   * 不删断点的话重启后还会把操作悄悄执行掉。
+   */
+  function abandonSessionWork(sessionId: string): void {
+    running.get(sessionId)?.abort();
+    approvals.expireBySession(sessionId);
+    journal.deleteBySession(sessionId);
+    for (const [approvalId] of stuckResumes) {
+      if (approvals.get(approvalId)?.sessionId === sessionId) stuckResumes.delete(approvalId);
+    }
   }
 
   /**
@@ -992,6 +1032,8 @@ export function buildApp(options: BuildAppOptions): Hono {
     if (!sessions.archive(id)) {
       return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在，它可能已经被删了。" }), 404);
     }
+    // 删会话是"不要这场对话了"：正在跑的回合要停，等着点头的审批与断点一起收掉
+    abandonSessionWork(id);
     logger.info("会话已归档", { sessionId: id });
     return c.json({ archived: true });
   });
@@ -1268,6 +1310,8 @@ export function buildApp(options: BuildAppOptions): Hono {
     } finally {
       // 只删自己的控制器：并发入口已经拦住了，但这条兜底让"谁的回合谁清理"始终成立
       if (running.get(sessionId) === controller) running.delete(sessionId);
+      // 这一轮结束后，把同会话里"已批准但没执行"的断点接上（例如决定与回合抢跑时留下的）
+      recoverApprovedCheckpoints(sessionId);
     }
   });
 
@@ -1443,13 +1487,22 @@ export function buildApp(options: BuildAppOptions): Hono {
     const rows = sessionId ? approvals.listPending(sessionId) : approvals.listPendingAll();
     // 待办卡也要写清"是谁想干"：群聊里多个 Bot 共用一个会话，用户得知道在批谁
     const names = new Map<string, string | null>();
-    return c.json({
-      approvals: rows.map((row) => {
-        const name = approvalAgentName(row);
-        names.set(row.sessionId, name);
-        return toApprovalDto(row, name);
-      }),
-    });
+    const dtoOf = (row: ApprovalRow, resumeError?: string): ApprovalSummary => {
+      const name = approvalAgentName(row);
+      names.set(row.sessionId, name);
+      return toApprovalDto(row, name, resumeError);
+    };
+    const list = rows.map((row) => dtoOf(row));
+    // 已批准但续跑不起来的断点不是"等用户决定"，但也不能就这么消失：
+    // 它带着 resumeError 混在待办里，用户才知道那件事还没执行、该去恢复什么。
+    for (const [approvalId, reason] of stuckResumes) {
+      if (rows.some((row) => row.id === approvalId)) continue;
+      const row = approvals.get(approvalId);
+      if (!row) continue;
+      if (sessionId !== undefined && row.sessionId !== sessionId) continue;
+      list.push(dtoOf(row, reason));
+    }
+    return c.json({ approvals: list });
   });
 
   /**
@@ -1508,26 +1561,44 @@ export function buildApp(options: BuildAppOptions): Hono {
     return c.json({ revoked });
   });
 
+  type ResumeBlocker = "busy" | "not_resumable";
+
+  /** 这个断点现在能不能续：忙和跑不起来要分开回答，前端提示完全不同。 */
+  function resumeBlocker(row: JournalRow): ResumeBlocker | null {
+    // 已有回合在跑：绝不能覆盖 running 里的控制器，否则"停止"会停错回合，
+    // 原来那一轮结束后还会把自己的控制器从 map 里删掉（比较身份后不会，但 map 已被覆盖）
+    if (running.has(row.sessionId)) return "busy";
+    return planResume(row) === null ? "not_resumable" : null;
+  }
+
   /**
    * 从断点续跑一条已决定的审批（HIB-064）。
    *
-   * 返回 undefined 表示"这趟没跑"：没有断点，或者断点已经跑不起来了（Bot 被归档、
-   * 网关没了）。调用方必须把后者如实告诉用户——最坏的一种谎是回 200 然后什么都不做。
+   * 返回 ok:false 表示这趟没跑：会话还在回复另一条消息（busy），或者断点已经
+   * 跑不起来了（Bot 被归档、会话被删、网关没了）。调用方必须把后者如实告诉用户——
+   * 最坏的一种谎是回 200 然后什么都不做。
    *
    * 同一个审批只允许一趟在跑：resuming 里存着那一趟的 Promise，后来的调用直接复用它。
-   * 光靠"先删断点"不够——删与执行之间还有窗口，两个请求能同时走到执行那一步。
+   * 断点在工具执行完之后才删，所以"删与执行之间"不再有第二个请求能钻的窗口。
    */
   function resumeApproval(
     row: JournalRow,
-    decision: "once" | "always" | "deny",
-  ): Promise<void> | undefined {
+    decision: ApprovalDecision,
+  ): { ok: true; done: Promise<void> } | { ok: false; code: ResumeBlocker; message: string } {
     const existing = resuming.get(row.approvalId);
-    if (existing !== undefined) return existing;
+    if (existing !== undefined) return { ok: true, done: existing };
 
+    const blocker = resumeBlocker(row);
+    if (blocker === "busy") {
+      return { ok: false, code: "busy", message: "这个会话还在回复另一条消息" };
+    }
     const plan = planResume(row);
-    if (plan === null) return undefined;
+    if (plan === null) {
+      return { ok: false, code: "not_resumable", message: "这个断点已经接不上了（会话被删、Bot 被归档或网关没了）。" };
+    }
 
-    // 续跑也是一次回合：用户点「停止」必须能停掉它，否则一个跑歪的续跑只能等它自己结束
+    // 续跑也是一次回合：用户点「停止」必须能停掉它，否则一个跑歪的续跑只能等它自己结束。
+    // 上面已经确认没有别的回合并发在跑，这里 set 不会覆盖任何人的控制器。
     const controller = new AbortController();
     running.set(row.sessionId, controller);
 
@@ -1544,7 +1615,7 @@ export function buildApp(options: BuildAppOptions): Hono {
           signal: controller.signal,
         });
       } catch (error) {
-        // 续跑失败不能静默：这一趟已经消费了断点，用户必须知道它没跑完
+        // 续跑失败不能静默：断点可能已经消费，用户必须知道它没跑完
         logger.error("回合续跑失败", {
           approvalId: row.approvalId,
           sessionId: row.sessionId,
@@ -1566,7 +1637,68 @@ export function buildApp(options: BuildAppOptions): Hono {
       }
     })();
     resuming.set(row.approvalId, run);
-    return run;
+    return { ok: true, done: run };
+  }
+
+  /**
+   * 启动恢复：把"审批已批准、但断点还在"的回合接着跑完。
+   *
+   * 这是进程在"用户点完批准"和"工具真正执行"之间被杀留下的现场。不处理的话，
+   * 审批是终态（点不了第二次），断点永远躺着，操作永远不执行。
+   *
+   * 跑不起来的（Bot 被归档、网关没了）不删断点，记进 stuckResumes，
+   * 由 GET /v1/approvals 带 resumeError 如实告诉用户。
+   */
+  function recoverApprovedCheckpoints(sessionId?: string): void {
+    let rows: JournalRow[];
+    try {
+      rows = sessionId === undefined ? journal.listAll() : journal.listBySession(sessionId);
+    } catch (error) {
+      // 一条坏断点不该让宿主起不来；续跑要完整现场，但启动扫描可以跳过并留日志
+      logger.error("启动恢复扫描断点失败", {
+        sessionId: sessionId ?? null,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    for (const row of rows) {
+      // 会话删了就不再有"待执行"：断点是上一场对话的现场
+      if (findLiveSession(row.sessionId) === null) {
+        journal.delete(row.id);
+        continue;
+      }
+      const approval = approvals.get(row.approvalId);
+      if (!approval) {
+        // 审批被删意味着会话被清理过：断点没有可执行的东西
+        journal.delete(row.id);
+        continue;
+      }
+      // pending/suspended 等用户决定；denied/expired 确定不执行，断点作废
+      if (approval.status !== "approved_once" && approval.status !== "approved_always") {
+        if (approval.status !== "pending" && approval.status !== "suspended") journal.delete(row.id);
+        continue;
+      }
+      const decision = readDecision(approval.status);
+      if (decision === null) continue;
+
+      const blocker = resumeBlocker(row);
+      if (blocker !== null) {
+        stuckResumes.set(
+          row.approvalId,
+          blocker === "busy"
+            ? "这个会话还在回复另一条消息，这个操作尚未执行。等它结束后重启应用会自动重试。"
+            : "操作已批准但没能执行：会话被删、Bot 被归档或网关没了。恢复 Bot / 配好网关后重启应用。",
+        );
+        continue;
+      }
+      const started = resumeApproval(row, decision);
+      if (started.ok) {
+        stuckResumes.delete(row.approvalId);
+        logger.info("续跑已批准但未执行的断点", { approvalId: row.approvalId, sessionId: row.sessionId });
+      } else {
+        stuckResumes.set(row.approvalId, started.message);
+      }
+    }
   }
 
   /**
@@ -1607,6 +1739,21 @@ export function buildApp(options: BuildAppOptions): Hono {
       );
     }
 
+    // 续跑前的预检必须在 CAS 之前：先把审批写成 approved 再发现"会话还在跑"
+    // 会把它永久留在终态，而这一趟又没法执行——就成了一条点不动也跑不了的记录。
+    const blocker = checkpoint === undefined ? null : resumeBlocker(checkpoint);
+    if (blocker === "busy") {
+      return c.json(makeProblem("CONFLICT", { detail: "这个会话还在回复另一条消息" }), 409);
+    }
+    if (blocker === "not_resumable") {
+      return c.json(
+        makeProblem("TASK_NOT_RESUMABLE", {
+          detail: "这条审批对应的回合已经接不上了（会话被删、Bot 被归档或网关没了）。请重新发起操作。",
+        }),
+        409,
+      );
+    }
+
     // 先把状态落到终态，再唤醒/续跑：两个同时到达的 decide 只有一个能过 CAS，
     // 否则用户会看到两次"成功"，实际只有一次生效。CAS 覆盖 pending 与 suspended。
     const decided = approvals.decide(id, parsed.data.decision);
@@ -1621,11 +1768,15 @@ export function buildApp(options: BuildAppOptions): Hono {
 
     // 挂起的回合：从断点接着跑。这里不 await 整趟——续跑可能很长（模型要重新请求），
     // 让 HTTP 一直挂着，用户点完按钮后界面会以为网络卡了。事件会通过 SSE 推过去。
-    const resumed = checkpoint === undefined ? undefined : resumeApproval(checkpoint, parsed.data.decision);
-    if (resumed === undefined) {
+    // checkpoint 在 waiter === undefined 分支里一定存在（上面已判过两种都没有的情况）。
+    const resumed = checkpoint === undefined ? null : resumeApproval(checkpoint, parsed.data.decision);
+    if (resumed === null || !resumed.ok) {
+      // 极小概率的竞态：预检之后另一条消息抢到了 running。审批已是终态，断点留着，
+      // 让 GET /v1/approvals 如实报“尚未执行”，而不是假装成功。
+      if (resumed !== null) stuckResumes.set(id, resumed.message);
       return c.json(
-        makeProblem("TASK_NOT_RESUMABLE", {
-          detail: "这条审批对应的回合已经接不上了（Bot 被归档或网关没了）。请重新发起操作。",
+        makeProblem(resumed?.code === "busy" ? "CONFLICT" : "TASK_NOT_RESUMABLE", {
+          detail: resumed?.message ?? "这条审批对应的回合已经接不上了。请重新发起操作。",
         }),
         409,
       );
@@ -1633,6 +1784,10 @@ export function buildApp(options: BuildAppOptions): Hono {
 
     return c.json({ approvalId: id, decision: parsed.data.decision, resumed: true });
   });
+
+  // 启动时把“审批已批准、但工具还没执行”的断点接上。必须在所有函数定义之后调用：
+  // 恢复本身会走 resumeApproval → turnDeps，依赖上面的闭包。
+  recoverApprovedCheckpoints();
 
   return app;
 }
