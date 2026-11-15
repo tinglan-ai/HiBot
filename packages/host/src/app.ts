@@ -615,7 +615,10 @@ export function buildApp(options: BuildAppOptions): Hono {
     historyUpToSeq?: number;
     /**
      * 触发这一轮的用户消息 id：群聊要用它落回合计划，重启恢复时据此读回原文。
-     * 重试路径没有新用户消息，所以是可选的——不传就不落计划（重试本身不跨重启续跑）。
+     *
+     * 发消息与重试都要传。重试没有"新"用户消息，但它确实指向一条已存在的用户消息
+     * （路由里的 messageId），拿它落计划就能让"重试跑到一半进程被杀"也补得上——
+     * 不落计划的话，剩下的参与者永远轮不到，用户只看到半场回复。
      */
     userMessageId?: string;
   }): Promise<string[]> {
@@ -1801,6 +1804,9 @@ export function buildApp(options: BuildAppOptions): Hono {
         plans: planned.plans,
         signal: controller.signal,
         historyUpToSeq: message.seq,
+        // 重试也要落回合计划：跑到一半进程被杀时，重启靠它补上没轮到的参与者。
+        // 用户消息就是被重试的这条，恢复时按它的 id 读回原文，不需要再落一遍。
+        userMessageId: message.id,
       });
       const lastMessageId = assistantMessageIds.at(-1) ?? "";
       logger.info("重新生成结束", {
@@ -2101,6 +2107,46 @@ export function buildApp(options: BuildAppOptions): Hono {
   }
 
   /**
+   * 断点续跑成功后，把这只 Bot 记进同一会话里还没跑完的回合计划的完成名单。
+   *
+   * 两条恢复路径是有先后顺序的：启动时 recoverApprovedCheckpoints 先占住会话续跑挂起的那只，
+   * recoverTurnPlans 发现会话忙就把计划留到下次启动。等到"下次启动"，断点早就跑完删掉了，
+   * 计划却还记着那只 Bot 没回——于是它被重新跑一遍。这里补上这笔账，顺序问题才真正收口。
+   *
+   * 只认"最近一条还没结束的计划"，且只在这只 Bot 确实在名单里时才记：
+   * 同一个会话里可能有多个历史计划，按会话捞全部再逐个标会让旧计划也被误改。
+   * 记账失败不能把已经跑完的续跑报成失败——那趟是真的跑完了，日志留证据即可。
+   */
+  function markResumedInTurnPlan(row: JournalRow): void {
+    if (row.agentId === null) return;
+    try {
+      /**
+       * 续跑路上又撞上一条新审批时，这一趟只是"又挂起了"，回合并没有跑完。
+       * 判断依据只能是"这个 Bot 还有没有断点"：有就说明它仍在等用户，
+       * 记进完成名单会让计划误以为它答完了，真正的续跑再也轮不到它。
+       */
+      if (journal.listBySession(row.sessionId).some((pending) => pending.agentId === row.agentId)) return;
+      // 计划按 created_at 升序，最后一条就是这一轮最新建的那份
+      const plan = turnPlans.listRunningBySession(row.sessionId).at(-1);
+      if (plan === undefined) return;
+      if (!plan.responderIds.includes(row.agentId)) return;
+      turnPlans.markCompleted(plan.id, row.agentId);
+      logger.info("断点续跑完成，已记入回合计划", {
+        planId: plan.id,
+        sessionId: row.sessionId,
+        agentId: row.agentId,
+      });
+    } catch (error) {
+      logger.error("断点续跑完成但记账失败", {
+        approvalId: row.approvalId,
+        sessionId: row.sessionId,
+        agentId: row.agentId,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /**
    * 从断点续跑一条已决定的审批（HIB-064）。
    *
    * 返回 ok:false 表示这趟没跑：会话还在回复另一条消息（busy），或者断点已经
@@ -2138,13 +2184,22 @@ export function buildApp(options: BuildAppOptions): Hono {
         bus.emit({ type: "agent.typing", sessionId: row.sessionId, agentId: typingAgentId, active: true });
       }
       try {
-        await resumeTurn(turnDeps(plan.tier), row, decision, {
+        const resumed = await resumeTurn(turnDeps(plan.tier), row, decision, {
           provider: plan.provider,
           model: plan.model,
           signal: controller.signal,
         });
         // 这一趟跑通了：清掉上一次失败留下的红字。不清的话用户会一直以为还没执行。
         rememberResumeError(row.approvalId, null);
+        /**
+         * 断点续跑把这只 Bot 的回合跑完了，回合计划必须认这笔账：
+         * 启动时断点恢复先跑、计划恢复后跑，计划若仍记着它"没回"，
+         * 下一次启动会把同一只 Bot 在同一轮里再答一遍（重复发言 + 重复烧模型）。
+         *
+         * 只有真的跑完才记：resumeTurn 返回 null 表示这一趟没跑（审批还没决定、
+         * 或断点已经作废），那时记账会让计划以为它答完了，真正该续跑的时候反而轮不到它。
+         */
+        if (resumed !== null) markResumedInTurnPlan(row);
       } catch (error) {
         // 续跑失败不能静默：断点可能已经消费，用户必须知道它没跑完。
         // 原因落库，历史与待办都能如实显示，而不是只闪一下 console。

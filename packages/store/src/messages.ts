@@ -140,13 +140,6 @@ const toPart = (p: RawPart): PartRow => ({
 });
 
 export function createMessagesRepo(db: Db) {
-  function nextSeq(sessionId: string): number {
-    const row = db
-      .prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM messages WHERE session_id = ?")
-      .get(sessionId) as { next: number };
-    return row.next;
-  }
-
   /**
    * 取一页"最近优先"的消息行（DESC），多取一条判断 hasMore。
    *
@@ -200,7 +193,21 @@ export function createMessagesRepo(db: Db) {
   }
 
   return {
-    /** 追加一条消息；同一 clientMessageId 重复调用返回既有消息（幂等）。 */
+    /**
+     * 追加一条消息；同一 clientMessageId 重复调用返回既有消息（幂等）。
+     *
+     * seq 用 INSERT ... SELECT COALESCE(MAX(seq),0)+1 单语句算，不再先查再插。
+     *
+     * 为什么不是先 SELECT 再 INSERT：单进程里 append 是同步函数，两步之间没有 await 点，
+     * 事件循环不会切走，本来就不会撞号。但那个"本来"只成立于单进程——ADR-0012 允许多窗口、
+     * dev:host CLI 也可能和桌面端共用同一个库文件，跨进程时"读 MAX 再写"就跨了事务边界，
+     * 两个连接读到同一个 MAX 会撞上 UNIQUE(session_id, seq) 直接抛错。
+     * 单语句把读和写压进一条 SQL，SQLite 自己保证原子，多进程下也不会撞。
+     *
+     * 事务仍然要开：sessions.updated_at 得和消息一起落。调用方不能在已经开着事务的情况下
+     * 调它——db.exec("BEGIN") 会抛 "cannot start a transaction within a transaction"。
+     * 现在没有这样的调用方（append 只从 HTTP 处理器与测试里调，都在事务之外）。
+     */
     append(input: {
       sessionId: string;
       role: Role;
@@ -219,63 +226,76 @@ export function createMessagesRepo(db: Db) {
       }
 
       const now = Date.now();
-      const message: MessageRow = {
-        id: newId(),
-        sessionId: input.sessionId,
-        role: input.role,
-        seq: nextSeq(input.sessionId),
-        clientMessageId: input.clientMessageId ?? null,
-        authorAgentId: input.authorAgentId ?? null,
-        createdAt: now,
-        completedAt: null,
-      };
+      const id = newId();
+      const clientMessageId = input.clientMessageId ?? null;
+      const authorAgentId = input.authorAgentId ?? null;
 
       db.exec("BEGIN");
       try {
-        db.prepare(
-          "INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ).run(
-          message.id,
-          message.sessionId,
-          message.role,
-          message.seq,
-          message.clientMessageId,
-          message.authorAgentId,
-          message.createdAt,
-        );
+        // 会话没有消息时 MAX(seq) 是 NULL，COALESCE 兜成 0 → 第一条 seq=1
+        const inserted = db
+          .prepare(
+            `INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, created_at)
+             SELECT ?, ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?
+               FROM messages WHERE session_id = ?
+             RETURNING seq`,
+          )
+          .get(id, input.sessionId, input.role, clientMessageId, authorAgentId, now, input.sessionId) as
+          | { seq: number }
+          | undefined;
+        // 写成功却拿不到 seq 是不可能的；真发生了说明语句被改坏，不能拿一个编出来的 seq 继续
+        if (inserted === undefined) {
+          throw new Error(`消息插入没有返回 seq（会话 ${input.sessionId}）`);
+        }
         db.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(now, input.sessionId);
         db.exec("COMMIT");
+        return {
+          message: {
+            id,
+            sessionId: input.sessionId,
+            role: input.role,
+            seq: inserted.seq,
+            clientMessageId,
+            authorAgentId,
+            createdAt: now,
+            completedAt: null,
+          },
+          created: true,
+        };
       } catch (error) {
         db.exec("ROLLBACK");
         throw error;
       }
-
-      return { message, created: true };
     },
 
-    /** 追加片段并返回片段 id；流式场景由调用方逐个 delta 追加。 */
+    /**
+     * 追加片段并返回片段 id；流式场景由调用方逐个 delta 追加。
+     *
+     * ordinal 与 messages.seq 是同一个坑（UNIQUE(message_id, ordinal) + 先读后写），
+     * 用同一种单语句原子写法，理由见 append 的注释。
+     */
     appendPart(input: {
       messageId: string;
       kind: PartKind;
       content?: string;
     }): PartRow {
-      const row = getRow<{ next: number }>(
-        db,
-        "SELECT COALESCE(MAX(ordinal), 0) + 1 AS next FROM message_parts WHERE message_id = ?",
-        input.messageId,
-      );
-      const part: PartRow = {
-        id: newId(),
-        messageId: input.messageId,
-        kind: input.kind,
-        ordinal: row?.next ?? 1,
-        content: input.content ?? "",
-        createdAt: Date.now(),
-      };
-      db.prepare(
-        "INSERT INTO message_parts (id, message_id, kind, ordinal, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-      ).run(part.id, part.messageId, part.kind, part.ordinal, part.content, part.createdAt);
-      return part;
+      const id = newId();
+      const content = input.content ?? "";
+      const createdAt = Date.now();
+      const inserted = db
+        .prepare(
+          `INSERT INTO message_parts (id, message_id, kind, ordinal, content, created_at)
+           SELECT ?, ?, ?, COALESCE(MAX(ordinal), 0) + 1, ?, ?
+             FROM message_parts WHERE message_id = ?
+           RETURNING ordinal`,
+        )
+        .get(id, input.messageId, input.kind, content, createdAt, input.messageId) as
+        | { ordinal: number }
+        | undefined;
+      if (inserted === undefined) {
+        throw new Error(`片段插入没有返回 ordinal（消息 ${input.messageId}）`);
+      }
+      return { id, messageId: input.messageId, kind: input.kind, ordinal: inserted.ordinal, content, createdAt };
     },
 
     /** 流式增量：把 delta 追加到已有片段。 */
