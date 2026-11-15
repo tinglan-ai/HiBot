@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -163,14 +163,20 @@ describe("工具调用", () => {
     db.close();
   });
 
-  it("批准后工具真的执行了", async () => {
+  it("批准后工具真的执行了（真的删掉 build 目录，而不是只看路径长度）", async () => {
     const provider = scriptedProvider([
-      toolCallEvents("call-3", "run_command", { command: "rm -rf build" }),
+      toolCallEvents("call-3", "delete_path", { path: "build", recursive: true }),
       textEvents("删完了"),
     ]);
-    const { app, bus, workspaceRoot } = makeHost({ provider });
+    const { app, bus, workspaceRoot, db } = makeHost({ provider });
     const events: string[] = [];
     bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+    // 先造一个真实存在的 build 目录与文件：断言"目录没了"才有意义
+    const buildDir = join(workspaceRoot, "build");
+    mkdirSync(buildDir, { recursive: true });
+    writeFileSync(join(buildDir, "artifact.txt"), "构建产物", "utf8");
+    expect(existsSync(buildDir)).toBe(true);
 
     const sessionId = await createSession(app);
     const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
@@ -190,7 +196,58 @@ describe("工具调用", () => {
     expect(decided.status).toBe(200);
 
     await pending;
-    expect(workspaceRoot.length).toBeGreaterThan(0);
+    expect(existsSync(buildDir), "批准之后 build 目录必须真的被删掉").toBe(false);
+    db.close();
+  });
+
+  it("完全档下工作区外命令要审批，批准后真的执行", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "hibot-full-tier-"));
+    const marker = join(outside, "result.txt");
+    try {
+      const provider = scriptedProvider([
+        toolCallEvents("call-full", "run_command", {
+          command: "echo full-tier > result.txt",
+          cwd: outside,
+        }),
+        textEvents("跑完了"),
+      ]);
+      const { app, bus, db } = makeHost({ provider, tier: "full" });
+      const events: string[] = [];
+      bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+      // 默认 Bot 的档位是 workspace，会把全局 full 收紧；要测完全档必须显式建一只 full Bot
+      const created = await app.request("/v1/agents", {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ name: "完全档助手", tier: "full" }),
+      });
+      const agentId = ((await created.json()) as { agent: { id: string } }).agent.id;
+      const sessionId = await createSession(app, agentId);
+      const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ text: "在工作区外跑个命令", clientMessageId: "t-full" }),
+      });
+
+      const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+      expect(all).toContain("工作区外的路径");
+      const approvalId = approvalIdOf(all);
+
+      const decided = await app.request(`/v1/approvals/${approvalId}/decide`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ decision: "once" }),
+      });
+      expect(decided.status).toBe(200);
+      await pending;
+
+      // 只断言"发过 approval"是假绿：要在工作区外看到命令真的执行了
+      expect(existsSync(marker)).toBe(true);
+      expect(readFileSync(marker, "utf8")).toContain("full-tier");
+      db.close();
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it("完全档：批准后真的写到工作区外", async () => {

@@ -2,7 +2,16 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { auth, createSession, makeHost, scriptedProvider, textEvents, toolCallEvents, waitForEvent } from "./helpers.js";
+import {
+  auth,
+  createSession,
+  makeHost,
+  scriptedProvider,
+  slowProvider,
+  textEvents,
+  toolCallEvents,
+  waitForEvent,
+} from "./helpers.js";
 
 /**
  * 审批挂起与恢复（HIB-064）。
@@ -35,6 +44,56 @@ async function until(check: () => boolean, what: string, timeoutMs = 5000): Prom
     await new Promise((r) => setTimeout(r, 10));
   }
   throw new Error(`等待超时：${what}`);
+}
+
+/**
+ * 手工构造"用户已批准、进程死在执行前"的现场：审批 approved_once，journal 还在。
+ * 这是真实崩溃窗口的数据库快照。
+ */
+function seedApprovedCheckpoint(
+  first: ReturnType<typeof makeHost>,
+  sessionId: string,
+  target: string,
+): string {
+  const message = first.messages.append({ sessionId, role: "assistant" }).message;
+  const part = first.messages.appendPart({
+    messageId: message.id,
+    kind: "tool_call",
+    content: JSON.stringify({ toolName: "delete_path", argsPreview: target, status: "running" }),
+  });
+  const approval = first.approvals.create({
+    sessionId,
+    agentId: null,
+    toolName: "delete_path",
+    description: `delete_path：${target}`,
+    reason: "delete_path 会删掉东西，需要你确认",
+    argsPreview: target,
+    argsRaw: JSON.stringify({ path: target, recursive: false }),
+    fingerprint: "fp-crash-after-approve",
+    grantScope: null,
+    ttlMs: 60 * 60 * 1000,
+  });
+  if (first.approvals.decide(approval.id, "once")?.status !== "approved_once") {
+    throw new Error("审批没有进入 approved_once");
+  }
+  first.journal.create({
+    sessionId,
+    agentId: null,
+    messageId: message.id,
+    toolPartId: part.id,
+    approvalId: approval.id,
+    toolCallId: "call-crash",
+    toolName: "delete_path",
+    arguments: JSON.stringify({ path: target, recursive: false }),
+    pendingCalls: [],
+    chatMessages: [{ role: "user", content: "把这个文件删了" }],
+    remainingRounds: 1,
+    userText: "把这个文件删了",
+    requestedTools: [],
+    authorName: "HiBot",
+    participants: null,
+  });
+  return approval.id;
 }
 
 describe("审批挂起与恢复", () => {
@@ -166,6 +225,118 @@ describe("审批挂起与恢复", () => {
     expect(body.code).toBe("TASK_NOT_RESUMABLE");
     // 没有偷偷执行
     expect(existsSync(target)).toBe(true);
+    // 也不能把审批永久写死成 approved：网关补好后用户还得能重新点这次决定
+    expect(second.approvals.get(approvalId)?.status).toBe("suspended");
+    expect(second.journal.getByApproval(approvalId), "断点还在，接得上之后还能续跑").toBeDefined();
     second.db.close();
+  });
+
+  it("批准后执行前崩溃：重启时保留断点并自动续跑，工具真的执行", async () => {
+    const { workspaceRoot, target } = makeVictim();
+    const first = makeHost({ workspaceRoot });
+    const sessionId = await createSession(first.app);
+
+    const approvalId = seedApprovedCheckpoint(first, sessionId, target);
+    // 真实的启动流程会先跑 reclaimPending；它不能把这条已批准的断点当垃圾删掉
+    expect(first.approvals.reclaimPending()).toEqual({ suspended: 0, expired: 0 });
+
+    // 重启：新进程里没有等待者，只有这条 approved_once + journal
+    const second = makeHost({
+      db: first.db,
+      workspaceRoot,
+      provider: scriptedProvider([textEvents("删好了")]),
+    });
+    await until(() => !existsSync(target), "启动恢复把认可的操作执行掉");
+    expect(second.audit.listBySession(sessionId).filter((r) => r.toolName === "delete_path")).toHaveLength(1);
+    expect(second.journal.getByApproval(approvalId), "执行完才消费断点").toBeUndefined();
+    second.db.close();
+  });
+
+  it("已批准断点跑不起来时，/v1/approvals 带 resumeError 报错并保留断点", async () => {
+    const { workspaceRoot, target } = makeVictim();
+    const first = makeHost({ workspaceRoot });
+    const sessionId = await createSession(first.app);
+    const approvalId = seedApprovedCheckpoint(first, sessionId, target);
+
+    // 重启后网关没了：自动恢复跑不起来，但绝不能把这条审批藏起来
+    const second = makeHost({ db: first.db, workspaceRoot, provider: null });
+    const list = await second.app.request("/v1/approvals", { headers: auth });
+    const body = (await list.json()) as {
+      approvals: Array<{ id: string; status: string; resumeError?: string | null }>;
+    };
+    const row = body.approvals.find((a) => a.id === approvalId);
+    expect(row?.status).toBe("approved_once");
+    expect(row?.resumeError, "必须明确告诉用户操作还没执行、为什么").toBeTruthy();
+    expect(second.journal.getByApproval(approvalId), "断点保留，补好网关重启还能救").toBeDefined();
+    expect(existsSync(target), "没有偷偷执行").toBe(true);
+    second.db.close();
+  });
+
+  it("会话还在回复另一条消息时，决定挂起的审批返回 409，不覆盖正在跑的回合", async () => {
+    const { app, bus, messages, approvals, journal, db } = makeHost({ provider: slowProvider(200) });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+    const sessionId = await createSession(app);
+
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "写篇长文", clientMessageId: "busy-1" }),
+    });
+    await waitForEvent(events, (s) => s.includes("event: message.part.delta"));
+
+    // 造一条"重启前挂起"的审批：没有内存等待者，只有断点
+    const assistant = messages.listBySession(sessionId).find((m) => m.role === "assistant");
+    if (!assistant) throw new Error("这一轮应该已经有助手消息");
+    const approval = approvals.create({
+      sessionId,
+      agentId: "default",
+      toolName: "delete_path",
+      description: "删掉某个文件",
+      reason: "需要确认",
+      argsPreview: "keep.txt",
+      argsRaw: JSON.stringify({ path: "keep.txt", recursive: false }),
+      fingerprint: "fp-busy",
+      grantScope: null,
+      ttlMs: 60 * 60 * 1000,
+    });
+    journal.create({
+      sessionId,
+      agentId: "default",
+      messageId: assistant.id,
+      toolPartId: "part-busy",
+      approvalId: approval.id,
+      toolCallId: "call-busy",
+      toolName: "delete_path",
+      arguments: JSON.stringify({ path: "keep.txt", recursive: false }),
+      pendingCalls: [],
+      chatMessages: [{ role: "user", content: "删掉 keep.txt" }],
+      remainingRounds: 1,
+      userText: "删掉 keep.txt",
+      requestedTools: [],
+      authorName: "HiBot",
+      participants: null,
+    });
+
+    const decided = await app.request(`/v1/approvals/${approval.id}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "once" }),
+    });
+    expect(decided.status).toBe(409);
+    const problem = (await decided.json()) as { code: string; detail: string };
+    expect(problem.code).toBe("CONFLICT");
+    expect(problem.detail).toBe("这个会话还在回复另一条消息");
+    // 决定没有落地，断点也还在：用户可以等当前回合结束再点
+    expect(approvals.get(approval.id)?.status).toBe("pending");
+    expect(journal.getByApproval(approval.id)).toBeDefined();
+
+    // 关键：running 没被续跑覆盖——"停止"停掉的仍然是那条慢回合
+    const started = Date.now();
+    const stopped = await app.request(`/v1/sessions/${sessionId}/interrupt`, { method: "POST", headers: auth });
+    expect(await stopped.json()).toEqual({ aborted: true });
+    await pending;
+    expect(Date.now() - started).toBeLessThan(1500);
+    db.close();
   });
 });

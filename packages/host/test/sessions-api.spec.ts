@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { auth, createSession, makeHost, scriptedProvider, textEvents, toolCallEvents } from "./helpers.js";
+import {
+  auth,
+  createSession,
+  makeHost,
+  scriptedProvider,
+  slowProvider,
+  textEvents,
+  toolCallEvents,
+  waitForEvent,
+} from "./helpers.js";
 
 type App = ReturnType<typeof makeHost>["app"];
 
@@ -177,6 +186,66 @@ describe("删除会话（软删）", () => {
   it("删除不存在的会话 404", async () => {
     const { app, db } = makeHost();
     expect((await remove(app, "ghost")).status).toBe(404);
+    db.close();
+  });
+
+  it("删除会话会停掉正在跑的慢回合，而不是让它继续写同一个会话", async () => {
+    const { app, bus, db } = makeHost({ provider: slowProvider(200) });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+    const sessionId = await createSession(app);
+
+    const started = Date.now();
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "写篇长文", clientMessageId: "del-1" }),
+    });
+    await waitForEvent(events, (s) => s.includes("event: message.part.delta"));
+
+    expect((await remove(app, sessionId)).status).toBe(200);
+    await pending;
+    // 200 × 20ms ≈ 4s；删除生效的话回合应该立刻收尾
+    expect(Date.now() - started).toBeLessThan(1500);
+    db.close();
+  });
+
+  it("删除会话会过期待审批并清掉断点：审批列表不再出现，也不能续跑", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-del", "delete_path", { path: "keep.txt", recursive: false }),
+      textEvents("不该走到这里"),
+    ]);
+    const { app, bus, approvals, journal, db } = makeHost({ provider });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+    const sessionId = await createSession(app);
+
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "删掉 keep.txt", clientMessageId: "del-2" }),
+    });
+    const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+    const approvalId = /"approvalId":"([^"]+)"/.exec(all)?.[1];
+    if (!approvalId) throw new Error("没找到 approvalId");
+    expect(journal.getByApproval(approvalId), "删除前断点应存在").toBeDefined();
+
+    expect((await remove(app, sessionId)).status).toBe(200);
+    await pending;
+
+    expect(approvals.get(approvalId)?.status).toBe("expired");
+    expect(journal.getByApproval(approvalId), "断点不能留到重启后偷偷执行").toBeUndefined();
+    const list = await app.request("/v1/approvals", { headers: auth });
+    const body = (await list.json()) as { approvals: Array<{ id: string }> };
+    expect(body.approvals.map((a) => a.id)).not.toContain(approvalId);
+
+    const decide = await app.request(`/v1/approvals/${approvalId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "once" }),
+    });
+    expect(decide.status).toBe(409);
+    expect(((await decide.json()) as { code: string }).code).toBe("APPROVAL_ALREADY_DECIDED");
     db.close();
   });
 });
