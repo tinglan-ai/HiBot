@@ -39,6 +39,7 @@ export function ApprovalsPanel({
   client,
   pending,
   grants,
+  actionError,
   onClose,
   onDecide,
   onRevoke,
@@ -46,6 +47,8 @@ export function ApprovalsPanel({
   client: HibotClient;
   pending: ApprovalSummary[];
   grants: GrantSummary[];
+  /** 面板内操作的错误（审批失败/撤销失败）：必须显示在面板里，别被遮罩挡在外面 */
+  actionError?: string | null;
   onClose: () => void;
   onDecide: (id: string, decision: "once" | "always" | "deny") => void;
   onRevoke: (fingerprint: string) => void;
@@ -96,6 +99,12 @@ export function ApprovalsPanel({
           用 aria-pressed 的切换按钮，不用 role="tab"：真 tab 模式要配方向键与 roving tabindex，
           半套 ARIA 比不用更难用。两个按钮本来就是一次"看哪一份列表"的选择，读屏念成"按下/未按下"够了。
         */}
+        {actionError ? (
+          <div className="settings__status settings__status--bad" role="alert" data-testid="approvals-action-error">
+            {actionError}
+          </div>
+        ) : null}
+
         <div className="approvals-tabs" role="group" aria-label="审批列表">
           <button
             type="button"

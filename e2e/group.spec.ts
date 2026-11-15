@@ -255,3 +255,34 @@ test("群聊里打 @ 就有名字可选，选完发出去只有那个人回", as
     await session.close();
   }
 });
+test("群里加人之后，会话历史里留下系统提示", async () => {
+  const session = await openApp();
+  try {
+    const { win } = session;
+    await session.newBot("小周");
+    await session.newBot("老李");
+    // 回到小周，从小周的对话面板建群
+    await win.locator("[data-testid=bot-item]").filter({ hasText: "小周" }).click();
+    await session.openSessions();
+    await win.locator("[data-testid=session-new-group]").click();
+    await win.locator("[data-testid=group-member]").first().check();
+    await win.locator("[data-testid=group-create]").click();
+    await expect(win.locator("[data-testid=group-panel]")).toHaveCount(0, { timeout: 10_000 });
+
+    await session.openSessions();
+    await expect(win.locator("[data-testid=group-members]")).toBeVisible();
+    // 下拉里第一个候选是 HiBot（已在群里，不会出现在下拉里），这里选老李
+    const options = await win.locator("[data-testid=group-member-add] option").allTextContents();
+    const target = options.findIndex((text) => text.includes("老李"));
+    expect(target).toBeGreaterThan(0);
+    await win.locator("[data-testid=group-member-add]").selectOption({ index: target });
+    await expect(win.locator("[data-testid=group-member-chip]")).toHaveCount(3, { timeout: 10_000 });
+    await win.locator("[data-testid=sessions-panel]").getByRole("button", { name: "关闭" }).click();
+
+    await expect(win.locator("[data-testid=system-notice]")).toContainText("老李 加入了群聊", {
+      timeout: 10_000,
+    });
+  } finally {
+    await session.close();
+  }
+});

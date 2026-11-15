@@ -79,6 +79,8 @@ export function App(): React.JSX.Element {
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [pending, setPending] = useState<ApprovalSummary[]>([]);
   const [grants, setGrants] = useState<GrantSummary[]>([]);
+  // 面板里的操作错误要显示在面板里：它压在上面时，对话区的红字用户根本看不到
+  const [approvalsActionError, setApprovalsActionError] = useState<string | null>(null);
   // 归档相关。archiveTarget 存整个 Bot 而不只是 id：确认层的标题要写名字和头像
   const [archiveTarget, setArchiveTarget] = useState<AgentSummary | null>(null);
   const [archiving, setArchiving] = useState(false);
@@ -107,6 +109,23 @@ export function App(): React.JSX.Element {
    * 前提是客户端别自己换号。
    */
   const pendingSendRef = useRef<{ text: string; id: string } | null>(null);
+  /**
+   * 输入框里还没发出去的字，按会话分开存。
+   *
+   * 只留一份 App 级 draft 会让 A 里的半句话跟着用户切到 B，一按回车就发给了 B。
+   * ref 同步一份是因为 loadSession 是异步回调，从闭包读 draft 会读到切换前的旧值。
+   */
+  const draftRef = useRef("");
+  const draftsRef = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  /** 切换会话前把当前草稿记到它所属的会话名下。没有会话（正在新建）时不记 */
+  const rememberDraft = useCallback(() => {
+    const sid = activeSessionRef.current;
+    if (sid !== null) draftsRef.current.set(sid, draftRef.current);
+  }, []);
 
   // 左栏、顶栏、对话面板都读这一条：派生值，不另存一份 state，否则要多处手工同步
   const currentAgent = agents.find((a) => a.id === currentAgentId) ?? null;
@@ -175,8 +194,19 @@ export function App(): React.JSX.Element {
   const loadSession = useCallback(
     async (agent: AgentSummary, sid: string, seq: number, session: SessionSummary | null) => {
       if (seq !== loadSeqRef.current) return;
+      // 切过去之前先把旧会话的草稿收好：A 的半句话不该出现在 B 的输入框里
+      const previousSid = activeSessionRef.current;
+      if (previousSid !== null && previousSid !== sid) {
+        draftsRef.current.set(previousSid, draftRef.current);
+      }
       setLoadingSession(true);
       setCurrentAgentId(agent.id);
+      const savedDraft = draftsRef.current.get(sid) ?? "";
+      setDraft(savedDraft);
+      draftRef.current = savedDraft;
+      setCaret(savedDraft.length);
+      setMentionHidden(false);
+      setMentionIndex(0);
       // null 表示只拿到了 id（按 agent.sessionId 恢复），标题先兜底，开关一次面板就校正
       setCurrentSession(session);
       // 本地那条 Bot 的"当前会话"跟着走：不跟着走的话，点回左栏同一个 Bot 会跳回上一个会话，
@@ -227,11 +257,18 @@ export function App(): React.JSX.Element {
   const selectAgent = useCallback(
     async (agent: AgentSummary) => {
       const seq = (loadSeqRef.current += 1);
+      // 先记下当前会话的草稿，再决定切去哪
+      rememberDraft();
       setCurrentAgentId(agent.id);
       if (agent.sessionId === null) {
-        // 建会话要等一次网络往返：这段窗口里不能让回车把消息发到上一个 Bot
+        // 建会话要等一次网络往返：这段窗口里不能让回车把消息发到上一个 Bot。
+        // 正文也必须一起清：顶栏已经是新 Bot，消息区还挂着上一个 Bot 的话就是串台。
         activeSessionRef.current = null;
         setSessionId(null);
+        setCurrentSession(null);
+        setDraft("");
+        draftRef.current = "";
+        dispatch({ type: "reset", messages: [], approvals: [] });
       }
       if (agent.sessionId !== null) {
         await loadSession(agent, agent.sessionId, seq, null);
@@ -252,7 +289,7 @@ export function App(): React.JSX.Element {
         if (seq === loadSeqRef.current) dispatch({ type: "error", message: errorText(error) });
       }
     },
-    [client, loadSession],
+    [client, loadSession, rememberDraft],
   );
 
   // 1) 健康探测 + 拉 Bot 列表 + 载入第一个 Bot 的会话
@@ -373,12 +410,13 @@ export function App(): React.JSX.Element {
    * 定时拉只会在用户什么都没干的时候，每 5 秒打一次 API。
    */
   const refreshApprovals = useCallback(async () => {
+    // 失败与"确实为空"必须分开：网络抖一下就把徽标清零，会让用户以为没人等他
     const [nextPending, nextGrants] = await Promise.all([
-      client.listPendingApprovals().catch((): ApprovalSummary[] => []),
-      client.listGrants().catch((): GrantSummary[] => []),
+      client.listPendingApprovals().catch(() => null),
+      client.listGrants().catch(() => null),
     ]);
-    setPending(nextPending);
-    setGrants(nextGrants);
+    if (nextPending !== null) setPending(nextPending);
+    if (nextGrants !== null) setGrants(nextGrants);
   }, [client]);
 
   // 启动时先拉一次：应用重启后审批记录还在库里，徽标不能等到下一条事件才亮
@@ -473,10 +511,12 @@ export function App(): React.JSX.Element {
         // 连上了（含重连成功）：状态拨回在线，并清掉"连接已断开"那条已经过时的红字
         setConn("online");
         dispatch({ type: "clear_error" });
+        // 每次连上都重拉一次审批：断线期间可能刚好有一条审批出现/消失，
+        // 只在"宿主重启"时拉会让恢复后的徽标一直停在旧数字上。
+        void refreshApprovals();
         if (info.restarted) {
           // 宿主换了进程，seq 归零：水位不清会被自己丢光新事件
           void reloadCurrent();
-          void refreshApprovals();
         }
       },
     );
@@ -489,7 +529,8 @@ export function App(): React.JSX.Element {
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     if (nearBottom) el.scrollTop = el.scrollHeight;
-  }, [state.messages]);
+    // 错误条也在滚动区里：它出现时同样要贴底，否则用户看到"什么都没发生"
+  }, [state.messages, state.error]);
 
   const sending = sessionId !== null && sendingFor === sessionId;
   const runningJobs = jobs.filter((job) => job.status === "running").length;
@@ -504,6 +545,8 @@ export function App(): React.JSX.Element {
     sendingForRef.current = sid;
     setSendingFor(sid);
     setDraft("");
+    draftRef.current = "";
+    draftsRef.current.delete(sid);
     // 草稿清空后联想必须跟着复位，否则下一次打开输入框还挂着上一次的候选
     setCaret(0);
     setMentionHidden(false);
@@ -518,9 +561,12 @@ export function App(): React.JSX.Element {
       await client.sendMessage(sid, text, clientMessageId);
       pendingSendRef.current = null;
     } catch (error) {
-      dispatch({ type: "error", message: errorText(error) });
-      // 失败不该顺手把用户刚打的字清掉：他什么都没写错。用户已经开始写新的就不覆盖
-      setDraft((cur) => (cur === "" ? text : cur));
+      // 等待期间可能已经切到别的会话：A 的报错与草稿不能出现在 B 的界面上
+      if (activeSessionRef.current === sid) {
+        dispatch({ type: "error", message: errorText(error) });
+        // 失败不该顺手把用户刚打的字清掉：他什么都没写错。用户已经开始写新的就不覆盖
+        setDraft((cur) => (cur === "" ? text : cur));
+      }
     } finally {
       // 等待期间可能切到别的 Bot 又发了消息，别把别人的"发送中"清掉
       if (sendingForRef.current === sid) sendingForRef.current = null;
@@ -555,10 +601,12 @@ export function App(): React.JSX.Element {
    */
   const decideFromPanel = useCallback(
     async (approvalId: string, decision: "once" | "always" | "deny") => {
+      setApprovalsActionError(null);
       try {
         await client.decideApproval(approvalId, decision);
       } catch (error) {
-        dispatch({ type: "error", message: errorText(error) });
+        // 错误留在面板里。审批可能仍是 pending，下面的重拉会把它放回列表
+        setApprovalsActionError(errorText(error));
       }
       await refreshApprovals();
     },
@@ -567,10 +615,11 @@ export function App(): React.JSX.Element {
 
   const revokeGrant = useCallback(
     async (fingerprint: string) => {
+      setApprovalsActionError(null);
       try {
         await client.revokeGrant(fingerprint);
       } catch (error) {
-        dispatch({ type: "error", message: errorText(error) });
+        setApprovalsActionError(errorText(error));
       }
       // 撤销要真的生效：重拉一次，别只在界面上把它划掉
       await refreshApprovals();
@@ -609,6 +658,7 @@ export function App(): React.JSX.Element {
     const seq = (loadSeqRef.current += 1);
     // 建会话要等一次网络往返。这段窗口里如果用户直接回车，消息会发到上一个会话——
     // 先把手里的会话摘掉（输入框随之禁用），建好之后再由 loadSession 交还。
+    rememberDraft();
     const fallbackSessionId = currentAgent.sessionId;
     activeSessionRef.current = null;
     setSessionId(null);
@@ -630,7 +680,7 @@ export function App(): React.JSX.Element {
       }
       return errorText(error);
     }
-  }, [client, currentAgent, loadSession]);
+  }, [client, currentAgent, loadSession, rememberDraft]);
 
   /**
    * 新建群聊。
@@ -724,6 +774,12 @@ export function App(): React.JSX.Element {
         await client.decideApproval(approvalId, decision);
       } catch (error) {
         dispatch({ type: "error", message: errorText(error) });
+        // 请求失败时卡片不能就这么消失：宿主那边还是 pending，用户得能再点一次
+        const sid = activeSessionRef.current;
+        if (sid !== null) {
+          const approvals = await client.listApprovals(sid).catch(() => null);
+          if (approvals !== null) dispatch({ type: "approvals", approvals });
+        }
       }
     },
     [client],
@@ -932,7 +988,8 @@ export function App(): React.JSX.Element {
                 )}
               </div>
             ) : (
-              <ul className="thread">
+              // role=log 让读屏把新回复当"新到达的内容"播报，而不是要求用户自己翻
+              <ul className="thread" role="log" aria-live="polite" aria-relevant="additions">
                 {state.messages.map((m) => (
                   <MessageRow
                     key={m.id}
@@ -964,7 +1021,7 @@ export function App(): React.JSX.Element {
           </div>
 
           {state.approvals.length > 0 ? (
-            <div className="approvals" data-testid="approvals">
+            <div className="approvals" data-testid="approvals" role="alert" aria-live="assertive">
               {state.approvals.map((a) => (
                 <ApprovalCard key={a.id} approval={a} onDecide={decide} />
               ))}
@@ -1105,6 +1162,7 @@ export function App(): React.JSX.Element {
           client={client}
           pending={pending}
           grants={grants}
+          actionError={approvalsActionError}
           onClose={closeApprovals}
           onDecide={(id, decision) => void decideFromPanel(id, decision)}
           onRevoke={(fingerprint) => void revokeGrant(fingerprint)}

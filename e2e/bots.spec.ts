@@ -56,6 +56,7 @@ test("新建 Bot：出现在左栏、自动选中、顶栏换名字", async () =
     await expect(win.locator("[data-testid=bot-form]")).toBeVisible();
 
     await win.locator("[data-testid=bot-name]").fill("小周");
+    await win.locator("[data-testid=persona-view-markdown]").click();
     await win.locator("[data-testid=bot-persona]").fill("你是后端工程师，回答带具体命令。");
     await win.locator("[data-testid=bot-save]").click();
 
@@ -120,6 +121,7 @@ test("重启后 Bot 列表还在，人格也还在", async () => {
         await expect(win.locator("[data-testid=bot-item]").first()).toBeVisible({ timeout: 20_000 });
         await win.locator("[data-testid=bot-new]").click();
         await win.locator("[data-testid=bot-name]").fill("小周");
+        await win.locator("[data-testid=persona-view-markdown]").click();
         await win.locator("[data-testid=bot-persona]").fill("要简洁。");
         await win.locator("[data-testid=bot-save]").click();
         await expect(win.locator("[data-testid=bot-item]")).toHaveCount(2);

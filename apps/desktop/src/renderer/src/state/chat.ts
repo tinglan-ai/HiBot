@@ -62,6 +62,13 @@ export type ChatAction =
   | { type: "event"; event: DomainEvent }
   | { type: "approval_decided"; approvalId: string }
   /**
+   * 用宿主最新的一份待审批覆盖本地列表。
+   *
+   * 审批决定失败时不能只把"正在消失"的卡留在界面外：宿主那边还是 pending，
+   * 用户必须能再点一次。重拉后整份替换比逐条猜哪一张该回来可靠。
+   */
+  | { type: "approvals"; approvals: ApprovalView[] }
+  /**
    * 切回一个还在流式的会话时恢复光标。
    *
    * 历史接口只返回已落库的消息，不返回"这条还在写"；切走再切回时只能由界面凭事件记录补这一笔。
@@ -100,6 +107,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 
     case "approval_decided":
       return { ...state, approvals: state.approvals.filter((a) => a.id !== action.approvalId) };
+
+    case "approvals":
+      return { ...state, approvals: action.approvals };
 
     case "event": {
       const e = action.event;

@@ -71,7 +71,8 @@ export const RollbackPersonaInput = z.object({
    * 客户端看到的那一版 updatedAt。带上它时宿主做乐观并发校验：
    * 数据在别处已经变过就拒绝，避免把刚设置的人格/名字悄悄覆盖回去。
    */
-  expectedUpdatedAt: z.number().int().positive().optional(),
+  // 老库的默认 Bot updated_at 就是 0：0 是合法时间戳，不能按正数拒掉
+  expectedUpdatedAt: z.number().int().nonnegative().optional(),
 });
 export type RollbackPersonaInput = z.infer<typeof RollbackPersonaInput>;
 
@@ -90,6 +91,7 @@ export const UpdateAgentInput = z.object({
    * 客户端开始编辑时看到的 updatedAt。带上它时宿主做乐观并发校验：
    * 期间别处改过就返回 409，别让最后一次保存把别人的修改无声盖掉。
    */
-  expectedUpdatedAt: z.number().int().positive().optional(),
+  // 老库的默认 Bot updated_at 就是 0：0 是合法时间戳，不能按正数拒掉
+  expectedUpdatedAt: z.number().int().nonnegative().optional(),
 });
 export type UpdateAgentInput = z.infer<typeof UpdateAgentInput>;

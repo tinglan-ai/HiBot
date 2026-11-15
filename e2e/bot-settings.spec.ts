@@ -118,6 +118,7 @@ test("改到一半点取消会先问，不会直接把草稿丢掉", async () =>
   try {
     const { win } = session;
     await session.edit();
+    await win.locator("[data-testid=persona-view-markdown]").click();
     await win.locator("[data-testid=bot-persona]").fill("写了一半的人格");
 
     await win.locator("[data-testid=bot-cancel]").click();
@@ -143,11 +144,13 @@ test("人格改过之后能回滚到上一版", async () => {
     const { win } = session;
 
     await session.edit();
+    await win.locator("[data-testid=persona-view-markdown]").click();
     await win.locator("[data-testid=bot-persona]").fill("第一版：先给结论，别铺垫。");
     await win.locator("[data-testid=bot-save]").click();
     await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
 
     await session.edit();
+    await win.locator("[data-testid=persona-view-markdown]").click();
     await win.locator("[data-testid=bot-persona]").fill("第二版：多说一点背景。");
     await win.locator("[data-testid=bot-save]").click();
     await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
@@ -166,6 +169,7 @@ test("人格改过之后能回滚到上一版", async () => {
       .filter({ hasText: "第一版" })
       .locator("[data-testid=persona-restore]")
       .click();
+    await win.locator("[data-testid=persona-view-markdown]").click();
     await expect(win.locator("[data-testid=bot-persona]")).toHaveValue(/第一版/, { timeout: 10_000 });
 
     await win.locator("[data-testid=bot-save]").click();
@@ -173,6 +177,7 @@ test("人格改过之后能回滚到上一版", async () => {
 
     // 关掉重开，人格确实是回滚后的那一版（不是只改了表单）
     await session.edit();
+    await win.locator("[data-testid=persona-view-markdown]").click();
     await expect(win.locator("[data-testid=bot-persona]")).toHaveValue(/第一版/);
   } finally {
     await session.close();

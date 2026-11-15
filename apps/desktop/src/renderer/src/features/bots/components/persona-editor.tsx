@@ -273,6 +273,8 @@ export function PersonaEditor({
           placeholder="它该怎么说话、负责什么。例如：先给结论再给理由；改代码前先读现有实现；查不到就直说不知道。"
           value={value}
           onChange={(event) => onChange(event.target.value)}
+          // 外层的"人格"是 span 不是 label：读屏到这里只会念"编辑框"，得自己给名字
+          aria-label="人格 Markdown"
           data-testid="bot-persona"
         />
       )}

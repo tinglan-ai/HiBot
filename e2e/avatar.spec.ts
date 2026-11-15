@@ -1,0 +1,120 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { _electron as electron, expect, test } from "@playwright/test";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const appRoot = resolve(__dirname, "../apps/desktop");
+
+/** 1×1 透明 PNG：只验证"文件能走过裁剪/上传/落库"，不验证画质 */
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3VAAAAAElFTkSuQmCC",
+  "base64",
+);
+
+async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-avatar-"))) {
+  const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
+  const app = await electron.launch({
+    args: [appRoot],
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+    return {
+      win,
+      async close(): Promise<void> {
+        await app.close();
+        // Windows 上 Electron 刚退出时文件可能还被占着；收尾失败不该把已通过的用例判红
+        try {
+          rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+        } catch {
+          /* 交给系统清理 */
+        }
+      },
+      async closeKeepHome(): Promise<void> {
+        await app.close();
+      },
+    };
+  } catch (error) {
+    await app.close().catch(() => {});
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* 交给系统清理 */
+    }
+    throw error;
+  }
+}
+
+test("12 个预设头像可选，保存后重启还在", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-avatar-preset-"));
+  try {
+    {
+      const session = await openApp(home);
+      const { win } = session;
+      await win.locator("[data-testid=bot-edit]").click();
+      await expect(win.locator("[data-testid=bot-form]")).toBeVisible();
+      await expect(win.locator("[data-testid^=avatar-preset-]")).toHaveCount(12);
+      await win.locator("[data-testid=avatar-preset-animal-cat]").click();
+      await expect(win.locator("[data-testid=avatar-preset-animal-cat]")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      await win.locator("[data-testid=bot-save]").click();
+      await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
+      // 左栏显示的是 SVG 预设，而不是 emoji
+      await expect(win.locator("[data-testid=bot-item] svg")).toHaveCount(1);
+      await session.closeKeepHome();
+    }
+    {
+      const session = await openApp(home);
+      const { win } = session;
+      await expect(win.locator("[data-testid=bot-item] svg")).toHaveCount(1, { timeout: 20_000 });
+      await win.locator("[data-testid=bot-edit]").click();
+      await expect(win.locator("[data-testid=avatar-preset-animal-cat]")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      await session.closeKeepHome();
+    }
+  } finally {
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* 交给系统清理 */
+    }
+  }
+});
+
+test("上传图片：裁剪确认后生成 blob，界面显示的是上传图", async () => {
+  const session = await openApp();
+  try {
+    const { win } = session;
+    await win.locator("[data-testid=bot-edit]").click();
+    await win.locator("[data-testid=avatar-upload]").click();
+    await expect(win.locator("[data-testid=avatar-crop]")).toBeVisible();
+
+    await win.locator("[data-testid=avatar-file]").setInputFiles({
+      name: "avatar.png",
+      mimeType: "image/png",
+      buffer: TINY_PNG,
+    });
+    await expect(win.locator("[data-testid=avatar-crop-viewport]")).toBeVisible({ timeout: 10_000 });
+    await expect(win.locator("[data-testid=avatar-crop-confirm]")).toBeEnabled();
+    await win.locator("[data-testid=avatar-crop-confirm]").click();
+
+    await expect(win.locator("[data-testid=avatar-crop]")).toHaveCount(0, { timeout: 20_000 });
+    await expect(win.locator("[data-testid=avatar-picker] img")).toBeVisible();
+    const src = await win.locator("[data-testid=avatar-picker] img").getAttribute("src");
+    expect(src).toContain("/v1/avatars/");
+
+    await win.locator("[data-testid=bot-save]").click();
+    await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
+    await expect(win.locator("[data-testid=bot-item] img")).toBeVisible();
+  } finally {
+    await session.close();
+  }
+});

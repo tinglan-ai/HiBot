@@ -60,6 +60,7 @@ test("截图：归档确认与已归档 @shot", async () => {
 
     await win.locator("[data-testid=bot-new]").click();
     await win.locator("[data-testid=bot-name]").fill("小周");
+    await win.locator("[data-testid=persona-view-markdown]").click();
     await win.locator("[data-testid=bot-persona]").fill("你是后端工程师，回答带具体命令。");
     await win.locator("[data-testid=bot-save]").click();
     await expect(win.locator("[data-testid=current-bot]")).toContainText("小周", { timeout: 10_000 });
@@ -109,6 +110,7 @@ test("截图：Bot 设置与人格历史 @shot", async () => {
 
     // 先存一版人格，历史里才有东西；否则面板展示的是空态
     await win.locator("[data-testid=bot-edit]").click();
+    await win.locator("[data-testid=persona-view-markdown]").click();
     await win.locator("[data-testid=bot-persona]").fill("你负责后端。先给结论，再给能跑的命令；改代码前先读现有实现。");
     await win.locator("[data-testid=bot-save]").click();
     await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
@@ -360,6 +362,7 @@ test("截图：人格分项填写与 @ 联想 @shot", async () => {
 
     // 先存一段"老人格"（没有四个标准标题）：切到分项视图时，它应该整段落在"你是谁"里
     await win.locator("[data-testid=bot-edit]").click();
+    await win.locator("[data-testid=persona-view-markdown]").click();
     await win.locator("[data-testid=bot-persona]").fill("你是小林，跨境电商文案。说话简短，先给结论。改稿前先读原文。");
     await win.locator("[data-testid=bot-save]").click();
     await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);

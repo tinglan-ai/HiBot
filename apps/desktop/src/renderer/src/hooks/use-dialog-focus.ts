@@ -44,6 +44,15 @@ export function keepFocusInside(event: React.KeyboardEvent<HTMLElement>): void {
  */
 export function useDialogFocus<T extends HTMLElement>(onClose: () => void): React.RefObject<T | null> {
   const dialogRef = useRef<T>(null);
+  /**
+   * 关闭回调放 ref，effect 只跑一次。
+   *
+   * 不能把 onClose 放进依赖：调用方常用内联箭头或依赖表单脏值的 useCallback，
+   * 用户每敲一个字它都会换新引用，effect 就会清理一次（把焦点还给 opener）、
+   * 再重跑一次（聚焦第一个输入框）——焦点在打字途中被抢回名字栏。
+   */
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -52,7 +61,10 @@ export function useDialogFocus<T extends HTMLElement>(onClose: () => void): Reac
     (dialog === null ? null : (focusablesInside(dialog)[0] ?? dialog))?.focus();
 
     function onKey(event: KeyboardEvent): void {
-      if (event.key === "Escape") onClose();
+      // 中文/日文输入法组词时按 Esc 是"取消候选"，不是关掉整个弹层。
+      // keyCode 229 是部分输入法在 composition 期间报的兼容值。
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape") onCloseRef.current();
     }
     document.addEventListener("keydown", onKey);
     return () => {
@@ -60,7 +72,7 @@ export function useDialogFocus<T extends HTMLElement>(onClose: () => void): Reac
       // 触发它的按钮可能已经不在 DOM 里（比如被归档掉了），那就别抢焦点
       if (opener?.isConnected) opener.focus();
     };
-  }, [onClose]);
+  }, []);
 
   return dialogRef;
 }
