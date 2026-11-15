@@ -24,6 +24,8 @@ interface Job {
   status: JobStatus;
   exitCode: number | null;
   output: string;
+  /** 输出字节数：按实际写进缓冲的那部分累计，截断后不再增长 */
+  outputBytes: number;
   truncated: boolean;
   child: ChildProcess;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -48,6 +50,7 @@ function snapshotOf(job: Job): JobSnapshot {
     status: job.status,
     exitCode: job.exitCode,
     outputChars: job.output.length,
+    outputBytes: job.outputBytes,
     truncated: job.truncated,
   };
 }
@@ -77,6 +80,8 @@ export function createJobService(options: { maxOutputChars?: number; keepFinishe
   const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   const keepFinished = Math.max(0, options.keepFinished ?? DEFAULT_KEEP_FINISHED);
   const jobs = new Map<string, Job>();
+  /** 终态监听者。宿主用它在 job 结束时把 task_runs 从 running 改成终态 */
+  const settledListeners = new Set<(snapshot: JobSnapshot) => void>();
 
   /**
    * 淘汰结束的 job，留最近的 keepFinished 个。
@@ -106,6 +111,9 @@ export function createJobService(options: { maxOutputChars?: number; keepFinishe
       clearTimeout(job.timer);
       job.timer = undefined;
     }
+    // 先通知再 sweep：监听者拿到的快照必须还在，且必须是最终状态
+    const snapshot = snapshotOf(job);
+    for (const listener of settledListeners) listener(snapshot);
     sweep();
   }
 
@@ -139,6 +147,7 @@ export function createJobService(options: { maxOutputChars?: number; keepFinishe
         status: "running",
         exitCode: null,
         output: "",
+        outputBytes: 0,
         truncated: false,
         child,
         timer: undefined,
@@ -157,12 +166,11 @@ export function createJobService(options: { maxOutputChars?: number; keepFinishe
           job.truncated = true;
           return;
         }
-        if (chunk.length > room) {
-          job.output += chunk.slice(0, room);
-          job.truncated = true;
-          return;
-        }
-        job.output += chunk;
+        const take = chunk.length > room ? chunk.slice(0, room) : chunk;
+        job.output += take;
+        // 按真正留下的那段算字节数：UTF-8 下一个汉字 3 字节，字符数和字节数不是一回事
+        job.outputBytes += Buffer.byteLength(take, "utf8");
+        if (chunk.length > room) job.truncated = true;
       };
       // stdout 与 stderr 共用一个累积器：模型要的是"事情按什么顺序发生"，分开反而要它自己拼
       child.stdout?.on("data", collect);
@@ -205,6 +213,13 @@ export function createJobService(options: { maxOutputChars?: number; keepFinishe
 
     stopAll() {
       for (const job of jobs.values()) requestStop(job, "killed");
+    },
+
+    onSettled(listener) {
+      settledListeners.add(listener);
+      return () => {
+        settledListeners.delete(listener);
+      };
     },
   };
 }

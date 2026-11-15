@@ -3,8 +3,8 @@ import type {
   AgentSummary,
   ApprovalSummary,
   GrantSummary,
-  JobSummary,
   SearchHit,
+  TaskSummary,
   SessionSummary,
 } from "@hibot/protocol";
 import { type ApprovalView, createClient } from "./lib/client.js";
@@ -22,7 +22,7 @@ import { ArchivedPanel } from "./features/bots/components/archived-panel.js";
 import { BotFormModal, type BotFormTarget } from "./features/bots/components/bot-form-modal.js";
 import { MessageRow } from "./features/chat/components/message-row.js";
 import { TypingIndicator } from "./features/chat/components/typing-indicator.js";
-import { JobsPanel } from "./features/jobs/components/jobs-panel.js";
+import { TasksPanel } from "./features/tasks/components/tasks-panel.js";
 import { GroupCreateModal } from "./features/sessions/components/group-create-modal.js";
 import { SessionsPanel } from "./features/sessions/components/sessions-panel.js";
 import { SettingsPanel } from "./features/settings/components/settings-panel.js";
@@ -55,11 +55,11 @@ export function App(): React.JSX.Element {
   const [sessionsOpen, setSessionsOpen] = useState(false);
   // 新建群聊弹层。群里至少要有两个 Bot——一个人不叫群聊
   const [groupOpen, setGroupOpen] = useState(false);
-  // 后台任务：面板关着也要 5 秒拉一次，否则用户发现不了"它还在跑"
-  const [jobs, setJobs] = useState<JobSummary[]>([]);
-  const [jobsOpen, setJobsOpen] = useState(false);
+  // 任务中心：面板关着也要 5 秒拉一次，否则用户发现不了"它还在跑"
+  const [tasks, setTasks] = useState<TaskSummary[]>([]);
+  const [tasksOpen, setTasksOpen] = useState(false);
   // 点了停止、进程还没退出的任务：按钮要显示"停止中"，不能让人连点
-  const [stoppingJobs, setStoppingJobs] = useState<ReadonlySet<string>>(() => new Set());
+  const [stoppingTasks, setStoppingTasks] = useState<ReadonlySet<string>>(() => new Set());
   // 当前会话对象。顶栏那个按钮要显示标题，而 agent.sessionId 只是一个 id：
   // 新建和从面板切换时手里有对象，只有按 agent.sessionId 恢复时先是 null（标题兜底「新对话」，
   // 打开一次面板就会按列表校正）
@@ -425,33 +425,33 @@ export function App(): React.JSX.Element {
   }, [refreshApprovals]);
 
   /**
-   * 后台任务轮询。
+   * 任务中心轮询。
    *
    * 任务状态没有事件可订阅，只能拉：面板关着 5 秒一次（徽标要能自己亮起来），
-   * 开着 2 秒一次（盯着输出时得像个活的）。只拉列表、不读输出——
-   * 每条任务的输出在用户点开时才按 offset 追，不给一堆已结束的任务做空轮询。
+   * 开着 2 秒一次（盯着输出时得像个活的）。这里拉的是落库的 /v1/tasks，
+   * 所以重启后已完成的历史任务也能出现在面板里；输出仍然只在点开时按 offset 追。
    */
   useEffect(() => {
     let cancelled = false;
     const tick = async (): Promise<void> => {
-      const list = await client.listJobs().catch(() => null);
+      const list = await client.listTasks("all").catch(() => null);
       if (cancelled || list === null) return;
-      setJobs(list);
+      setTasks(list);
       // 已经不在跑的任务从"停止中"里摘掉：按钮状态跟着真实状态走
-      setStoppingJobs((prev) => {
+      setStoppingTasks((prev) => {
         if (prev.size === 0) return prev;
         const next = new Set(prev);
-        for (const job of list) if (job.status !== "running") next.delete(job.id);
+        for (const task of list) if (task.status !== "running") next.delete(task.id);
         return next.size === prev.size ? prev : next;
       });
     };
     void tick();
-    const timer = setInterval(() => void tick(), jobsOpen ? 2_000 : 5_000);
+    const timer = setInterval(() => void tick(), tasksOpen ? 2_000 : 5_000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [client, jobsOpen]);
+  }, [client, tasksOpen]);
 
   /**
    * 重拉当前会话。
@@ -533,7 +533,7 @@ export function App(): React.JSX.Element {
   }, [state.messages, state.error]);
 
   const sending = sessionId !== null && sendingFor === sessionId;
-  const runningJobs = jobs.filter((job) => job.status === "running").length;
+  const runningTasks = tasks.filter((task) => task.status === "running").length;
   // 一个 Bot 都不剩（把最后一个归档掉了）：主区域要说清下一步，别继续吊着"跟 HiBot 说点什么"
   const noBot = agents.length === 0 && conn === "online";
 
@@ -590,7 +590,17 @@ export function App(): React.JSX.Element {
 
   // 引用稳定：面板靠它挂 Esc 监听，App 每来一个 token 都重渲染，重挂监听没有意义
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
-  const closeJobs = useCallback(() => setJobsOpen(false), []);
+  const closeTasks = useCallback(() => setTasksOpen(false), []);
+  /**
+   * 任务中心空态的引导动作：把示例命令填进输入框。
+   *
+   * 只填不发——发出去是用户的决定；关掉面板是为了让他看见输入框里多了一句话。
+   */
+  const useTaskExample = useCallback((command: string) => {
+    setTasksOpen(false);
+    setDraft(`帮我跑一下这个命令，跑完把结果告诉我：${command}`);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
   const closeApprovals = useCallback(() => setApprovalsOpen(false), []);
 
   /**
@@ -855,13 +865,13 @@ export function App(): React.JSX.Element {
           <button
             // 徽标是绝对定位的，按钮自己要开定位，否则它会飘到最近的定位祖先上去
             className="btn btn--ghost btn--sm topbar__jobs"
-            onClick={() => setJobsOpen(true)}
+            onClick={() => setTasksOpen(true)}
             data-testid="open-jobs"
           >
-            后台任务
-            {runningJobs > 0 ? (
+            任务
+            {runningTasks > 0 ? (
               <span className="badge" data-testid="jobs-badge">
-                {runningJobs}
+                {runningTasks}
               </span>
             ) : null}
           </button>
@@ -1169,17 +1179,18 @@ export function App(): React.JSX.Element {
         />
       ) : null}
 
-      {jobsOpen ? (
-        <JobsPanel
+      {tasksOpen ? (
+        <TasksPanel
           client={client}
-          jobs={jobs}
-          stopping={stoppingJobs}
-          onClose={closeJobs}
+          tasks={tasks}
+          stopping={stoppingTasks}
+          onClose={closeTasks}
+          onUseExample={useTaskExample}
           onStop={(id) => {
-            setStoppingJobs((prev) => new Set(prev).add(id));
-            void client.killJob(id).catch(() => {
+            setStoppingTasks((prev) => new Set(prev).add(id));
+            void client.stopTask(id).catch(() => {
               // 停止失败（任务刚好自己结束了也算）：交给下一轮列表把状态纠正过来
-              setStoppingJobs((prev) => {
+              setStoppingTasks((prev) => {
                 const next = new Set(prev);
                 next.delete(id);
                 return next;

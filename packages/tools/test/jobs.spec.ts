@@ -128,6 +128,22 @@ describe("后台作业", () => {
     expect(existsSync(sentinel)).toBe(false);
   });
 
+  it("终态只通知一次，快照带输出字节数（UTF-8，不是字符数）", async () => {
+    const jobs = makeManager();
+    const settled: JobSnapshot[] = [];
+    const unsubscribe = jobs.onSettled((snapshot) => settled.push(snapshot));
+    // 中文在 UTF-8 里 3 字节：字节数必须按 Buffer 算，不能拿 length 冒充
+    const job = jobs.start({ command: run("console.log('中文')"), cwd: dir });
+    const done = await waitForStatus(jobs, job.id, "exited");
+    expect(done.outputBytes).toBe(Buffer.byteLength("中文\n", "utf8"));
+    // close 只发生一次；监听者不该收到重复的"又结束了"
+    expect(settled).toHaveLength(1);
+    expect(settled[0]?.status).toBe("exited");
+    expect(jobs.kill(job.id)).toBe(false);
+    expect(settled).toHaveLength(1);
+    unsubscribe();
+  });
+
   it("超时到点杀树，status 是 timedOut 而不是 killed", async () => {
     const jobs = makeManager();
     const job = jobs.start({ command: run("setTimeout(() => {}, 60000)"), cwd: dir, timeoutMs: 200 });

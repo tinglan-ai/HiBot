@@ -33,7 +33,8 @@ async function openApp(script: string) {
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-jobs-"));
   const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
   const app = await electron.launch({
-    args: [appRoot],
+    // 每个用例独立 user-data-dir：默认固定目录容易被上一个 Electron 实例的缓存锁住
+    args: [`--user-data-dir=${join(home, "electron-user-data")}`, appRoot],
     env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: script },
   });
 

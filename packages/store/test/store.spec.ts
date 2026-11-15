@@ -27,11 +27,14 @@ describe("迁移", () => {
   const migrationFiles = readdirSync(MIGRATIONS)
     .filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f))
     .toSorted();
+  // 版本号可能因为并行分支留空洞（比如 0011 被别的分支占用、本分支直接用 0012），
+  // 所以最新版本取最大编号而不是文件个数——后者会把"合法的跳号"判成错误。
+  const latestVersion = Math.max(...migrationFiles.map((f) => Number(f.slice(0, 4))));
 
   it("从空库迁到最新版本", () => {
     const result = migrate(db, MIGRATIONS);
     expect(result.from).toBe(0);
-    expect(result.to).toBe(migrationFiles.length);
+    expect(result.to).toBe(latestVersion);
     expect(result.applied).toEqual(migrationFiles);
   });
 

@@ -181,7 +181,8 @@ export const runCommandTool: ToolDefinition<z.infer<typeof RunCommandInput>> = {
         content:
           `命令 5 秒内没跑完，已转到后台（jobId=${job.id}）。\n` +
           "用 read_process_output 读输出（带上次返回的 nextOffset 继续往后读）；不需要结果了就用 kill_process 停掉。",
-        meta: { durationMs: Date.now() - startedAt },
+        // 结构化 jobId 是宿主落 task_runs 的依据；content 里的同一串只给模型看
+        meta: { durationMs: Date.now() - startedAt, jobId: job.id },
       };
     }
 

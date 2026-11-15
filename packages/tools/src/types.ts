@@ -60,6 +60,13 @@ export interface ToolResult {
     exitCode?: number;
     durationMs?: number;
     totalChars?: number;
+    /**
+     * run_command 转后台时带上 job id。
+     *
+     * 不要从 content 里正则抠：模型可见文案随时会改，而且改文案不该悄悄
+     * 让任务中心丢记录。结构化字段是宿主落 task_runs 的唯一依据。
+     */
+    jobId?: string;
   };
   isError?: boolean;
   retryable?: boolean;
@@ -76,6 +83,8 @@ export interface JobSnapshot {
   status: JobStatus;
   exitCode: number | null;
   outputChars: number;
+  /** 累计输出字节数（UTF-8）。任务台账用它回答"产生了多少输出" */
+  outputBytes: number;
   truncated: boolean;
 }
 
@@ -99,6 +108,13 @@ export interface JobService {
   kill(id: string): boolean;
   list(): JobSnapshot[];
   stopAll(): void;
+  /**
+   * 订阅"任务进入终态"。回调只在第一次 status 落定时触发一次。
+   *
+   * 宿主拿它把 task_runs 从 running 改成 done/failed/killed；
+   * 让宿主轮询或者从 read() 反推都会漏掉"用户没打开面板"的那段时间。
+   */
+  onSettled(listener: (snapshot: JobSnapshot) => void): () => void;
 }
 
 export interface ToolContext {

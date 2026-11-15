@@ -7,5 +7,6 @@ export * from "./persona.js";
 export * from "./avatars.js";
 export * from "./approvals.js";
 export * from "./jobs.js";
+export * from "./tasks.js";
 export * from "./sessions.js";
 export * from "./version.js";

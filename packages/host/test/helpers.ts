@@ -11,6 +11,7 @@ import {
   createMessagesRepo,
   createPersonaRepo,
   createSessionsRepo,
+  createTaskRunsRepo,
   defaultMigrationsDir,
   migrate,
   openDb,
@@ -24,6 +25,7 @@ import { createEventBus } from "../src/events.js";
 import { createLogger } from "../src/logger.js";
 import { createModelRuntime, type ModelRuntime } from "../src/model-runtime.js";
 import { createMemorySecretBox, createSecretStore } from "../src/secrets.js";
+import { recordSettledJob } from "../src/tasks.js";
 
 export const TOKEN = "test-token";
 export const auth = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
@@ -59,6 +61,9 @@ export function makeHost(options: HostOptions = {}) {
   const audit = createAuditRepo(db);
   const personaVersions = createPersonaRepo(db);
   const journal = createJournalRepo(db);
+  const tasks = createTaskRunsRepo(db);
+  // 与真实宿主一致：复用同一个库文件模拟重启时，上一个进程的 running 任务必须转中断
+  tasks.interruptRunning();
   const bus = createEventBus({ heartbeatMs: 60_000 });
   const workspaceRoot = options.workspaceRoot ?? mkdtempSync(join(tmpdir(), "hibot-ws-"));
   const dataDir = options.dataDir ?? workspaceRoot;
@@ -68,6 +73,13 @@ export function makeHost(options: HostOptions = {}) {
   // 又不会给每次跑测试攒一堆日志文件
   const logger = createLogger({ dir: join(dataDir, "logs"), level: "silent" });
   const jobs = createJobService();
+  jobs.onSettled((job) => {
+    try {
+      recordSettledJob(tasks, job);
+    } catch {
+      // 测试收尾时库可能先关；模拟重启的用例会在下一次 makeHost 里重新标中断
+    }
+  });
   const avatars = createAvatarStore(join(dataDir, "blobs"));
 
   const app = buildApp({
@@ -84,6 +96,7 @@ export function makeHost(options: HostOptions = {}) {
     grants,
     audit,
     journal,
+    tasks,
     ...(options.provider === null ? {} : { provider: options.provider ?? createMockProvider() }),
     defaultModel: "mock-model",
     dbVersion: schemaVersion(db),
@@ -105,6 +118,7 @@ export function makeHost(options: HostOptions = {}) {
     audit,
     personaVersions,
     journal,
+    tasks,
     model,
     secrets,
     logger,

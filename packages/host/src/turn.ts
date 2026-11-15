@@ -15,7 +15,15 @@ import {
   type ToolResult,
 } from "@hibot/tools";
 import type { ApprovalRow, ApprovalStatus, JournalRow, MessageRow } from "@hibot/store";
-import type { ApprovalsRepo, AuditRepo, GrantsRepo, JournalRepo, MessagesRepo, SessionsRepo } from "./ports.js";
+import type {
+  ApprovalsRepo,
+  AuditRepo,
+  GrantsRepo,
+  JournalRepo,
+  MessagesRepo,
+  SessionsRepo,
+  TasksRepo,
+} from "./ports.js";
 import type { EventBus } from "./events.js";
 import type { Logger } from "./logger.js";
 
@@ -68,6 +76,8 @@ export interface RunTurnDeps {
   journal: JournalRepo;
   logger: Logger;
   jobs: JobService;
+  /** 任务中心台账：run_command 转后台时落一行，结束时改终态 */
+  tasks: TasksRepo;
   bus: EventBus;
   /** 工具的工作区边界与权限档位 */
   workspaceRoot: string;
@@ -976,6 +986,7 @@ async function runOneTool(
       jobs: deps.jobs,
       outsideApproved,
     });
+    recordBackgroundTask(deps, ctx, tool.name, parsed.data, result);
     const outcome = finish(result, result.isError ? "error" : "ok", summarize(result));
     // 工具真的执行完了，审计与 tool.call.finished 也已经写好：现在才能消费断点。
     // 提前删会留下"审批 approved 但操作没执行"的永久空洞。
@@ -1086,6 +1097,44 @@ function historyContent(message: MessageRow & { parts: ReadonlyArray<{ kind: str
   }
   const name = input.groupParticipants.find((p) => p.id === message.authorAgentId)?.name ?? "某位同事";
   return `「${name}」：${text}`;
+}
+
+/**
+ * run_command 真的转到后台时，把这条任务落进任务中心。
+ *
+ * 判定只看结构化 meta.jobId，不看 content 文案——文案是给模型读的，随时可能改。
+ * 落账失败必须只记日志、不影响工具结果：命令已经在跑了，把它报成"工具执行失败"
+ * 会让用户以为什么都没发生，反而更难收拾。
+ */
+function recordBackgroundTask(
+  deps: RunTurnDeps,
+  ctx: ToolCallContext,
+  toolName: string,
+  args: unknown,
+  result: ToolResult,
+): void {
+  if (toolName !== "run_command") return;
+  const jobId = result.meta?.jobId;
+  if (jobId === undefined) return;
+  const command = typeof args === "object" && args !== null ? (args as Record<string, unknown>)["command"] : undefined;
+  if (typeof command !== "string" || command.trim() === "") {
+    deps.logger.warn("后台任务缺少命令原文，任务中心无法落账", { jobId, sessionId: ctx.sessionId });
+    return;
+  }
+  try {
+    deps.tasks.insert({
+      sessionId: ctx.sessionId,
+      agentId: ctx.agentId,
+      jobId,
+      command,
+    });
+  } catch (error) {
+    deps.logger.warn("后台任务落账失败（命令仍在运行）", {
+      jobId,
+      sessionId: ctx.sessionId,
+      detail: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 function previewArgs(raw: string): string {
