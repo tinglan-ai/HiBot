@@ -246,12 +246,21 @@ const UNTITLED_EXPORT = "未命名对话";
 const FALLBACK_BOT_NAME = "HiBot";
 
 /**
+ * 导出分页取历史时每页多少条。
+ *
+ * 导出是"把整个对话带走"，所以走循环翻页而不是沿用列表接口那 200 条默认值；
+ * 一页 1000 条是内存与往返次数的折中（一万条十页）。
+ */
+const EXPORT_PAGE_SIZE = 1_000;
+
+/**
  * 一次导出最多带走多少条消息。
  *
- * 导出是"把整个对话带走"，不能沿用列表接口那 200 条默认值；
- * 上限只防几十万条一口气进内存把窗口卡死，正常长对话远远到不了。
+ * 导出必须完整——数据都在库里，截断只会让用户以为拿走了全部。
+ * 这个上限只防几十万条一口气进内存把窗口卡死；真撞上时在 Markdown 顶部
+ * 明确写"只导出了最近 N 条"，绝不静默丢历史。
  */
-const EXPORT_MAX_MESSAGES = 10_000;
+const EXPORT_MAX_MESSAGES = 100_000;
 
 /** 搜索词上限。再长就不是搜索，是往 LIKE 里塞一整段文章 */
 const SEARCH_QUERY_MAX_CHARS = 200;
@@ -358,10 +367,18 @@ function renderExport(input: {
   fallbackBotName: string;
   exportedAt: number;
   messages: Array<MessageRow & { parts: PartRow[] }>;
+  /**
+   * 真的被上限截断时的说明。
+   *
+   * 截断本身不可怕，可怕的是用户以为导出了全部——所以它必须写进文件，
+   * 而不是只留在服务器日志里。
+   */
+  truncatedNote?: string;
 }): string {
   const rawTitle = input.title?.trim() ?? "";
   const title = rawTitle === "" ? UNTITLED_EXPORT : rawTitle;
-  const header = `# ${title}\n\n> Bot：${input.botLabel} · 导出时间：${localIso(input.exportedAt)}\n\n---`;
+  const note = input.truncatedNote === undefined ? "" : `\n\n> ⚠️ ${input.truncatedNote}`;
+  const header = `# ${title}\n\n> Bot：${input.botLabel} · 导出时间：${localIso(input.exportedAt)}${note}\n\n---`;
   const blocks = input.messages
     .map((m) => renderMessage(m, input.fallbackBotName, input.names))
     .filter((b): b is string => b !== null);
@@ -508,6 +525,23 @@ export function buildApp(options: BuildAppOptions): Hono {
 
   /** 正在续跑的断点：审批 id → 那一趟的 Promise。同一个审批只允许一趟在跑。 */
   const resuming = new Map<string, Promise<void>>();
+
+  /**
+   * 每个会话的恢复链：会话 id → 链尾 Promise。
+   *
+   * 同会话的断点续跑必须串行（见 recoverApprovedCheckpoints），
+   * 而这个 map 就是"排队"这件事本身——不排队时第二条断点只会撞上 busy。
+   */
+  const sessionRecoveryChains = new Map<string, Promise<void>>();
+
+  /**
+   * 正在补跑群聊计划的会话：会话 id → 那一趟的 Promise。
+   *
+   * 两个入口（恢复链尾、续跑收尾）都从这里过，防止并发补跑；而且后来者拿到的是
+   * **同一趟**的 Promise，可以 await 它——恢复链靠这一点确认"这一轮真补完了"，
+   * 再去处理下一条断点，否则下一条会撞上刚被补跑占住的会话。
+   */
+  const planPumps = new Map<string, Promise<void>>();
 
   /**
    * 启动时恢复不了的"已批准但未执行"断点，原因写在 approvals.resume_error 里。
@@ -1446,6 +1480,45 @@ export function buildApp(options: BuildAppOptions): Hono {
   });
 
   /**
+   * 导出的完整历史：按 beforeSeq 一页页往前翻，直到没有更早的。
+   *
+   * 旧实现是 `messages.listBySession(id, EXPORT_MAX_MESSAGES)`——那个接口取的是
+   * **最近** N 条，更早的消息无声消失，而导出的文件看起来和完整版一模一样。
+   * 数据都在库里，没有理由截断；上限只防几十万条一口气进内存。
+   * 真撞上上限时返回一句说明，由 renderExport 写在 Markdown 顶部，绝不静默丢历史。
+   */
+  function collectExportHistory(sessionId: string): {
+    messages: Array<MessageRow & { parts: PartRow[] }>;
+    truncatedNote?: string;
+  } {
+    // 从最新往前翻，攒够了再反转：分页游标只往"更早"走，一次拿到全部做不到
+    const collected: Array<MessageRow & { parts: PartRow[] }> = [];
+    let beforeSeq: number | undefined;
+    let hasMore = true;
+    while (hasMore && collected.length < EXPORT_MAX_MESSAGES) {
+      const page = messages.listBySessionPage(sessionId, {
+        ...(beforeSeq === undefined ? {} : { beforeSeq }),
+        limit: EXPORT_PAGE_SIZE,
+      });
+      // 页内是升序，但整批是从后往前攒的，最后统一反转一次
+      collected.push(...page.messages);
+      hasMore = page.hasMore;
+      const oldest = page.messages[0]?.seq;
+      // 没有更早的了，或者这一页是空的（游标不动会死循环）
+      if (oldest === undefined) break;
+      beforeSeq = oldest;
+    }
+    const truncated = hasMore || collected.length > EXPORT_MAX_MESSAGES;
+    const kept = collected.slice(-EXPORT_MAX_MESSAGES);
+    return {
+      messages: kept.toReversed(),
+      ...(truncated
+        ? { truncatedNote: `这个会话太长了，只导出了最近 ${EXPORT_MAX_MESSAGES} 条消息。` }
+        : {}),
+    };
+  }
+
+  /**
    * 导出会话为 Markdown。
    *
    * 为什么是文本不是 JSON 包：用户要的是"把这段对话发给人 / 存进笔记"，
@@ -1470,7 +1543,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       names,
       fallbackBotName: primaryName,
       exportedAt: Date.now(),
-      messages: messages.listBySession(id, EXPORT_MAX_MESSAGES),
+      ...collectExportHistory(id),
     });
     return c.body(markdown, 200, {
       "content-type": "text/markdown; charset=utf-8",
@@ -2249,6 +2322,14 @@ export function buildApp(options: BuildAppOptions): Hono {
         resuming.delete(row.approvalId);
         // 只删自己那个：期间用户可能已经开始了一个新回合
         if (running.get(row.sessionId) === controller) running.delete(row.sessionId);
+        /**
+         * 会话空出来了：启动时因为"还在续跑"被跳过的群聊计划现在能补了。
+         *
+         * 不在这里补的话，那一轮要等用户下次重启才接着跑——而界面上的"正在输入"
+         * 早已灭掉，用户看到的是半场回复加一句解释都没有。pumpTurnPlans 自带并发闸，
+         * 恢复链尾部也会调它，两边不会打架。
+         */
+        void pumpTurnPlans(row.sessionId);
       }
     })();
     resuming.set(row.approvalId, run);
@@ -2276,44 +2357,177 @@ export function buildApp(options: BuildAppOptions): Hono {
       });
       return;
     }
+    /**
+     * 按会话排队，而不是边扫边起。
+     *
+     * 以前是同步 for 循环：第一条 resumeApproval 立刻 running.set 占住会话，
+     * 同会话的第二条断点随即撞上 busy 分支，只写一句"重启应用会自动重试"——
+     * 用户已经按这句话重启过一次了。群聊里两只 Bot 同时等审批、都点了允许、
+     * 进程被杀，就是这个现场。现在同一会话的续跑串成一条链，前一条跑完再起下一条。
+     */
+    const touched = new Set<string>();
     for (const row of rows) {
-      // 会话删了就不再有"待执行"：断点是上一场对话的现场
-      if (findLiveSession(row.sessionId) === null) {
-        journal.delete(row.id);
-        continue;
+      if (journalKeep(row)) touched.add(row.sessionId);
+    }
+    for (const sid of touched) void recoverSession(sid);
+  }
+
+  /** 启动扫描的清理与筛选：只有"决定已落定、断点还在、会话还活着"的才值得续跑 */
+  function journalKeep(row: JournalRow): boolean {
+    // 会话删了就不再有"待执行"：断点是上一场对话的现场
+    if (findLiveSession(row.sessionId) === null) {
+      journal.delete(row.id);
+      return false;
+    }
+    const approval = approvals.get(row.approvalId);
+    if (!approval) {
+      // 审批被删意味着会话被清理过：断点没有可执行的东西
+      journal.delete(row.id);
+      return false;
+    }
+    // pending/suspended 等用户决定；denied/expired 确定不执行，断点作废
+    if (approval.status !== "approved_once" && approval.status !== "approved_always") {
+      if (approval.status !== "pending" && approval.status !== "suspended") journal.delete(row.id);
+      return false;
+    }
+    return readDecision(approval.status) !== null;
+  }
+
+  /**
+   * 补跑本会话里还没跑完的群聊计划。
+   *
+   * 启动时若断点续跑先占住了会话，计划恢复会把它留到"下次启动"——
+   * 而那时界面上的"正在输入"早已灭掉，用户看到的是半场回复、一句解释都没有。
+   * 断点续跑一结束就回到这里补跑，用户不需要重启第二次。
+   *
+   * planPumps 是并发闸：两只 Bot 同时往一条消息流里写是最坏的结果，
+   * 而这个函数有两个入口（恢复链尾、断点续跑的 finally）。
+   */
+  function pumpTurnPlans(sessionId: string): Promise<void> {
+    const inflight = planPumps.get(sessionId);
+    // 已经在补了：返回同一趟，调用方可以 await 到它真跑完
+    if (inflight !== undefined) return inflight;
+    const run = (async () => {
+      let rows: TurnPlanRow[];
+      try {
+        rows = turnPlans.listRunningBySession(sessionId);
+      } catch (error) {
+        logger.error("补跑群聊计划：读取计划失败", {
+          sessionId,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+        return;
       }
+      for (const plan of rows) {
+        // 又忙了（用户抢先发了一条消息）：留给那一轮的收尾再触发，别抢同一条消息流
+        if (running.has(sessionId)) return;
+        await resumeTurnPlan(plan);
+      }
+    })().finally(() => {
+      if (planPumps.get(sessionId) === run) planPumps.delete(sessionId);
+    });
+    planPumps.set(sessionId, run);
+    return run;
+  }
+
+  /**
+   * 把一个会话的断点续跑排成一条串行链。
+   *
+   * 启动扫描与回合收尾都会调它。同会话两次调用必须排队：并发起来就又是"第二条撞 busy"。
+   */
+  function recoverSession(sessionId: string): Promise<void> {
+    const run = (): Promise<void> =>
+      resumeSessionCheckpoints(sessionId).catch((error: unknown) => {
+        logger.error("会话恢复链失败", {
+          sessionId,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      });
+    const prev = sessionRecoveryChains.get(sessionId);
+    /**
+     * 没有排队时**同步开始**：启动扫描里的清理与"跑不起来"的记账必须赶在
+     * 界面第一次拉 /v1/approvals 之前落库，否则用户打开应用时那张卡不见了。
+     * 排队时才真的延后到上一条结束。
+     */
+    const next = prev === undefined ? run() : prev.then(run);
+    sessionRecoveryChains.set(sessionId, next);
+    void next.finally(() => {
+      if (sessionRecoveryChains.get(sessionId) === next) sessionRecoveryChains.delete(sessionId);
+    });
+    return next;
+  }
+
+  /** 一个会话里所有已批准断点：一条跑完再跑下一条 */
+  async function resumeSessionCheckpoints(sessionId: string): Promise<void> {
+    let rows: JournalRow[];
+    try {
+      rows = journal.listBySession(sessionId);
+    } catch (error) {
+      logger.error("会话断点恢复读取断点失败", {
+        sessionId,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    for (const row of rows) {
+      // 清理与筛选只有一份（journalKeep）：这里再抄一遍状态判断迟早会漂开
+      if (!journalKeep(row)) continue;
       const approval = approvals.get(row.approvalId);
-      if (!approval) {
-        // 审批被删意味着会话被清理过：断点没有可执行的东西
-        journal.delete(row.id);
-        continue;
-      }
-      // pending/suspended 等用户决定；denied/expired 确定不执行，断点作废
-      if (approval.status !== "approved_once" && approval.status !== "approved_always") {
-        if (approval.status !== "pending" && approval.status !== "suspended") journal.delete(row.id);
-        continue;
-      }
-      const decision = readDecision(approval.status);
+      const decision = approval === undefined ? null : readDecision(approval.status);
       if (decision === null) continue;
+      const inflight = resuming.get(row.approvalId);
+      if (inflight !== undefined) {
+        // 同一条断点已经有一趟在跑：等它，别开第二趟
+        await inflight;
+        continue;
+      }
 
       const blocker = resumeBlocker(row);
-      if (blocker !== null) {
+      if (blocker === "busy") {
+        /**
+         * 会话被**外部**回合占着（用户抢先发了消息、或另一次续跑正在跑）。
+         * 这里不能空转等：那一轮的 finally 会再触发一次恢复（recoverApprovedCheckpoints）。
+         * 文案也要说实话——现在是"等它结束就自动重试"，而不是要用户再重启一次。
+         */
         approvals.setResumeError(
           row.approvalId,
-          blocker === "busy"
-            ? "这个会话还在回复另一条消息，这个操作尚未执行。等它结束后重启应用会自动重试。"
-            : "操作已批准但没能执行：会话被删、Bot 被归档或网关没了。恢复 Bot / 配好网关后重启应用。",
+          "这个会话还在回复另一条消息，这个操作尚未执行。等它结束后会自动重试。",
+        );
+        return;
+      }
+      if (blocker === "not_resumable") {
+        approvals.setResumeError(
+          row.approvalId,
+          "操作已批准但没能执行：会话被删、Bot 被归档或网关没了。恢复 Bot / 配好网关后重启应用。",
         );
         continue;
       }
+
       const started = resumeApproval(row, decision);
-      if (started.ok) {
-        approvals.setResumeError(row.approvalId, null);
-        logger.info("续跑已批准但未执行的断点", { approvalId: row.approvalId, sessionId: row.sessionId });
-      } else {
+      if (!started.ok) {
         approvals.setResumeError(row.approvalId, started.message);
+        continue;
       }
+      approvals.setResumeError(row.approvalId, null);
+      logger.info("续跑已批准但未执行的断点", { approvalId: row.approvalId, sessionId: row.sessionId });
+      /**
+       * 串行的关键：等这一趟真的跑完再处理下一条。
+       *
+       * 不等的话同会话的第二条断点立刻撞上 busy，只写一句"重启应用会自动重试"——
+       * 而用户已经按这句话重启过一次了。群聊里两只 Bot 同时等审批、用户都点了允许、
+       * 进程被杀，重启后只有一只执行，就是这个现场。
+       */
+      await started.done;
+      /**
+       * 等这一趟补完计划再处理下一条断点。
+       *
+       * 续跑收尾会顺手补跑被跳过的群聊计划（见 resumeApproval 的 finally），
+       * 而补跑会占住会话。不等的话下一条断点立刻撞 busy，又退回"下次重启再说"。
+       */
+      await pumpTurnPlans(sessionId);
     }
+    // 没有断点可跑（或断点全被跳过）时也要补：启动扫描只排了链，没人替它补
+    await pumpTurnPlans(sessionId);
   }
 
   /**
@@ -2369,7 +2583,19 @@ export function buildApp(options: BuildAppOptions): Hono {
     const waitingOnJournal = new Set<string>();
     try {
       for (const row of journal.listBySession(plan.sessionId)) {
-        if (row.agentId !== null) waitingOnJournal.add(row.agentId);
+        if (row.agentId === null) continue;
+        /**
+         * 只认**本轮之内**的断点。
+         *
+         * journal 没有"属于哪一轮"的列，但它记着断点所在的 assistant 消息 id：
+         * 反查那条消息的 seq，排在本轮用户消息之后才说明这个断点是本轮产生的。
+         * 不过滤的话，第 1 轮挂起未决的断点会把第 2 轮里同一只 Bot 当成"已由断点接管"
+         * 记进 completed_ids——那只 Bot 在第 2 轮一次模型请求都没发，计划却变 done，
+         * 这一轮永远补不回来。
+         */
+        const checkpointMessage = messages.get(row.messageId);
+        if (checkpointMessage === null || checkpointMessage.seq <= userMessage.seq) continue;
+        waitingOnJournal.add(row.agentId);
       }
     } catch (error) {
       // 断点读不出来时不能赌"重新跑一遍"：那可能让同一只 Bot 同时有两条在途回合
@@ -2499,8 +2725,14 @@ export function buildApp(options: BuildAppOptions): Hono {
       });
       return;
     }
-    for (const plan of rows) {
-      void resumeTurnPlan(plan);
+    /**
+     * 走同一条按会话排队的恢复链，而不是直接 resumeTurnPlan。
+     *
+     * 直接起跑会和断点续跑抢会话：断点先占住，计划就只剩"下次启动再补"一条路。
+     * 排进链里则天然有序——先续跑断点，再补这一轮的参与者，全在同一次启动内完成。
+     */
+    for (const sessionId of new Set(rows.map((plan) => plan.sessionId))) {
+      void recoverSession(sessionId);
     }
   }
 

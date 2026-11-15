@@ -158,12 +158,24 @@ describe("断点续跑与回合计划不叠加", () => {
           .some((m) => m.authorAgentId === a && m.parts.some((p) => p.content.includes("A-RESUMED"))),
       "A 的回复写完",
     );
-    expect(secondCalls, "重启 #1 只跑 A 那一趟").toHaveLength(1);
+    /**
+     * 重启 #1 跑两趟：断点续跑 A，然后补跑 B。
+     *
+     * 以前 B 要等用户再重启一次（计划恢复发现会话被续跑占住就留到"下次启动"，
+     * 而界面上的"正在输入"早已灭掉、一句解释都没有）。现在断点一收尾就把计划补上。
+     * A 依然只答一次——这才是这条用例真正守的东西。
+     */
+    expect(secondCalls, "重启 #1 跑 A 的续跑与 B 的补跑").toHaveLength(2);
     expect(second.journal.listBySession(group), "断点已消费").toHaveLength(0);
-    // 关键：断点已经把 A 答完了，计划必须认这笔账，否则下一次启动会把它再跑一遍
+    // 关键：断点已经把 A 答完了，计划必须认这笔账，否则会把 A 再跑一遍
     expect(second.turnPlans.get(plan.id)?.completedIds, "A 已经答完，计划要认账").toContain(a);
+    expect(second.turnPlans.get(plan.id)?.status, "B 也在同一次启动里补完").toBe("done");
+    const afterFirst = second.messages
+      .listBySession(group)
+      .filter((m) => m.authorAgentId === a && m.parts.some((p) => p.content.includes("A-RESUMED")));
+    expect(afterFirst, "A 在这一轮里只有一条回复").toHaveLength(1);
 
-    // ---- 重启 #2：只剩 B 该补跑；A 绝不能再答一遍 ----
+    // ---- 重启 #2：计划已经 done，谁都不该再被跑一遍 ----
     const thirdCalls: string[] = [];
     const thirdProvider: LlmProvider = {
       id: "third",
@@ -175,16 +187,9 @@ describe("断点续跑与回合计划不叠加", () => {
       },
     };
     const third = makeHost({ db: first.db, workspaceRoot, provider: thirdProvider });
-    await until(
-      () =>
-        third.messages
-          .listBySession(group)
-          .some((m) => m.authorAgentId === b && m.parts.some((p) => p.content.includes("B-RECOVERED"))),
-      "B 被补跑",
-    );
-    // 给可能的重复补跑一点时间暴露出来：不这样的话"多跑了一趟 A"可能还没发生就断言完了
-    await sleep(80);
-    expect(thirdCalls, "第二次重启只该补 B").toEqual(["小周"]);
+    // 给"多跑一趟"一点时间暴露出来：不然"重复补跑"可能还没发生就断言完了
+    await sleep(120);
+    expect(thirdCalls, "第二次重启谁都不该再跑（计划已 done）").toEqual([]);
     // 同一只 Bot 在这一轮里只有一条回复（走 HTTP 接口再看一遍：用户看到的就是这份数据）
     const shown = await listMessages(third.app, group);
     const aReplies = shown.filter((m) => m.role === "assistant" && m.authorAgentId === a);
