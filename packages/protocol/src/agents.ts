@@ -62,6 +62,11 @@ export type PersonaVersion = z.infer<typeof PersonaVersion>;
 /** 回滚到某一版。versionId 必须属于这个 Bot（宿主会校验）。 */
 export const RollbackPersonaInput = z.object({
   versionId: z.number().int().positive(),
+  /**
+   * 客户端看到的那一版 updatedAt。带上它时宿主做乐观并发校验：
+   * 数据在别处已经变过就拒绝，避免把刚设置的人格/名字悄悄覆盖回去。
+   */
+  expectedUpdatedAt: z.number().int().positive().optional(),
 });
 export type RollbackPersonaInput = z.infer<typeof RollbackPersonaInput>;
 
@@ -74,5 +79,10 @@ export const UpdateAgentInput = z.object({
   /** null = 退回默认网关。和 model 一样，显式置 null 与"没传"是两件事 */
   providerId: z.string().max(100).nullable().optional(),
   tier: z.enum(["readonly", "workspace", "full"]).optional(),
+  /**
+   * 客户端开始编辑时看到的 updatedAt。带上它时宿主做乐观并发校验：
+   * 期间别处改过就返回 409，别让最后一次保存把别人的修改无声盖掉。
+   */
+  expectedUpdatedAt: z.number().int().positive().optional(),
 });
 export type UpdateAgentInput = z.infer<typeof UpdateAgentInput>;

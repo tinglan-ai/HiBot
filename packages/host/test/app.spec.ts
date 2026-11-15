@@ -210,6 +210,18 @@ describe("会话自动标题", () => {
     db.close();
   });
 
+  it("手动改名后，并发到达的首条消息不能把标题覆盖回去", async () => {
+    const { app, sessions, db } = makeHost();
+    const sessionId = await createSession(app);
+
+    // 模拟用户先改了名，随后首条消息才落库（宿主手里的 session 快照可能是改名前读的）
+    sessions.rename(sessionId, "我手动改的名字");
+    await sendMessage(app, sessionId, "这是一条来晚的首条消息");
+
+    expect(sessions.get(sessionId)?.title).toBe("我手动改的名字");
+    db.close();
+  });
+
   it("占位标题「新对话」当作还没起名，会被第一条消息替换", async () => {
     const { app, sessions, db } = makeHost();
     const session = sessions.create({ agentId: "default", title: "新对话" });

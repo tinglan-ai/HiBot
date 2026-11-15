@@ -42,8 +42,8 @@ export interface HibotClient {
   restoreAgent(agentId: string): Promise<AgentSummary>;
   /** 人格历史。每保存一次人格留一版，最近 20 版 */
   listPersonaVersions(agentId: string): Promise<PersonaVersion[]>;
-  /** 回滚到某一版；回滚本身也记一版，所以滚错了还能滚回来 */
-  rollbackPersona(agentId: string, versionId: number): Promise<AgentSummary>;
+  /** 回滚到某一版；回滚本身也记一版，所以滚错了还能滚回来。expectedUpdatedAt 用来拦住过期的编辑 */
+  rollbackPersona(agentId: string, versionId: number, expectedUpdatedAt?: number): Promise<AgentSummary>;
   /** 会话列表。传 agentId 只看这个 Bot 的——「对话」面板要的是当前同事的对话，不是全部 */
   listSessions(agentId?: string): Promise<SessionSummary[]>;
   /** 单个会话的摘要：重启后按 agent.sessionId 恢复时，标题与群成员只能从这里拿 */
@@ -272,10 +272,17 @@ export function createClient(origin: string, token: string): HibotClient {
       return body.versions;
     },
 
-    async rollbackPersona(agentId, versionId) {
+    async rollbackPersona(agentId, versionId, expectedUpdatedAt) {
       const body = await json<{ agent: AgentSummary }>(
         `/v1/agents/${encodeURIComponent(agentId)}/persona/rollback`,
-        { method: "POST", body: JSON.stringify({ versionId }) },
+        {
+          method: "POST",
+          body: JSON.stringify({
+            versionId,
+            // 不传就保持旧行为；传了宿主会拿它做乐观并发校验
+            ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
+          }),
+        },
       );
       return body.agent;
     },

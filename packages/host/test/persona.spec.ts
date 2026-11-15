@@ -6,6 +6,7 @@ interface AgentDto {
   name: string;
   persona: string;
   tier: string;
+  updatedAt: number;
 }
 
 interface VersionDto {
@@ -40,11 +41,16 @@ async function patch(host: Host, agentId: string, body: Record<string, unknown>)
   return ((await res.json()) as { agent: AgentDto }).agent;
 }
 
-const rollback = async (host: Host, agentId: string, versionId: number): Promise<Response> =>
+const rollback = async (
+  host: Host,
+  agentId: string,
+  versionId: number,
+  expectedUpdatedAt?: number,
+): Promise<Response> =>
   await host.app.request(`/v1/agents/${agentId}/persona/rollback`, {
     method: "POST",
     headers: auth,
-    body: JSON.stringify({ versionId }),
+    body: JSON.stringify({ versionId, ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }) }),
   });
 
 describe("人格版本", () => {
@@ -94,6 +100,29 @@ describe("人格版本", () => {
 
     // 回滚只重新选中一版，历史条目数不变
     expect(await versions(host, bot.id)).toHaveLength(2);
+    host.db.close();
+  });
+
+  it("带 expectedUpdatedAt 的回滚是 CAS：过期请求 409，不会覆盖别人刚保存的人格", async () => {
+    const host = makeHost();
+    const bot = await createBot(host, { name: "小周", persona: "第一版" });
+    const latest = await patch(host, bot.id, { persona: "第二版" });
+
+    const versionList = await versions(host, bot.id);
+    const oldest = versionList.at(-1);
+
+    const stale = await rollback(host, bot.id, oldest?.id ?? 0, latest.updatedAt - 1);
+    expect(stale.status).toBe(409);
+    expect(((await stale.json()) as { detail: string }).detail).toContain("这个 Bot 刚在别处改过");
+
+    // 过期请求不能把"第二版"回滚掉
+    const res = await host.app.request("/v1/agents", { headers: auth });
+    const list = ((await res.json()) as { agents: AgentDto[] }).agents;
+    expect(list.find((a) => a.id === bot.id)?.persona).toBe("第二版");
+
+    const ok = await rollback(host, bot.id, oldest?.id ?? 0, latest.updatedAt);
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { agent: AgentDto }).agent.persona).toBe("第一版");
     host.db.close();
   });
 

@@ -2,6 +2,47 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BrowserWindow, app, dialog, ipcMain, safeStorage, shell } from "electron";
 import { startHost, type HostHandle, type SecretBox } from "@hibot/host";
+import { createStartupLog } from "./startup-log.js";
+
+// P-01：启动期日志必须早于 electron-log / pino，也必须早于单实例锁。
+// 拿不到锁时正式日志根本不会初始化，而"启动即静默退出"正是从这条路径来的。
+const startupLog = createStartupLog();
+startupLog.stage("enter", {
+  platform: process.platform,
+  version: app.getVersion(),
+  electron: process.versions.electron ?? "unknown",
+  // 打包后这个路径能看出是不是跑错了 exe（Insider / 安装目录问题的第一步）
+  execPath: process.execPath,
+});
+
+// 与 startHost 的默认数据目录保持一致；日志里记的必须是真正落库的那个目录
+const dataDir = join(
+  process.env.HIBOT_HOME ?? join(process.env.USERPROFILE ?? process.env.HOME ?? ".", ".hibot"),
+  "",
+);
+startupLog.stage("userData", { dir: dataDir });
+
+/** 崩溃详情进日志前截断：一个超长堆栈不该把启动日志撑成几 MB */
+const CRASH_TEXT_MAX = 4000;
+function clipCrashText(text: string): string {
+  return text.length > CRASH_TEXT_MAX ? text.slice(0, CRASH_TEXT_MAX) + "…" : text;
+}
+
+// 启动早期（日志库就绪前）的崩溃只能靠这里留下证据
+process.on("uncaughtException", (error) => {
+  startupLog.stage("crash", {
+    kind: "uncaughtException",
+    message: clipCrashText(error.message),
+    stack: clipCrashText(error.stack ?? ""),
+  });
+});
+process.on("unhandledRejection", (reason) => {
+  startupLog.stage("crash", {
+    kind: "unhandledRejection",
+    message: clipCrashText(reason instanceof Error ? reason.message : String(reason)),
+    stack: clipCrashText(reason instanceof Error ? (reason.stack ?? "") : ""),
+  });
+});
 
 // Windows 上必须显式设置 AppUserModelID，否则任务栏图标与通知不生效
 if (process.platform === "win32") app.setAppUserModelId("com.hibot.app");
@@ -110,9 +151,26 @@ function createSecretBox(): SecretBox {
   };
 }
 
+/** boot:quit 只记第一次：before-quit 之后 process exit 还会再进来一次 */
+let quitLogged = false;
+function logQuit(reason: string): void {
+  if (quitLogged) return;
+  quitLogged = true;
+  startupLog.stage("quit", { reason });
+}
+
 // 单实例：第二次启动时激活已有窗口，而不是静默退出（AnyModelBot #71 的教训）
 const gotLock = app.requestSingleInstanceLock();
+startupLog.stage("singleInstance", { acquired: gotLock });
 if (!gotLock) {
+  // 第二次启动：不静默退出。带 --diagnose-startup 时把日志路径直接弹给用户
+  logQuit("single-instance");
+  if (process.argv.includes("--diagnose-startup")) {
+    dialog.showErrorBox(
+      "HiBot 启动诊断",
+      `没有拿到单实例锁（可能已经有一个 HiBot 在运行）。\n启动日志：${startupLog.file}`,
+    );
+  }
   app.quit();
 } else {
   app.on("second-instance", () => {
@@ -122,8 +180,20 @@ if (!gotLock) {
   });
 
   void app.whenReady().then(async () => {
-    host = await startHost({ secretBox: createSecretBox() });
+    startupLog.stage("ready");
+    try {
+      host = await startHost({ secretBox: createSecretBox() });
+      startupLog.stage("host", { ok: true, origin: host.origin });
+    } catch (error) {
+      startupLog.stage("host", {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      logQuit("host-start-failed");
+      throw error;
+    }
     createWindow();
+    startupLog.stage("window");
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -135,6 +205,12 @@ if (!gotLock) {
   });
 
   app.on("before-quit", () => {
+    logQuit("before-quit");
     void host?.close();
   });
 }
+
+process.on("exit", () => {
+  logQuit("process-exit");
+  startupLog.close();
+});
