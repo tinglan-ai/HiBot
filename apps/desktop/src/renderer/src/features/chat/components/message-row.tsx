@@ -30,8 +30,22 @@ export function MessageRow({
   const isUser = message.role === "user";
   const text = messageText(message);
   const reasoning = messageReasoning(message);
-  // 虚拟列表靠这个属性把 DOM 节点映射回消息 id 采集高度
-  const vrow = { "data-vrow-id": message.id, "aria-posinset": posInSet, "aria-setsize": setSize };
+  /**
+   * 虚拟列表靠 data-vrow-id 把 DOM 节点映射回消息 id 采集高度；
+   * aria-posinset / aria-setsize 告诉读屏这条在**整个会话**里是第几条、共几条。
+   *
+   * role="article" 是必须显式给的，不能指望 <li> 的隐式 listitem：
+   * 列表容器是 <ul role="log">，Chromium 在非 list 容器里的 <li> 会映射成 role="none"
+   * 并从无障碍树里剔除（实测 CDP AX 树里每个 .msg 都是 role=none / ignored=true）。
+   * 那样一来 posinset/setsize 挂在一个不存在的节点上，读屏根本读不到。
+   * article 支持 aria-posinset / aria-setsize，也是"日志里的一条消息"的惯用角色。
+   */
+  const vrow = {
+    "data-vrow-id": message.id,
+    role: "article",
+    "aria-posinset": posInSet,
+    "aria-setsize": setSize,
+  };
 
   // 系统提示不是谁说的话：居中的浅色一行，不能显示"你/角色"标签
   if (message.role === "system") {

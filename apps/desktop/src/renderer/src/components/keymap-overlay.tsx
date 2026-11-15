@@ -43,6 +43,8 @@ export const KEYMAP_GROUPS: readonly KeymapGroup[] = [
       { label: "唤起同事候选（群里打一个 @）", shortcuts: ["@"] },
       { label: "在候选里上下移动", shortcuts: ["ArrowUp", "ArrowDown"] },
       { label: "选中候选 / 收起候选", shortcuts: ["Enter", "Esc"] },
+      // 虚拟化之后屏外的消息不在 DOM 里，原生 Home/End 到不了首尾，只能靠这两个键
+      { label: "滚到这段对话的开头 / 结尾", shortcuts: ["Ctrl+Home", "Ctrl+End"] },
     ],
   },
   {

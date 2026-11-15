@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { computeWindow, DEFAULT_ROW_HEIGHT, type WindowRange } from "../lib/virtual-window.js";
+import { ROW_HEIGHT_CACHE_LIMIT, RowHeightCache } from "../lib/row-height-cache.js";
 
 /**
  * 消息列表虚拟滚动的胶水层。
@@ -45,6 +46,13 @@ export interface UseVirtualListOptions {
   gap?: number;
   /** 是否贴着底：测量改变总高后要重新贴住，否则最后一行会被顶出视口 */
   stickToBottomRef?: RefObject<boolean>;
+  /**
+   * 测量表最多记多少行，默认 ROW_HEIGHT_CACHE_LIMIT。
+   *
+   * 表按消息 id 记忆、切会话不清（id 全局唯一，切回来不必重量），
+   * 所以必须有上限，否则切几十个长会话后它只增不减。见 lib/row-height-cache.ts。
+   */
+  cacheLimit?: number;
 }
 
 export interface VirtualList {
@@ -68,7 +76,14 @@ const EMPTY_RANGE: WindowRange = { start: 0, end: 0, paddingTop: 0, paddingBotto
 const ANCHOR_MAX_PASSES = 6;
 
 export function useVirtualList(options: UseVirtualListOptions): VirtualList {
-  const { ids, scrollRef, overscan = 6, estimate = DEFAULT_ROW_HEIGHT, stickToBottomRef } = options;
+  const {
+    ids,
+    scrollRef,
+    overscan = 6,
+    estimate = DEFAULT_ROW_HEIGHT,
+    stickToBottomRef,
+    cacheLimit = ROW_HEIGHT_CACHE_LIMIT,
+  } = options;
   const gap = options.gap ?? THREAD_GAP;
 
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -80,7 +95,12 @@ export function useVirtualList(options: UseVirtualListOptions): VirtualList {
   const [viewportHeight, setViewportHeight] = useState(0);
   /** 测量表变了就 +1，逼高度数组与窗口重算 */
   const [version, setVersion] = useState(0);
-  const heightsRef = useRef<Map<string, number>>(new Map());
+  /**
+   * 行高测量表。用 LRU 而不是裸 Map：它按 id 记忆、切会话不清，
+   * 没有上限时切换很多长会话后只增不减（见 lib/row-height-cache.ts 的说明）。
+   * 只建一次：换实例等于丢掉所有已测高度。
+   */
+  const heightsRef = useRef<RowHeightCache>(new RowHeightCache(cacheLimit));
   const idsRef = useRef<readonly string[]>(ids);
   const observedRef = useRef<Map<Element, string>>(new Map());
   const observerRef = useRef<ResizeObserver | null>(null);
@@ -95,6 +115,18 @@ export function useVirtualList(options: UseVirtualListOptions): VirtualList {
    * 只比数值不比标志位：标志位在没有真正产生 scroll 事件时会残留，反而把用户的第一次滚动误判成自己的。
    */
   const selfScrollTopRef = useRef<number | null>(null);
+  /**
+   * "要贴到底"的意图还没落实。
+   *
+   * scrollToEnd 同步写的那次 scrollTop 会被浏览器按旧窗口的总高夹住（见那里的说明），
+   * 所以置上这个标志，在窗口真的挪到末尾之后的那次提交里再贴一次。
+   *
+   * 它是**粘住**的，不是"贴一次就清"：末尾那几行的真实高度是分批测出来的，
+   * 每测出一批总高就长一点，贴一次会在底部留下几十像素空白（实测 118px 且不再收敛）。
+   * 只有两种情况清掉：用户自己滚了（他要停在原处，不是被拽到底）、
+   * 或者调用方显式滚到了某个位置（scrollTo，比如切会话恢复位置）。
+   */
+  const pendingEndRef = useRef(false);
 
   idsRef.current = ids;
   const indexById = useMemo(() => {
@@ -151,6 +183,8 @@ export function useVirtualList(options: UseVirtualListOptions): VirtualList {
       el.scrollTop = offset;
       // 记下夹过之后的值（浏览器会按内容高度夹一次），它才是"自己造成的那次滚动"
       selfScrollTopRef.current = el.scrollTop;
+      // 显式滚到某处 = 放弃贴底意图，否则下一次提交会把这次定位顶掉
+      pendingEndRef.current = false;
       syncScroll();
     },
     [scrollRef, syncScroll],
@@ -169,6 +203,16 @@ export function useVirtualList(options: UseVirtualListOptions): VirtualList {
     setListScrollTop(Number.POSITIVE_INFINITY);
     el.scrollTop = el.scrollHeight;
     selfScrollTopRef.current = el.scrollTop;
+    /**
+     * 上面那一行**贴不准**，还要在提交后补一次，见 pendingEndRef。
+     *
+     * 写 scrollTop = scrollHeight 是同步的，浏览器立刻按**当前**（旧窗口的）scrollHeight
+     * 夹一次；而窗口要到下一次提交才挪到末尾，那时总高变小了，于是停在"旧最大滚动位置"，
+     * 距底还差一截。实测从列表顶部按 Ctrl+End 会留 280px，而且再也不会自己收敛——
+     * 用户看到的是"已经到底了，但底下还有一片空白"。补的那一次在窗口挪到末尾之后执行，
+     * 那时 scrollHeight 才是最终值。
+     */
+    pendingEndRef.current = true;
     syncScroll();
   }, [scrollRef, syncScroll]);
 
@@ -350,6 +394,21 @@ export function useVirtualList(options: UseVirtualListOptions): VirtualList {
       setListScrollTop(next);
     }
 
+    /**
+     * 2.5) 落实"贴到底"的意图。
+     *
+     * 必须放在这里而不是 scrollToEnd 里：窗口是在**这次提交**才挪到末尾的，
+     * 只有现在的 scrollHeight 才是最终值。用 scrollTop = scrollHeight 而不是
+     * scrollTop += gap——浏览器自己会夹到最大滚动位置，多算一次反而可能因为
+     * 又一次测量变化而差几像素。
+     */
+    if (pendingEndRef.current) {
+      el.scrollTop = el.scrollHeight;
+      selfScrollTopRef.current = el.scrollTop;
+      scrollTopRef.current = el.scrollTop - listOffsetRef.current;
+      setListScrollTop(scrollTopRef.current);
+    }
+
     // 3) 锚点纠偏：按 DOM 实测位置把目标行放回它该在的地方
     const pending = pendingAnchorRef.current;
     if (pending === null) return;
@@ -380,9 +439,10 @@ export function useVirtualList(options: UseVirtualListOptions): VirtualList {
         // 自己写进去的那一次，不算用户滚动
         selfScrollTopRef.current = null;
       } else {
-        // 用户真的动了：正在逼近的锚点立刻作废，别把人拽回去
+        // 用户真的动了：正在逼近的锚点立刻作废，别把人拽回去；待贴底的意图也一起作废
         selfScrollTopRef.current = null;
         pendingAnchorRef.current = null;
+        pendingEndRef.current = false;
       }
       syncScroll();
     };

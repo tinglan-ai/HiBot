@@ -623,11 +623,36 @@ export function App(): React.JSX.Element {
         openSessions(true);
         return;
       }
+      /**
+       * Ctrl+Home / Ctrl+End：滚到这段对话的头 / 尾。
+       *
+       * 虚拟化之后"屏外的消息根本不在 DOM 里"，浏览器的原生 Home/End 只能到**已渲染**的那几十行，
+       * 键盘用户于是没法只靠键盘走完整个会话——鼠标拖滚动条可以，键盘不行。
+       * 这两个键把"头"和"尾"映射到列表的首尾（尾用 scrollToEnd，它会把窗口同步挪过去，
+       * 不会先画一帧底部空白）。
+       *
+       * 焦点在输入框里时**不拦**：Ctrl+Home/Ctrl+End 在那儿是"光标到开头/结尾"，
+       * 是用户在编辑草稿时真要用的原生行为，抢走等于把正在打的字弄乱。
+       */
+      if (!context.editable) {
+        const toTop = parseShortcut("Ctrl+Home");
+        const toEnd = parseShortcut("Ctrl+End");
+        if (toTop !== null && matches(event, toTop, context)) {
+          event.preventDefault();
+          scrollTo(0);
+          return;
+        }
+        if (toEnd !== null && matches(event, toEnd, context)) {
+          event.preventDefault();
+          scrollToEnd();
+          return;
+        }
+      }
     }
 
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [keymapOpen, openSessions]);
+  }, [keymapOpen, openSessions, scrollTo, scrollToEnd]);
 
   /** 从通知点进来：聚焦由 hook 负责，这里只管把「需要你」打开并拉最新待办 */
   const openApprovalsFromNotification = useCallback(() => {
@@ -838,9 +863,8 @@ export function App(): React.JSX.Element {
   // 错误条也在滚动区里：它出现时同样要贴底，否则用户看到"什么都没发生"
   useEffect(() => {
     if (state.error === null) return;
-    const el = scrollRef.current;
-    if (el !== null && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
-  }, [state.error]);
+    if (stickToBottomRef.current) scrollToEnd();
+  }, [state.error, scrollToEnd]);
 
   /** 滚动时更新贴底状态与每会话位置；高频事件只写 ref，setState 仅在布尔变化时发生 */
   const handleScroll = useCallback(() => {
@@ -853,16 +877,21 @@ export function App(): React.JSX.Element {
     if (sid !== null) scrollMemoryRef.current.set(sid, { scrollTop: el.scrollTop, atBottom });
   }, [state.messages.length]);
 
-  /** 回到底部并恢复自动跟随 */
+  /**
+   * 回到底部并恢复自动跟随。
+   *
+   * 走 scrollToEnd 而不是直接写 el.scrollTop：虚拟窗口要同步挪到末尾，
+   * 而且那次同步写会被浏览器按旧窗口的总高夹住（见 use-virtual-list 里 pendingEndRef 的说明）。
+   * 从顶部点这个按钮，直接写会留几百像素空白且不再收敛。
+   */
   const jumpToLatest = useCallback(() => {
-    const el = scrollRef.current;
-    if (el === null) return;
-    el.scrollTop = el.scrollHeight;
+    scrollToEnd();
     stickToBottomRef.current = true;
     setShowJumpToLatest(false);
+    const el = scrollRef.current;
     const sid = activeSessionRef.current;
-    if (sid !== null) scrollMemoryRef.current.set(sid, { scrollTop: el.scrollTop, atBottom: true });
-  }, []);
+    if (sid !== null && el !== null) scrollMemoryRef.current.set(sid, { scrollTop: el.scrollTop, atBottom: true });
+  }, [scrollToEnd]);
 
   /**
    * 加载更早一页。
