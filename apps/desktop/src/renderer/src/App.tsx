@@ -36,6 +36,7 @@ import {
   PANEL_PRELOAD,
   type PanelKey,
 } from "./components/lazy-panels.js";
+import { CommandPaletteHost } from "./features/command/command-palette-host.js";
 import { OnboardingWizard } from "./features/onboarding/onboarding-wizard.js";
 import {
   normalizeResume,
@@ -793,7 +794,6 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     const platform = platformOf(window.hibot.platform);
     const openKeymap = parseShortcut("Ctrl+/");
-    const openSearch = parseShortcut("Ctrl+K");
 
     function onKey(event: KeyboardEvent): void {
       // 输入法组词时的按键属于候选词，不能当快捷键
@@ -813,12 +813,8 @@ export function App(): React.JSX.Element {
         setKeymapOpen(!keymapOpen);
         return;
       }
-      // 已有浮层开着时不抢 Ctrl+K：那时候用户要的是面板里的搜索框，不是再开一层
-      if (openSearch !== null && matches(event, openSearch, context) && !overlayOpenRef.current) {
-        event.preventDefault();
-        openSessions(true);
-        return;
-      }
+      // Ctrl+K 不在这里：它归 <CommandPaletteHost> 管（命令面板 / 「对话」搜索的入口）。
+      // 两个地方各挂一份 = 一次按键开两层，谁先谁后取决于监听顺序，这种 bug 极难复现。
       /**
        * Ctrl+Home / Ctrl+End：滚到这段对话的头 / 尾。
        *
@@ -848,7 +844,7 @@ export function App(): React.JSX.Element {
 
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [keymapOpen, openSessions, scrollTo, scrollToEnd]);
+  }, [keymapOpen, scrollTo, scrollToEnd]);
 
   /** 从通知点进来：聚焦由 hook 负责，这里只管把「需要你」打开并拉最新待办 */
   const openApprovalsFromNotification = useCallback(() => {
@@ -2163,6 +2159,26 @@ export function App(): React.JSX.Element {
           <LazyKeymapOverlay platform={platformOf(window.hibot.platform)} onClose={() => setKeymapOpen(false)} />
         </PanelBoundary>
       ) : null}
+
+      {/*
+        命令面板宿主（Ctrl+K）。打开状态与键位都在它自己里，App 只给动作——
+        面板内容会随"能做什么"一直长，把它塞进 App 会让这个文件继续膨胀。
+      */}
+      <CommandPaletteHost
+        agents={agents}
+        currentAgentId={currentAgentId}
+        onSelectAgent={(agent) => void selectAgent(agent)}
+        onOpenSessions={() => openSessions(true)}
+        onNewSession={() => void newSession()}
+        onOpenApprovals={() => {
+          void refreshApprovals();
+          openPanel("approvals", () => setApprovalsOpen(true));
+        }}
+        onOpenTasks={() => openPanel("tasks", () => setTasksOpen(true))}
+        onOpenSettings={() => openPanel("settings", () => setSettingsOpen(true))}
+        onOpenKeymap={() => setKeymapOpen(true)}
+        onNewBot={() => openPanel("botForm", () => setBotFormTarget({ mode: "create" }))}
+      />
 
       {settingsOpen ? (
         <PanelBoundary>

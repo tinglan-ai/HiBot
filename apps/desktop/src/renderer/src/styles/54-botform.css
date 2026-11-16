@@ -1,0 +1,10 @@
+/* 54-botform.css —— Bot 表单弹层
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ---------- Bot 表单弹层（新建 / 设置，复用 .settings 的遮罩与面板） ---------- */
+/* 人格 textarea 加四排模板按钮，420px 会挤成两行一个字，宽一点读得下去 */
+.settings__panel--wide {
+  max-width: 520px;
+}
+

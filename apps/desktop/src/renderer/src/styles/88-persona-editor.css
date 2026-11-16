@@ -1,0 +1,92 @@
+/* 88-persona-editor.css —— 人格编辑器两个视图
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ---------- 人格编辑器（分项 / Markdown 两个视图） ---------- */
+.persona-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.persona-editor__views {
+  display: flex;
+  gap: var(--space-1);
+}
+
+/* 当前视图要有"按下去"的样子：两个 ghost 按钮并排，光看颜色分不出选了哪个 */
+.persona-editor__views .btn--on {
+  border-color: var(--brand-500);
+  background: var(--color-hover);
+  color: var(--color-text-primary);
+}
+
+.persona-editor__fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* 四栏都是小字段，不再额外套一层 settings__field 的内边距 */
+.persona-editor__fields .settings__field {
+  margin: 0;
+}
+
+/*
+ * 四栏约两行就够：沿用 88px 的通用高度会把"人格"这一组拉成两屏，
+ * 用户想改一句话得先滚过三块空白。
+ */
+.persona-editor__fields .settings__textarea {
+  min-height: 56px;
+}
+
+.persona-editor__extra {
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.persona-editor__extra pre {
+  margin: var(--space-2) 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.persona-editor__diff {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: var(--text-xs);
+}
+
+.persona-editor__diff ul {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 200px;
+  overflow: auto;
+}
+
+.persona-diff-line {
+  display: flex;
+  gap: var(--space-2);
+  padding: 1px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 加/删用语义色，但只染前景：整行铺红绿底会让一段短文字变成一块色斑 */
+.persona-diff-line--add {
+  color: var(--color-ok-fg);
+}
+
+.persona-diff-line--del {
+  color: var(--color-bad-fg);
+}
+
+

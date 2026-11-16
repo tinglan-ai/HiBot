@@ -1,0 +1,60 @@
+/* 68-persona-history.css —— 人格历史
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ---------- 人格历史 ---------- */
+/* 20 版全展开会把保存按钮顶出可视区，面板本来就滚，这一段自己再限个高更好找 */
+.persona-history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 176px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.persona-version {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.persona-version__time {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 摘要吃掉剩余宽度并省略：一版人格几千字，列表里只留一行的辨认位 */
+.persona-version__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.persona-version__current {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--brand-500) 16%, transparent);
+  color: var(--color-brand-solid);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+.persona-version .btn--sm {
+  flex: 0 0 auto;
+}
+
+

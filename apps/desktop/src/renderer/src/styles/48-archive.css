@@ -1,0 +1,47 @@
+/* 48-archive.css —— 归档确认层与「已归档」弹层
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ---------- 归档确认层与「已归档」弹层 ---------- */
+/* 确认层只有一两句话，380px 就够；窄一点反而更像"一个需要回答的问题" */
+.settings__panel--confirm {
+  max-width: 380px;
+}
+
+.settings__panel--archived {
+  max-width: 520px;
+}
+
+.archived {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.archived__emoji {
+  flex: 0 0 auto;
+  font-size: var(--text-md);
+  line-height: 1;
+}
+
+.archived__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archived__meta {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+

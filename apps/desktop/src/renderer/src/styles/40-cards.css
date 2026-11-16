@@ -1,0 +1,259 @@
+/* 40-cards.css —— 工具卡与审批卡
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ---------- 工具卡与审批卡 ---------- */
+:root {
+  /* "需要你"语义色：琥珀。与 danger（H=25）相距 40°，与 brand（H=310）相距 50°，不会看混 */
+  --color-warn-bg: #fdf3e3;
+  --color-warn-fg: #8a5a12;
+  --color-warn-line: #e8b96b;
+}
+
+[data-theme="dark"] {
+  --color-warn-bg: #33260f;
+  --color-warn-fg: #f0c078;
+  --color-warn-line: #6b4c1d;
+}
+
+.tool {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--n-200);
+  padding: var(--space-2) var(--space-3);
+  margin: var(--space-2) 0;
+  font-size: var(--text-xs);
+}
+
+.tool__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.tool__name {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  color: var(--color-text-primary);
+}
+
+.tool__status {
+  color: var(--color-text-tertiary);
+}
+
+.tool--ok .tool__status { color: var(--color-ok-fg); }
+.tool--error .tool__status { color: var(--color-bad-fg); }
+.tool--denied .tool__status { color: var(--color-warn-fg); }
+.tool--running .tool__status { color: var(--color-brand-solid); }
+
+.tool__args {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+
+.tool__summary {
+  margin-top: var(--space-1);
+  color: var(--color-text-tertiary);
+}
+
+.approvals {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+  /* 一轮里连调几个工具会同时挂几张审批卡；不给上限会把输入框顶出窗口 */
+  max-height: 40vh;
+  overflow-y: auto;
+  flex: 0 1 auto;
+}
+
+/* 与消息流同宽：审批卡是对话的一部分，不该横跨整个窗口 */
+.approval {
+  width: 100%;
+  max-width: 760px;
+  box-sizing: border-box;
+  border: 1px solid var(--color-warn-line);
+  background: var(--color-warn-bg);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3) var(--space-4);
+}
+
+.approval__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 600;
+  color: var(--color-warn-fg);
+  margin-bottom: var(--space-1);
+}
+
+.approval__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-warn-fg);
+  animation: approval-blink 1.6s var(--ease-out-quint) infinite;
+}
+
+@keyframes approval-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.approval__desc {
+  color: var(--color-text-primary);
+  word-break: break-all;
+}
+
+.approval__reason {
+  margin-top: var(--space-1);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* 挂起标记：中性灰，不是告警——它只是"停住了"，没有出错 */
+.approval__suspended {
+  display: inline-block;
+  margin-top: var(--space-1);
+  padding: 1px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* 影响面：用户点允许前最该读的一行。高风险用坏色，并配文字标签（不只靠颜色） */
+.approval__impact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.approval__impact--high {
+  color: var(--color-bad-fg);
+}
+
+.approval__risk {
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+  font-weight: 600;
+}
+
+/* 目标路径一行：等宽字体 + 可复制；长路径换行而不是撑破卡片 */
+.approval__target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.approval__target-label {
+  color: var(--color-text-tertiary);
+}
+
+.approval__target-path {
+  min-width: 0;
+  flex: 1 1 240px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg, var(--n-200));
+  color: var(--color-text-primary);
+  word-break: break-all;
+}
+
+.approval__copy-status {
+  color: var(--color-text-tertiary);
+}
+
+.approval__copy-status--bad {
+  color: var(--color-bad-fg);
+}
+
+/* 续跑失败：这条操作没执行，必须比普通说明更醒目 */
+.approval__resume-error,
+.history__resume-error {
+  margin-top: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}
+
+/* 嵌在审批中心待办行里：外框由 .pending 提供，卡片自己不再画一层 */
+.approval--embedded {
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.approval__args {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.approval__args pre {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2);
+  background: var(--code-bg, var(--n-200));
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.approval__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  justify-content: flex-end;
+}
+
+/*
+ * 次要按钮的悬停填充。中性色阶（--n-*）不随主题翻转，暗色下直接拿 --n-200 会得到
+ * 近白底配近白字，所以单开一个语义 token 让两种主题各给各的。
+ */
+:root { --color-hover: var(--n-200); }
+[data-theme="dark"] { --color-hover: var(--n-800); }
+
+/*
+ * 次要按钮。.btn 的基础样式是 border: none，所以这里必须把 border 整个写出来——
+ * 只改 border-color 不会产生边框，按钮会看起来像一段纯文字（这条已经踩过一次）。
+ */
+.btn--ghost {
+  background: transparent;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+.btn--ghost:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+/* 审批卡里的次要按钮用警示色，和卡片本身同一个语义 */
+.approval .btn--ghost {
+  border-color: var(--color-warn-line);
+  color: var(--color-warn-fg);
+}
+
+.approval .btn--ghost:hover:not(:disabled) {
+  background: rgb(232 185 107 / 0.18);
+}
+

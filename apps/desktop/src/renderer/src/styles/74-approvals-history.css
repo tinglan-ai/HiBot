@@ -1,0 +1,100 @@
+/* 74-approvals-history.css —— 已处理的审批
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ---------- 已处理的审批 ---------- */
+.history {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.history__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.history__time {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 「谁想干的」靠右：一眼能把"谁"和"什么时候"分开，不会读成一长串 */
+.history__bot {
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.history__desc {
+  margin-top: var(--space-1);
+  color: var(--color-text-primary);
+  word-break: break-all;
+}
+
+.history__reason {
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.history__args {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.history__args pre {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2);
+  max-height: 140px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg, var(--n-200));
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/*
+ * 状态徽标：和 .pill 同一档尺寸，语气色直接复用语义 token，
+ * 暗色主题下自动跟着 --color-*-bg/fg 翻转，不用为浅色底单独调一版。
+ */
+.history-status {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.history-status--ok { background: var(--color-ok-bg); color: var(--color-ok-fg); }
+.history-status--bad { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+.history-status--warn { background: var(--color-warn-bg); color: var(--color-warn-fg); }
+
+
+/* 编辑弹层里的"会丢掉未保存修改"确认条：用警示底色，和普通状态行区分开 */
+.bot-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+  font-size: var(--text-sm);
+}
+
+.bot-confirm__actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+

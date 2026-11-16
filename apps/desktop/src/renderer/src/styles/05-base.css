@@ -1,0 +1,147 @@
+/* 05-base.css —— 全局重置与外壳骨架：.shell / .topbar 的容器关系
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ---------- 骨架 ---------- */
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.topbar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  height: 44px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  -webkit-app-region: drag;
+}
+
+.brand {
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--color-text-primary);
+}
+
+.topbar__left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+/*
+ * 当前 Bot 做成面包屑的后半截：左边一道分隔线，和产品名分开。
+ * 它同时是「Bot 设置」的入口，所以按按钮重置外观；顶栏整条是拖拽区，
+ * 按钮必须自己开 no-drag，否则点下去只会拖窗口。
+ */
+.topbar__bot {
+  display: inline-flex;
+  align-items: center;
+  max-width: 240px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 0 0 var(--space-3);
+  overflow: hidden;
+  border: none;
+  border-left: 1px solid var(--color-border);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: color var(--dur-fast) var(--ease-out-quint);
+}
+
+.topbar__bot > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 头像和名字在同一行，名字才是可截断的那一段 */
+.topbar__bot-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.topbar__bot-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar__bot:hover:not(:disabled) { color: var(--color-text-primary); }
+.topbar__bot:disabled { cursor: default; }
+
+.topbar__bot:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+/*
+ * 顶栏的「对话」入口：Bot 名旁边显示当前会话标题。
+ *
+ * 自己限宽 + 省略号，是总宽度不够时唯一能让步的那个：右边的「需要你」「设置」
+ * 是固定文案且必须一直在，标题却是可以截的。
+ */
+/* 两段选择器：.btn--sm 定义在文件靠后处，单写 .topbar__sessions 会被它的 28px 高度覆盖 */
+.btn.topbar__sessions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 200px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 var(--space-2);
+  -webkit-app-region: no-drag;
+}
+
+.topbar__sessions-label {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+}
+
+.topbar__sessions-title {
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  background: var(--n-200);
+  color: var(--color-text-tertiary);
+  -webkit-app-region: no-drag;
+  transition: background var(--dur-base) var(--ease-out-quint);
+}
+
+.pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.75;
+}
+
+.pill--ok { background: var(--color-ok-bg); color: var(--color-ok-fg); }
+.pill--bad { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+.pill--idle { background: var(--n-200); color: var(--color-text-tertiary); }
+

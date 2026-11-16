@@ -1,0 +1,233 @@
+/* 45-settings.css —— 设置弹层（网关列表 + 字段）
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ---------- 设置弹层 ---------- */
+:root {
+  /* 层级取设计系统 §2.8 的档位，组件里不写裸 z-index */
+  --z-overlay: 40;
+  --z-dialog: 50;
+  /* 遮罩 40%（设计系统 §4 Dialog）：从 --n-1000 调透明度，不另挑一个颜色 */
+  --color-scrim: color-mix(in srgb, var(--n-1000) 40%, transparent);
+  --shadow-panel: 0 16px 40px -12px color-mix(in srgb, var(--n-1000) 20%, transparent);
+}
+
+.topbar__actions {
+  display: flex;
+  /* 不参与压缩：左边涨出一个长会话标题时，这里三个按钮不能被挤成半个 */
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-2);
+  /* 顶栏整条是拖拽区，按钮得自己开口，否则点下去只会拖窗口 */
+  -webkit-app-region: no-drag;
+}
+
+/* 顶栏只有 44px 高，标准 40px 按钮塞进去会顶格 */
+.btn--sm {
+  height: 28px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+}
+
+.settings {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 四周留边：窄窗口下输入框不会被顶到屏幕外 */
+  padding: var(--space-6);
+  background: var(--color-scrim);
+  animation: settings-fade var(--dur-base) var(--ease-out-quint);
+}
+
+.settings__panel {
+  position: relative;
+  z-index: var(--z-dialog);
+  width: 100%;
+  max-width: 420px;
+  max-height: 100%;
+  overflow-y: auto;
+  padding: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-panel);
+  animation: settings-rise var(--dur-base) var(--ease-out-quint);
+}
+
+/*
+ * 懒加载面板的占位（Suspense fallback）。
+ *
+ * 尺寸刻意与真实面板一致：420px 宽、同样的内边距与圆角。面板真正挂上来时
+ * 遮罩和面板的几何位置不变，只有内容从「打开中…」换成表单——布局不跳一下，
+ * 用户不会觉得"点开之后界面抖了"。
+ *
+ * 不播 settings-fade / settings-rise：真正的面板挂上来时会再播一次，
+ * 连着播两遍看起来像闪了一下。占位只负责"我已经收到你的点击了"。
+ */
+.settings--loading {
+  animation: none;
+}
+
+.settings__panel--loading {
+  animation: none;
+  /* 与 .settings__panel 的 max-width 一致，且给一个最小高度，避免先出现一条细线再撑开 */
+  max-width: 420px;
+  min-height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@keyframes settings-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes settings-rise {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+
+.settings__title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.settings__intro {
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  color: var(--color-text-tertiary);
+}
+
+/* 输入框、按钮全在正常流里：面板再长也是自己滚，不会盖住自己的字段 */
+.settings__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+
+.settings__label {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+/* 模型名输入与「获取模型列表」并排：按钮是给这个输入框服务的，离远了看不出关系 */
+.settings__field-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings__field-row .settings__input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings__input {
+  height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
+}
+
+.settings__input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.settings__input:focus-visible {
+  border-color: var(--brand-500);
+  /* 与输入区同一圈焦点环；用 brand-500 调出来，不写死 rgb */
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-500) 18%, transparent);
+}
+
+.settings__error {
+  font-size: var(--text-xs);
+  color: var(--color-bad-fg);
+}
+
+.settings__hint {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+/*
+ * 勾选框一类的字段：方块在左、说明在右。
+ * .settings__field 是纵向 flex，这里改成横向，否则勾选框会单独占一行。
+ */
+.settings__field--check {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.settings__checkbox {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--color-brand-solid);
+  cursor: pointer;
+}
+
+/*
+ * 原生勾选框在暗色主题下默认是一块亮白：浏览器不给它跟随 color-scheme 之外的配色，
+ * 用 accent-color 定色之后再把边框收一下，暗色下不会刺眼。
+ */
+[data-theme="dark"] .settings__checkbox {
+  color-scheme: dark;
+}
+
+.settings__checkbox:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.settings__status {
+  /* 常驻一行高度：出提示时面板不跳 */
+  min-height: 20px;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.settings__status--ok { color: var(--color-ok-fg); }
+.settings__status--bad { color: var(--color-bad-fg); }
+
+.settings__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  /*
+   * 按钮固定在面板底部：Bot 设置比一屏高（名字/头像/档位/人格/历史），
+   * 保存按钮跟着内容滚到底意味着"改完找不到保存"。
+   * 负 margin + 等量 padding 让它盖住面板底边，滚动内容不会从下面透出来。
+   */
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-bottom: var(--space-5);
+  margin-bottom: calc(-1 * var(--space-5));
+  background: var(--color-surface);
+  /* 动作条里的状态行吃掉剩余宽度：按钮永远靠右，长提示自己换行 */
+  align-items: center;
+}
+
+.settings__actions .settings__status {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+}
+

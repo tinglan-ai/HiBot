@@ -1,0 +1,244 @@
+/* 80-tasks.css —— 后台任务面板
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ---------- 后台任务面板 ---------- */
+.settings__panel--jobs {
+  max-width: 680px;
+}
+
+.jobs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.job {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+}
+
+.job__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.job__status {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+}
+
+.job__status--running { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+.job__status--done { background: var(--color-ok-bg); color: var(--color-ok-fg); }
+.job__status--failed { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+.job__status--killed { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+.job__status--interrupted { background: var(--color-hover); color: var(--color-text-secondary); }
+
+/* 命令可能上千字：一行省略，完整内容放 title，别把列表撑爆 */
+.job__command {
+  display: block;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.job__meta {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.job__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: 2px;
+}
+
+.job__group {
+  margin-top: var(--space-3);
+}
+
+.job__group-title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.job__group-empty {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.job__detail {
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--color-border);
+}
+
+.job__section-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 var(--space-1);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.job__timeline {
+  margin: 0;
+  padding-left: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.job__timeline li {
+  margin: 2px 0;
+}
+
+.job__timeline-label {
+  display: inline-block;
+  min-width: 3em;
+  color: var(--color-text-tertiary);
+}
+
+.job__copy {
+  margin-left: auto;
+}
+
+.job__command-full {
+  max-height: 96px;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.job__note {
+  margin-bottom: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.job__output-wrap {
+  margin-top: var(--space-3);
+}
+
+.job__output-head {
+  margin-bottom: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.job__output {
+  max-height: 220px;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 后台任务的数字徽标和「需要你」同款：按钮自己开定位，徽标才贴得住 */
+.topbar__jobs {
+  position: relative;
+}
+
+/* 群聊：顶栏人数、面板里的成员多选、会话行的人数标记 */
+.topbar__group {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.session-row__group {
+  margin-left: 6px;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.group-members {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 12px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.group-members__host,
+.group-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+
+/* 主 Bot 不是"可选之一"，虚线框区分一下 */
+.group-members__host {
+  border-style: dashed;
+}
+
+.group-member {
+  cursor: pointer;
+}
+
+.group-member:hover {
+  background: var(--color-hover);
+}
+
+.group-member input {
+  margin: 0;
+}
+
+.group-member__emoji,
+.group-members__emoji {
+  font-size: 16px;
+}
+
+.group-members__tag {
+  margin-left: auto;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+

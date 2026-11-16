@@ -1,0 +1,256 @@
+/* 90-onboarding.css —— 启动向导
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ============================================================
+   反馈三态（HIB-052）：空态 / 错误态 / 骨架屏
+   依据：docs-internal/20-前端/06-空态与错误态约定
+   三者的视觉必须能一眼分开：空态是"这里还没有东西"（中性灰），
+   错误态是"出事了"（红），骨架屏是"正在来"（灰条动画）。
+   把失败画成空白，用户会以为数据真的没了——这正是这三个组件要防的事。
+   ============================================================ */
+.feedback {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  text-align: center;
+}
+
+/* 空态用极淡底：它在正常流里占位，不能像错误那样抢注意力 */
+.feedback--empty {
+  background: transparent;
+  border: 1px dashed var(--color-border);
+}
+
+.feedback--error {
+  background: var(--color-bad-bg);
+  border: 1px solid var(--color-bad-fg);
+  text-align: left;
+}
+
+.feedback__title {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.feedback--error .feedback__title {
+  color: var(--color-bad-fg);
+}
+
+.feedback__hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 18px;
+  color: var(--color-text-tertiary);
+}
+
+/* 原始错误原因：允许换行与超长 token 折断，别把面板撑出横向滚动 */
+.feedback__detail {
+  word-break: break-word;
+}
+
+.feedback__action {
+  align-self: center;
+}
+
+.feedback--error .feedback__action {
+  align-self: flex-start;
+}
+
+/* 骨架条：只动 opacity，不触发布局。行数由调用方按真实内容给 */
+.feedback--skeleton {
+  padding: var(--space-2) 0;
+}
+
+.feedback__bone {
+  display: block;
+  height: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-border);
+  animation: feedback-bone 1.2s var(--ease-out-quint) infinite;
+}
+
+.feedback__bone:nth-child(2n) { width: 72%; }
+.feedback__bone:nth-child(3n) { width: 88%; }
+
+@keyframes feedback-bone {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+/* ---------- 启动向导（HIB-053） ---------- */
+.onboarding {
+  position: fixed;
+  inset: 0;
+  /* 比设置面板高一层：向导里可能反过来需要开设置，不能反过来被它压住 */
+  z-index: var(--z-dialog);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+  background: var(--color-bg);
+  animation: settings-fade var(--dur-base) var(--ease-out-quint);
+}
+
+.onboarding__card {
+  width: 100%;
+  max-width: 520px;
+  max-height: 100%;
+  overflow-y: auto;
+  padding: var(--space-6);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-panel);
+  animation: settings-rise var(--dur-base) var(--ease-out-quint);
+}
+
+.onboarding__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+
+.onboarding__brand {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.onboarding__steps {
+  display: flex;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.onboarding__step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.onboarding__step-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border);
+  font-size: var(--text-xs);
+}
+
+.onboarding__step--current {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.onboarding__step--current .onboarding__step-dot {
+  border-color: var(--color-brand-solid);
+  background: var(--color-brand-solid);
+  color: var(--n-0);
+}
+
+.onboarding__step--done {
+  color: var(--color-text-secondary);
+}
+
+.onboarding__step--done .onboarding__step-dot {
+  border-color: var(--color-brand-solid);
+  color: var(--color-brand-solid);
+}
+
+.onboarding__body {
+  display: flex;
+  flex-direction: column;
+}
+
+.onboarding__title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.onboarding__hint {
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  color: var(--color-text-tertiary);
+}
+
+.onboarding__hint--foot {
+  margin: var(--space-2) 0 0;
+}
+
+.onboarding__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+
+.onboarding__preview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.onboarding__persona {
+  /* 人格框和设置面板里那个一致：两处手感不同，用户会以为其中一个是坏的 */
+  min-height: 96px;
+}
+
+/* 第三步的示例句：整块可点，视觉上要像个"能按的东西"而不是一段说明 */
+.onboarding__example {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out-quint);
+}
+
+.onboarding__example:hover:not(:disabled) {
+  border-color: var(--color-brand-solid);
+}
+
+.onboarding__example:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.onboarding__example:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.onboarding__example-text {
+  font-size: var(--text-base);
+  color: var(--color-text-primary);
+}
+
+.onboarding__example-hint {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+

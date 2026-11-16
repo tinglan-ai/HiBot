@@ -1,0 +1,172 @@
+/* 66-avatar-crop.css —— 上传头像的圆形裁剪
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ---------- 上传头像的圆形裁剪 ---------- */
+.settings__panel--avatar {
+  max-width: 380px;
+}
+
+.avatar-crop__file {
+  display: none;
+}
+
+.avatar-crop__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+/* 预览框就是最终圆形：overflow:hidden + 圆角，用户看到的边界就是 canvas clip 的边界 */
+.avatar-crop__viewport {
+  position: relative;
+  width: 280px;
+  height: 280px;
+  max-width: 100%;
+  margin: 0 auto var(--space-3);
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-bg);
+  cursor: grab;
+  touch-action: none;
+}
+
+.avatar-crop__viewport:active {
+  cursor: grabbing;
+}
+
+.avatar-crop__image {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+}
+
+.avatar-crop__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.avatar-crop__slider {
+  flex: 1;
+  accent-color: var(--color-brand-solid);
+}
+
+.avatar-crop__rechoose {
+  margin-bottom: var(--space-2);
+}
+
+.bot-emoji {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.bot-emoji__option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: var(--text-md);
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint);
+}
+
+.bot-emoji__option:hover {
+  background: var(--color-hover);
+}
+
+.bot-emoji__option:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.bot-emoji__option--active {
+  border-color: var(--color-brand-solid);
+  background: color-mix(in srgb, var(--brand-500) 14%, transparent);
+}
+
+.bot-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+
+/* .settings__input 定了 36px 高，textarea 要自己放开并允许竖向拖拽 */
+.settings__textarea {
+  height: auto;
+  min-height: 88px;
+  padding: var(--space-2) var(--space-3);
+  line-height: 20px;
+  resize: vertical;
+}
+
+/*
+ * 权限档位三选一。
+ * 选中态复用左栏那套"品牌浅染 + 同色描边"而不是整块实色：暗色下 --brand-600 偏亮，
+ * 白字压在实色底上反而更难读；浅染 + 描边在两种主题下都只是换明度。
+ */
+.bot-tier {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.bot-tier__option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint);
+}
+
+.bot-tier__option:hover {
+  background: var(--color-hover);
+}
+
+.bot-tier__option:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.bot-tier__option--active {
+  border-color: var(--color-brand-solid);
+  background: color-mix(in srgb, var(--brand-500) 14%, transparent);
+}
+
+.bot-tier__label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.bot-tier__option--active .bot-tier__label {
+  color: var(--color-brand-solid);
+  font-weight: 600;
+}
+
+/* 取决于档位的后果必须读得见：这一行是用户唯一能看到的"它会动我什么" */
+.bot-tier__hint {
+  font-size: var(--text-xs);
+  line-height: 18px;
+  color: var(--color-text-tertiary);
+}
+

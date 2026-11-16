@@ -1,0 +1,37 @@
+/* 62-avatar.css —— 头像（预设 SVG / 上传图 / emoji）
+   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
+   改顺序等于改动级联优先级，别随意调。 */
+
+/* ---------- 头像（预设 SVG / 上传图 / emoji 兜底） ---------- */
+/*
+ * 尺寸由 JSX 的 width/height 内联给：同一个组件在左栏是 18px、消息署名 16px、
+ * 表单预览 64px，写死在某一个 class 里反而要复制好几套。
+ */
+.bot-avatar {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  line-height: 1;
+  color: var(--brand-500);
+}
+
+.bot-avatar svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.bot-avatar__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.bot-avatar__emoji {
+  line-height: 1;
+}
+
