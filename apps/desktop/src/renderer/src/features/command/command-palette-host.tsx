@@ -7,6 +7,7 @@ import {
   platformOf,
   type Shortcut,
 } from "../../lib/keys.js";
+import { toggleTheme } from "../../lib/theme.js";
 import { CommandPalette } from "./command-palette.js";
 import { buildCommandGroups } from "./sources.js";
 
@@ -35,6 +36,14 @@ export interface CommandPaletteHostProps {
   onOpenSettings(): void;
   onOpenKeymap(): void;
   onNewBot(): void;
+  /**
+   * 面板开合的对外通知。
+   *
+   * App 用它把"命令面板开着"并进自己的 overlayOpenRef：那个 ref 决定
+   * Ctrl+/ 与其它全局键在这个时刻该不该响应。不通知的话，面板开着按 Ctrl+/
+   * 会在上面再叠一层速查浮层，一次 Esc 关掉两层。
+   */
+  onOpenChange?(open: boolean): void;
 }
 
 export function CommandPaletteHost(props: CommandPaletteHostProps): React.JSX.Element | null {
@@ -47,6 +56,11 @@ export function CommandPaletteHost(props: CommandPaletteHostProps): React.JSX.El
 
   const platform = platformOf(window.hibot.platform);
   const close = useCallback(() => setOpen(false), []);
+
+  // 开合只通知一次，别放进渲染体：App 那边 setState 会触发重渲染，写在这里就是死循环
+  useEffect(() => {
+    propsRef.current.onOpenChange?.(open);
+  }, [open]);
 
   useEffect(() => {
     /** 先收起面板再执行：动作多半会打开另一个面板，两层叠着 Esc 会一次关掉两层 */
@@ -67,6 +81,8 @@ export function CommandPaletteHost(props: CommandPaletteHostProps): React.JSX.El
       { shortcut: parseShortcut("Ctrl+2"), run: fromPalette(() => propsRef.current.onOpenTasks()) },
       { shortcut: parseShortcut("Ctrl+3"), run: fromPalette(() => propsRef.current.onOpenApprovals()) },
       { shortcut: parseShortcut("Ctrl+4"), run: fromPalette(() => propsRef.current.onOpenSettings()) },
+      // 主题切完不关面板：用户常要连按几次在浅/深之间比较，关掉就等于每次都得重开
+      { shortcut: parseShortcut("Ctrl+Shift+P"), run: () => toggleTheme() },
     ];
 
     function onKey(event: KeyboardEvent): void {

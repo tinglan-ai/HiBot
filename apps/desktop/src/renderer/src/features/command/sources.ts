@@ -1,5 +1,6 @@
 import type { AgentSummary } from "@hibot/protocol";
 import { formatShortcutText, type Platform } from "../../lib/keys.js";
+import { toggleTheme } from "../../lib/theme.js";
 
 /**
  * 命令面板里能做的事，全部来自宿主传进来的回调。
@@ -95,6 +96,19 @@ export function buildCommandGroups(source: CommandSource): CommandGroup[] {
       keywords: ["键盘", "键位", "帮助", "keymap"],
       shortcut: key("Ctrl+/"),
       run: () => source.onOpenKeymap(),
+    },
+    /**
+     * 主题切换直接调 lib/theme 的 store，不经过 props。
+     *
+     * 主题是全局的、只有一个使用者（<html data-theme>），它不需要经过 App 的中转；
+     * 塞进 props 反而要求 App 再持一份主题状态，两处就可能不一致。
+     */
+    {
+      id: "toggle-theme",
+      title: "切换浅色 / 深色",
+      keywords: ["主题", "暗色", "夜间", "外观", "theme", "dark"],
+      shortcut: key("Ctrl+Shift+P"),
+      run: () => toggleTheme(),
     },
   ];
 

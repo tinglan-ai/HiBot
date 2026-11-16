@@ -577,3 +577,60 @@ test("截图：快捷键速查浮层 @shot", async () => {
   }
 });
 
+/**
+ * 命令面板与外观设置的截图（M2 这一轮新增的两个最"看得见"的面）。
+ *
+ * 面板是"一按就出"的东西，它的排版、分组标题、键帽、选中态只能人眼看；
+ * 外观区的主题分段控件与 8 个色块同理——断言能过而界面难看，是最容易发生的浪费。
+ */
+test("截图：命令面板与外观设置 @shot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-command-"));
+  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+  const app = await electron.launch({
+    args: electronArgs(home),
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+
+    await win.keyboard.press("Control+k");
+    await expect(win.locator("[data-testid=command-palette]")).toBeVisible({ timeout: 10_000 });
+    await win.waitForTimeout(200);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/command-palette.png") });
+
+    // 打字筛选：中文关键词命中的分组与高亮态
+    await win.locator("[data-testid=command-input]").fill("主题");
+    await win.waitForTimeout(200);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/command-palette-filter.png") });
+
+    await win.keyboard.press("Escape");
+    await expect(win.locator("[data-testid=command-palette]")).toHaveCount(0);
+
+    // 外观区：主题三选 + 8 个色块 + 减少动效
+    await win.locator("[data-testid=open-settings]").click();
+    await expect(win.locator("[data-testid=settings-panel]")).toBeVisible({ timeout: 10_000 });
+    await win.locator("[data-testid=accent-teal]").scrollIntoViewIfNeeded();
+    await win.waitForTimeout(200);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/settings-appearance.png") });
+
+    // 换主题色 + 换深色，看一眼"同一块界面在另一套色下的分量"
+    await win.locator("[data-testid=accent-teal]").click();
+    await win.locator("[data-testid=theme-mode-dark]").click();
+    await win.waitForTimeout(250);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/settings-appearance-dark.png") });
+
+    // 收尾用 Esc：设置面板的关闭按钮不是这一支的重点，别为截图给按钮加 testid
+    await win.keyboard.press("Escape");
+  } finally {
+    await app.close();
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* 交给系统清理 */
+    }
+  }
+});

@@ -34,6 +34,7 @@ export const KEYMAP_GROUPS: readonly KeymapGroup[] = [
       { label: "直接打开「对话」/「任务」/「需要你」/「设置」", shortcuts: ["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"] },
       { label: "新建一个对话", shortcuts: ["Ctrl+N"] },
       { label: "打开设置", shortcuts: ["Ctrl+,"] },
+      { label: "切换浅色 / 深色（跟随系统时按眼前观感翻）", shortcuts: ["Ctrl+Shift+P"] },
       { label: "打开 / 关闭这张速查表", shortcuts: ["Ctrl+/"] },
       { label: "关闭最上层的浮层", shortcuts: ["Esc"] },
     ],

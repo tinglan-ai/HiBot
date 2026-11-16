@@ -178,6 +178,14 @@ export function App(): React.JSX.Element {
    * 再加一个断点判断就多出一份会和样式表打架的真相（窗口拖过 900px 时谁说了算）。
    */
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  /**
+   * 命令面板开着没有。
+   *
+   * 它自己的开合状态在 <CommandPaletteHost> 里（面板内容会随功能一直长，
+   * App 不该跟着长），App 只留一份**只读镜像**：全局 Esc 分层与 Ctrl+/
+   * 要靠它知道"现在最上面那层是面板"，否则会一次关两层。
+   */
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   // null = 还没问过宿主。未配置时首屏要给引导，否则用户对着一个"能打字但发不出去"的框发愣
   const [modelReady, setModelReady] = useState<boolean | null>(null);
@@ -744,6 +752,7 @@ export function App(): React.JSX.Element {
    */
   const overlayOpenRef = useRef(false);
   overlayOpenRef.current =
+    paletteOpen ||
     keymapOpen ||
     sessionsOpen ||
     settingsOpen ||
@@ -753,6 +762,21 @@ export function App(): React.JSX.Element {
     groupOpen ||
     botFormTarget !== null ||
     archiveTarget !== null;
+
+  /**
+   * 窗口拉宽过 900px 就把抽屉收掉。
+   *
+   * 不收的话，抽屉状态会一直留着：宽窗下遮罩被 CSS 隐藏（看不见也点不到），
+   * 但用户再缩窄窗口时抽屉会自己又弹出来——他刚才明明没点开过。
+   */
+  useEffect(() => {
+    const wide = window.matchMedia("(min-width: 900px)");
+    const onChange = (): void => {
+      if (wide.matches) setSidebarOpen(false);
+    };
+    wide.addEventListener("change", onChange);
+    return () => wide.removeEventListener("change", onChange);
+  }, []);
 
   /**
    * 窄窗抽屉的焦点与 Esc。
@@ -2265,6 +2289,7 @@ export function App(): React.JSX.Element {
         onOpenSettings={() => openPanel("settings", () => setSettingsOpen(true))}
         onOpenKeymap={() => setKeymapOpen(true)}
         onNewBot={() => openPanel("botForm", () => setBotFormTarget({ mode: "create" }))}
+        onOpenChange={setPaletteOpen}
       />
 
       {settingsOpen ? (

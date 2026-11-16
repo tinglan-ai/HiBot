@@ -72,8 +72,10 @@ describe("KeymapOverlay", () => {
 
   it("不写没实现的快捷键：Ctrl+R 之类的规划项不在表里", () => {
     const html = render("other");
-    // Ctrl+N 与 Ctrl+1..4 已经做了（见上面那条），这里只剩真正的规划项
-    for (const planned of ["Ctrl+R", "Ctrl+Shift+C", "Ctrl+Shift+P"]) {
+    // Ctrl+N / Ctrl+1..4 / Ctrl+Shift+P 已经做了（见上面那条），这里只剩真正的规划项。
+    // Ctrl+Shift+P 原本也在这一行里：它被实装之后必须从"规划项"名单里删掉，
+    // 否则这条守卫会变成"别让新功能上表"的反向锁。
+    for (const planned of ["Ctrl+R", "Ctrl+Shift+C"]) {
       expect(html, planned).not.toContain(planned);
     }
   });

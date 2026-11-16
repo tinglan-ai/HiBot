@@ -7,6 +7,22 @@
   max-width: 680px;
 }
 
+/*
+ * 这个面板的关闭按钮不做 sticky。
+ *
+ * 别处（设置 / Bot 设置）的内容包在 .settings__scroll 里、动作条贴在滚动区外面，
+ * 而任务面板没有那层容器，内容与按钮同在一个滚动盒子里——按钮 sticky 之后就永远
+ * 压在滚动区底边，把「已完成」那一组的最后半行遮住（截图里看得见半个字）。
+ *
+ * 这里只有一个「关闭」按钮，而且 Esc 随时能关，所以让它跟着内容走：
+ * 宁可多滚一下，也不要出现"有一行字永远看不全"。
+ */
+.settings__panel--jobs .settings__actions {
+  position: static;
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+
 .jobs {
   display: flex;
   flex-direction: column;

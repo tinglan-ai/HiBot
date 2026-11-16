@@ -110,17 +110,15 @@ export function ToolCardView({ card }: { card: ToolCard }): React.JSX.Element {
               aria-label="复制输出"
               data-testid="tool-copy"
             >
-              复制
+              {/* 反馈写在按钮上：另起一个「已复制」小标签会和「复制」并排出现，
+                  看起来像两个按钮，用户会去点那个不能点的 */}
+              {copied === "copied" ? "已复制" : "复制"}
             </button>
-            {copied === "idle" ? null : (
-              <span
-                className={`tool__copy-status${copied === "failed" ? " tool__copy-status--bad" : ""}`}
-                role="status"
-                data-testid="tool-copy-status"
-              >
-                {copied === "copied" ? "已复制" : "复制失败"}
+            {copied === "failed" ? (
+              <span className="tool__copy-status tool__copy-status--bad" role="status" data-testid="tool-copy-status">
+                复制失败
               </span>
-            )}
+            ) : null}
           </div>
           <pre className="tool__summary">{card.summary}</pre>
         </div>

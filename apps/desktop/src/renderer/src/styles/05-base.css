@@ -258,7 +258,8 @@
 }
 
 .pill--idle {
-  background: var(--n-200);
+  /* 走语义 token：直接写 --n-200 在暗色下是近白底配近白字 */
+  background: var(--color-raised);
   color: var(--color-text-tertiary);
 }
 

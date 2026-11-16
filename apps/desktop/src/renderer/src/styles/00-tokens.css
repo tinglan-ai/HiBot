@@ -48,6 +48,21 @@
    * 暗色主题反过来用 brand-400（6.67:1），两种主题都稳稳过线。
    */
   --color-focus-ring: var(--brand-600);
+  /*
+   * 比 --color-surface 浅/深一档的"抬起层"：徽章底、卡片内嵌块、未选中的胶囊。
+   *
+   * 存在的理由是别让人再去写 var(--n-200)：色阶是绝对色，暗色下 n-200 是近白，
+   * 配 --color-text-primary（暗色下也是近白）就是白底白字。语义名逼着改的人
+   * 到这里来加暗色值，而不是在组件里拍一个色阶。
+   */
+  --color-raised: var(--n-200);
+  /*
+   * 代码块 / 键帽 / 参数预览的底色。
+   *
+   * 它比所在面板再深一档，才有"凹进去"的形状感；暗色下反过来要比面板更深，
+   * 所以不能只写 var(--n-200)（暗色里它是近白）。浅色给 n-200、暗色给 #2a2320。
+   */
+  --code-bg: var(--n-200);
   --color-ok-bg: #e6f5ec;
   --color-ok-fg: #1d7a45;
   --color-bad-bg: #fdeaea;
@@ -89,6 +104,8 @@
   --color-brand-solid: var(--brand-500);
   /* 暗色下亮色环才看得清：brand-400 在 #1e1815 上是 6.67:1 */
   --color-focus-ring: var(--brand-400);
+  --color-raised: #2a2320;
+  --code-bg: #2a2320;
   --color-ok-bg: #16301f;
   --color-ok-fg: #5fce8d;
   --color-bad-bg: #341919;

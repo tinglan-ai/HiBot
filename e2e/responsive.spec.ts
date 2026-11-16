@@ -177,8 +177,8 @@ test("宽窗 1280×820：抽屉按钮不存在，左栏常驻；从窄窗拉回�
     await expect(win.locator(".workspace__scrim")).toHaveCount(0);
     const base = await sidebarBox(win);
     expect(base.x).toBe(0);
-    // 常驻形态还是原来那个 220，不是抽屉的 264：宽窗没被窄窗规则污染
-    expect(base.width).toBeCloseTo(220, 0);
+    // 常驻形态是左栏自己的 232（见 10-layout.css），不是抽屉的 264：宽窗没被窄窗规则污染
+    expect(base.width).toBeCloseTo(232, 0);
 
     // 先缩窄、把抽屉打开，再拉宽：宽窗不该被"残留的抽屉状态"弄坏
     await resizeTo(win, 820, 700);
@@ -187,11 +187,17 @@ test("宽窗 1280×820：抽屉按钮不存在，左栏常驻；从窄窗拉回�
 
     await resizeTo(win, 1280, 820);
     await expect(win.locator("[data-testid=sidebar-toggle]")).toBeHidden();
-    // 遮罩还在 DOM 里（抽屉状态没被清），但必须不可见、也挡不到点击
-    await expect(win.locator(".workspace__scrim")).toBeHidden();
+    /*
+     * 拉宽过 900px 时抽屉状态要被清掉（App 里那条 matchMedia effect），
+     * 所以遮罩是从 DOM 里消失，而不只是被 CSS 藏起来。
+     *
+     * 一开始这里写的是"遮罩还在 DOM 里但不可见"——那版行为有个真实缺陷：
+     * 用户拉宽又缩窄回去，抽屉会自己又弹出来，他刚才明明没点开过。
+     */
+    await expect(win.locator(".workspace__scrim")).toHaveCount(0);
     const restored = await sidebarBox(win);
     expect(restored.x).toBe(0);
-    expect(restored.width).toBeCloseTo(220, 0);
+    expect(restored.width).toBeCloseTo(232, 0);
     await expect(win.locator("[data-testid=bot-item]").first()).toBeVisible();
   } finally {
     await session.close();

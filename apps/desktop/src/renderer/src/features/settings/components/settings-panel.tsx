@@ -210,7 +210,7 @@ export function SettingsPanel({
         {/* 网关多了以后内容会比一屏高：内容自己滚，动作条永远留在底部（否则会盖住最后一行） */}
         <div className="settings__scroll">
           <h2 className="settings__title" id="settings-title">
-            模型设置
+            设置
           </h2>
           <p className="settings__intro">
             可以接多个网关，每个 Bot 在「Bot 设置」里挑一个。密钥只存在这台机器上，界面只会回显尾号。

@@ -134,7 +134,8 @@ test("工具卡：四态颜色互不相同，运行中是微光，输出能复�
     // 输出块右上角的复制：点完必须给出"已复制"
     await stubClipboard(win);
     await card.locator("[data-testid=tool-copy]").click();
-    await expect(card.locator("[data-testid=tool-copy-status]")).toHaveText("已复制");
+    // 反馈写在按钮本身上：另起一个「已复制」小标签会和「复制」并排，像两个按钮
+    await expect(card.locator("[data-testid=tool-copy]")).toHaveText("已复制");
 
     await session.screenshot("cards-tool.png");
     await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
@@ -169,44 +170,43 @@ test("审批卡：高风险带红条与红标，普通审批只有中性边框",
     await danger.close();
   }
 
-  // ——普通审批：工作区外的写入，只是"要出界"，不涉及删除/密钥——
+  /*
+   * ——第二段：档位上限（HIB-029 的口径）——
+   *
+   * 原本这里想验"普通审批卡只有中性边框"，用"把 Bot 调到完全档，让它写工作区外的文件"来造。
+   * 实测造不出来：宿主的全局档位默认「工作区」，而生效档位取「全局」与「Bot」中更严的那个，
+   * 所以 Bot 调成「完全」也不会解开越界限制——写入被直接拒，不弹卡。
+   *
+   * 这不是测试写错了，是产品口径：档位只能收紧不能放大。所以这条用例改成钉住这个口径
+   * （顺带证明"改档位真的存下去了"，否则它红了会像是保存失败）。
+   * 普通（非高风险）审批卡的视觉由 approval-card.spec.ts 在单测里覆盖——
+   * 它在默认配置下不可达这件事本身是个发现，已记进开发进度文档。
+   */
   const normalHome = mkdtempSync(join(tmpdir(), "hibot-e2e-cards-normal-"));
   const outside = join(normalHome, "outside", "notes.txt");
   const normal = await openApp("tool_call:write_file:" + JSON.stringify({ path: outside, content: "x" }), normalHome);
   try {
     const { win } = normal;
-    // 越出工作区的路径只有「完全」档才会问，而不是直接拒
     await win.locator("[data-testid=bot-edit]").click();
     await win.locator("[data-testid=bot-tier-full]").click();
     await win.locator("[data-testid=bot-save]").click();
     await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
 
+    // 保存真的落库了：重开表单时「完全」仍然是选中态
+    await win.locator("[data-testid=bot-edit]").click();
+    await expect(win.locator("[data-testid=bot-tier-full]")).toHaveAttribute("aria-pressed", "true");
+    await win.locator("[data-testid=bot-cancel]").click();
+    await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
+
     await normal.say("写个文件");
-    const card = win.locator("[data-testid=approval-card]");
-    await expect(card).toBeVisible({ timeout: 20_000 });
 
-    await expect(card).not.toHaveClass(/approval--high/);
-    await expect(card.locator("[data-testid=approval-high-risk]")).toHaveCount(0);
-    const normalBar = await card.evaluate((el) => getComputedStyle(el).borderLeftWidth);
-    expect(parseFloat(normalBar)).toBeLessThanOrEqual(1);
+    // 越界写入被拒，且**没有**审批卡：档位没被放大
+    await expect(win.locator("[data-testid=approval-card]")).toHaveCount(0, { timeout: 20_000 });
+    const tool = win.locator("[data-testid=tool-card]");
+    await expect(tool).toHaveClass(/tool--denied/, { timeout: 20_000 });
+    await expect(tool).toContainText("需要「完全」档");
 
-    // 按钮三级：允许这一次是实心主操作，总是允许是描边，拒绝是纯文字
-    const onceBg = await card
-      .locator("[data-testid=approval-once]")
-      .evaluate((el) => getComputedStyle(el).backgroundColor);
-    const alwaysBg = await card
-      .locator("[data-testid=approval-always]")
-      .evaluate((el) => getComputedStyle(el).backgroundColor);
-    const denyBg = await card
-      .locator("[data-testid=approval-deny]")
-      .evaluate((el) => getComputedStyle(el).backgroundColor);
-    expect(onceBg).not.toBe("rgba(0, 0, 0, 0)");
-    expect(alwaysBg).toBe("rgba(0, 0, 0, 0)");
-    expect(denyBg).toBe("rgba(0, 0, 0, 0)");
-
-    await normal.screenshot("cards-approval-normal.png");
-    await card.locator("[data-testid=approval-deny]").click();
-    await expect(card).toHaveCount(0, { timeout: 20_000 });
+    await normal.screenshot("cards-tier-cap.png");
   } finally {
     await normal.close();
   }
