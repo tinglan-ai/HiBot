@@ -56,4 +56,25 @@ describe("ApprovalCard", () => {
     const html = render({ ...base, status: "approved_once", resumeError: "网关没了，操作尚未执行" });
     expect(html).toContain("上次续跑失败：网关没了，操作尚未执行");
   });
+
+  it("三档视觉：高风险带 approval--high，挂起带 approval--suspended，普通两者都没有", () => {
+    const high = render(base);
+    expect(high).toContain("approval approval--high");
+    expect(high).toContain('data-testid="approval-high-risk"');
+
+    // 普通的（不删东西、不碰密钥）只该是中性边框：多一条红条就是在吓人
+    const normal = render({ ...base, highRisk: false, grantScope: "exact_args" });
+    expect(normal).not.toContain("approval--high");
+    expect(normal).not.toContain("approval--suspended");
+    expect(normal).not.toContain('data-testid="approval-high-risk"');
+
+    expect(render({ ...base, status: "suspended" })).toContain("approval--suspended");
+  });
+
+  it("按钮分三档：主操作实心、记住描边、拒绝是文字危险按钮", () => {
+    const html = render({ ...base, highRisk: false, grantScope: "exact_args" });
+    expect(html).toContain('class="btn btn--text btn--danger" data-testid="approval-deny"');
+    expect(html).toContain('class="btn btn--ghost" data-testid="approval-always"');
+    expect(html).toContain('class="btn" data-testid="approval-once"');
+  });
 });

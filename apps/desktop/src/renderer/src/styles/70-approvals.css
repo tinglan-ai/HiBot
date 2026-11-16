@@ -14,17 +14,14 @@
 }
 
 [data-theme="dark"] {
-  /* 代码块/工具卡在暗色下的底色；--code-bg 之前从未定义，fallback --n-200 在暗色里是近白 */
+  /* 键位表那种"凹进去的键"在暗色下的底色；--code-bg 之前从未定义，fallback --n-200 在暗色里是近白。
+     卡片内部（参数/输出/影响面）另用 40-cards.css 的 --card-inset-bg，不在这里管。 */
   --code-bg: #2a2320;
 }
 
 [data-theme="dark"] .badge {
   /* 暗色的 warn-fg 是浅黄，白字压上去几乎看不见 */
   color: var(--n-900);
-}
-
-[data-theme="dark"] .tool {
-  background: var(--n-800);
 }
 
 [data-theme="dark"] .pill--idle {

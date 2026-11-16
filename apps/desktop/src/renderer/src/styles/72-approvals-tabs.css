@@ -6,11 +6,12 @@
 /*
  * 页签贴着一条下边线，选中项用品牌色压一条 2px 的下划线：
  * 不做整块填充，免得和下面的卡片抢视觉重量（面板里已经有琥珀色待审批卡了）。
+ * 计数只写成数字，不套胶囊——套上就像一排按钮，用户会以为点它还能选中什么。
  */
 .approvals-tabs {
   display: flex;
-  gap: var(--space-1);
-  margin: var(--space-3) 0 var(--space-3);
+  gap: var(--space-4);
+  margin: var(--space-3) 0;
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -19,7 +20,7 @@
   align-items: center;
   gap: 6px;
   height: 32px;
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-1);
   border: none;
   border-bottom: 2px solid transparent;
   background: transparent;
@@ -27,6 +28,9 @@
   font: inherit;
   font-size: var(--text-sm);
   cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint);
 }
 
 .approvals-tab:hover { color: var(--color-text-secondary); }
@@ -42,19 +46,12 @@
   font-weight: 600;
 }
 
-.approvals-tab--active .approvals-tab__count {
-  background: color-mix(in srgb, var(--brand-500) 16%, transparent);
-  color: var(--color-brand-solid);
-}
-
 .approvals-tab__count {
-  min-width: 18px;
-  padding: 0 5px;
-  border-radius: var(--radius-full);
-  background: var(--color-hover);
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
-  text-align: center;
 }
 
+.approvals-tab--active .approvals-tab__count {
+  color: var(--color-brand-solid);
+}
