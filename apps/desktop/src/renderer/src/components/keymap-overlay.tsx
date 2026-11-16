@@ -1,5 +1,5 @@
 import { keepFocusInside, useDialogFocus } from "../hooks/use-dialog-focus.js";
-import { formatShortcut, parseShortcut, type Platform } from "../lib/keys.js";
+import { formatShortcutText, type Platform } from "../lib/keys.js";
 
 /**
  * 一条快捷键说明。
@@ -29,7 +29,11 @@ export const KEYMAP_GROUPS: readonly KeymapGroup[] = [
   {
     title: "全局",
     entries: [
-      { label: "打开「对话」面板并定位到搜索框", shortcuts: ["Ctrl+K"] },
+      // Ctrl+K 现在开的是命令面板：搜动作、切同事、开各面板都在里面，去对话里搜消息也走它
+      { label: "打开命令面板（搜动作、切同事、开面板）", shortcuts: ["Ctrl+K"] },
+      { label: "直接打开「对话」/「任务」/「需要你」/「设置」", shortcuts: ["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"] },
+      { label: "新建一个对话", shortcuts: ["Ctrl+N"] },
+      { label: "打开设置", shortcuts: ["Ctrl+,"] },
       { label: "打开 / 关闭这张速查表", shortcuts: ["Ctrl+/"] },
       { label: "关闭最上层的浮层", shortcuts: ["Esc"] },
     ],
@@ -117,7 +121,7 @@ export function KeymapOverlay({
                             /
                           </span>
                         )}
-                        <kbd className="keymap__key">{formatKey(text, platform)}</kbd>
+                        <kbd className="keymap__key">{formatShortcutText(text, platform)}</kbd>
                       </span>
                     ))}
                   </dd>
@@ -135,17 +139,4 @@ export function KeymapOverlay({
       </div>
     </div>
   );
-}
-
-/**
- * 单个键的显示文本。
- *
- * 表里的写法（"Ctrl+K"）是给 matches 用的，显示要跟着平台走（Mac 是 ⌘K）。
- * "@" 这种没有修饰键的单字符直接原样显示，不必过解析器。
- */
-function formatKey(text: string, platform: Platform): string {
-  if (text.length === 1) return text;
-  const shortcut = parseShortcut(text);
-  // 解析不出来就原样显示：速查表里出现一个空框比出现原文更难查
-  return shortcut === null ? text : formatShortcut(shortcut, platform);
 }

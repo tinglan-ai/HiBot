@@ -192,3 +192,16 @@ export function formatShortcut(shortcut: Shortcut, platform: Platform): string {
   if (shortcut.shift) modifiers.push(mac ? "⇧" : "Shift");
   return mac ? `${modifiers.join("")}${key}` : [...modifiers, key].join("+");
 }
+
+/**
+ * 把表里的写法（"Ctrl+K"）转成给人看的写法（Mac 是 ⌘K）。
+ *
+ * 速查浮层、命令面板右侧的键帽都读它：同一份键位表不能在两处显示成两种样子。
+ * 单字符（"@"）原样返回，不必过解析器；解析不出来也原样返回——
+ * 界面上出现一个空键帽，比出现一句看不惯的原文更难查。
+ */
+export function formatShortcutText(text: string, platform: Platform): string {
+  if (text.length === 1) return text;
+  const shortcut = parseShortcut(text);
+  return shortcut === null ? text : formatShortcut(shortcut, platform);
+}

@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { parseShortcut } from "../lib/keys.js";
 import { KEYMAP_GROUPS, KeymapOverlay } from "./keymap-overlay.js";
 
 /**
@@ -44,9 +45,35 @@ describe("KeymapOverlay", () => {
     }
   });
 
+  it("全局组里每个键都写进去了：Ctrl+K / Ctrl+, / Ctrl+N / Ctrl+1~4", () => {
+    const global = KEYMAP_GROUPS.find((group) => group.title === "全局");
+    expect(global).toBeDefined();
+    const written = (global?.entries ?? []).flatMap((entry) => entry.shortcuts);
+    for (const key of ["Ctrl+K", "Ctrl+,", "Ctrl+N", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+/"]) {
+      expect(written, key).toContain(key);
+    }
+    // 面板里显示的是同一份写法：逗号键不能被当成分隔符吃掉
+    const html = render("other");
+    for (const text of ["Ctrl+K", "Ctrl+,", "Ctrl+N", "Ctrl+1", "Ctrl+4"]) {
+      expect(html, text).toContain(text);
+    }
+  });
+
+  it("表里每个多字符键位都能被解析（拼错会静默失效）", () => {
+    for (const group of KEYMAP_GROUPS) {
+      for (const entry of group.entries) {
+        for (const text of entry.shortcuts) {
+          if (text.length === 1) continue;
+          expect(parseShortcut(text), `${entry.label}：${text}`).not.toBeNull();
+        }
+      }
+    }
+  });
+
   it("不写没实现的快捷键：Ctrl+R 之类的规划项不在表里", () => {
     const html = render("other");
-    for (const planned of ["Ctrl+R", "Ctrl+Shift+C", "Ctrl+N", "Ctrl+1"]) {
+    // Ctrl+N 与 Ctrl+1..4 已经做了（见上面那条），这里只剩真正的规划项
+    for (const planned of ["Ctrl+R", "Ctrl+Shift+C", "Ctrl+Shift+P"]) {
       expect(html, planned).not.toContain(planned);
     }
   });

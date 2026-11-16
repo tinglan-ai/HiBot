@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   formatShortcut,
+  formatShortcutText,
   isEditableElement,
   matches,
   parseShortcut,
@@ -121,5 +122,21 @@ describe("formatShortcut", () => {
   it("特殊键给人话，方向键给箭头", () => {
     expect(formatShortcut(must("Esc"), "other")).toBe("Esc");
     expect(formatShortcut(must("ArrowDown"), "other")).toBe("↓");
+  });
+});
+
+describe("formatShortcutText", () => {
+  it("表里的写法 → 给人看的写法，跟着平台走", () => {
+    expect(formatShortcutText("Ctrl+K", "other")).toBe("Ctrl+K");
+    expect(formatShortcutText("Ctrl+K", "mac")).toBe("⌘K");
+    // 逗号键在两种平台下都只是键名的一部分，不能被当成分隔符吃掉
+    expect(formatShortcutText("Ctrl+,", "other")).toBe("Ctrl+,");
+    expect(formatShortcutText("Ctrl+,", "mac")).toBe("⌘,");
+    expect(formatShortcutText("Ctrl+1", "other")).toBe("Ctrl+1");
+  });
+
+  it("单字符与解析不了的写法原样返回（不显示空键帽）", () => {
+    expect(formatShortcutText("@", "mac")).toBe("@");
+    expect(formatShortcutText("Ctrl+Foo", "other")).toBe("Ctrl+Foo");
   });
 });
