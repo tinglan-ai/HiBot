@@ -63,7 +63,10 @@ function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
-    minWidth: 960,
+    // 720：左栏收到 720 以下会退化成抽屉（见渲染器 styles/99-responsive.css），
+    // 再窄对话区就只剩一列字，不如让用户去用抽屉。150% 缩放下 720 物理像素 ≈ 480 CSS 像素，
+    // 抽屉 264 + 输入框仍然放得下，这是能用的下限。
+    minWidth: 720,
     minHeight: 600,
     show: false,
     // 暖灰底（ADR-0006），避免首帧白闪

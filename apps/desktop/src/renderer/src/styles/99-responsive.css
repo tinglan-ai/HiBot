@@ -1,2 +1,227 @@
-/* 99-responsive.css —— 响应式与缩放（窄窗抽屉、125%/150%、跨屏 DPI）
+/* 99-responsive.css —— 响应式与缩放（窄窗抽屉、125%/150% 缩放、跨屏）
    本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。 */
+
+/*
+ * 为什么窄窗/缩放的规则全挤在这一个文件里：
+ * 它在 styles.css 的 @import 列表里排最后，媒体查询天然压在功能文件之上——
+ * 改窄窗行为不用回 30-chat / 40-cards 里确认"我这条会不会被别处同名规则盖掉"。
+ * 规则只写覆盖，不复制原样：原文件里的声明（宽度、内边距、断点）仍然是唯一真相。
+ *
+ * 三档断点全都按 CSS 像素算。125%/150% 缩放下 CSS 像素 = 物理像素 / 缩放比，
+ * 1280 的窗口在 150% 下只有 853 个 CSS 像素——所以"窄窗"这一档在真实用户的机器上很常见，
+ * 它不是给把窗口拖小的人准备的补丁，而是缩放用户的日常形态。
+ */
+
+/* ============================================================
+   只在窄窗才存在的东西
+   ============================================================ */
+/*
+ * 抽屉开关与遮罩在宽窗下是"不存在的"：display: none 让它们不占位、不进 Tab 序、
+ * 也不接受点击。窄窗那两段媒体查询负责把它们放出来——顺序反过来写
+ * （默认可见、宽窗再隐藏）会在 900px 之上留下一个点了没反应的按钮。
+ */
+.topbar__menu,
+.workspace__scrim {
+  display: none;
+}
+
+/* ============================================================
+   窄窗（<900px）：左栏收成覆盖式抽屉
+   ============================================================ */
+/*
+ * 用 max-width: 899px 而不是 max-width: 900px：常驻形态从 min-width: 900px 开始，
+ * 两条规则不能在同一个像素上同时成立，否则 900px 那一刻谁生效取决于书写顺序。
+ */
+@media (max-width: 899px) {
+  /*
+   * 抽屉与遮罩相对对话区定位，而不是整窗 fixed：
+   * 顶栏留在抽屉外面，抽屉打开时那颗开关仍然点得到（否则只能靠 Esc / 点遮罩去关）。
+   */
+  .workspace {
+    position: relative;
+  }
+
+  /*
+   * 抽屉按钮只在窄窗存在。宽窗下 display: none：不占位、不进 Tab 序，
+   * 也不会被读屏当成"这里有个能打开左栏的按钮"——宽窗的左栏本来就是常驻的。
+   */
+  .btn.topbar__menu {
+    /* 两段选择器：.btn--sm 的左右内边距会把这颗 28px 的图标按钮撑胖 */
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    padding: 0;
+    -webkit-app-region: no-drag;
+  }
+
+  /*
+   * 抽屉本体。
+   *
+   * 滑出屏幕而不是 display: none：宽度还在，transform 才有东西可动，也才能"滑进去"。
+   * visibility 跟着一起变是为了 Tab 序与读屏——一个只是移出屏幕的抽屉仍然可聚焦，
+   * 键盘用户会一路 Tab 进一个看不见的列表。它延迟到动画结束再翻（见下面的 transition），
+   * 否则关闭时抽屉会"啪"地消失，看不到滑动。
+   */
+  .sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 2;
+    width: 264px;
+    transform: translateX(-100%);
+    visibility: hidden;
+    box-shadow: var(--shadow-panel);
+    transition:
+      transform var(--dur-base) var(--ease-out-quint),
+      visibility 0s linear var(--dur-base);
+  }
+
+  .workspace--drawer .sidebar {
+    transform: none;
+    visibility: visible;
+    /* 打开时不留延迟：等 200ms 才看见抽屉，用户会以为按钮没反应 */
+    transition:
+      transform var(--dur-base) var(--ease-out-quint),
+      visibility 0s;
+  }
+
+  /*
+   * 遮罩。颜色用 45-settings 里那个 --color-scrim（40% 的 --n-1000），
+   * 和每个弹层的遮罩同一个来源：换主题时它跟着变，不会在暗色下变成一块发亮的灰。
+   */
+  .workspace__scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: block;
+    background: var(--color-scrim);
+    animation: scrim-in var(--dur-base) var(--ease-out-quint);
+  }
+
+  @keyframes scrim-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  /*
+   * 窄窗下 24px 的左右留白太贵：可读的那一行字比空白重要，
+   * 900px 与 720px 之间差的是两个气泡的宽度。
+   */
+  .thread,
+  .chat__earlier,
+  .empty {
+    padding-right: var(--space-4);
+    padding-left: var(--space-4);
+  }
+
+  .composer {
+    padding-right: var(--space-4);
+    padding-left: var(--space-4);
+  }
+
+  /* @ 联想贴在输入框左上角，内边距一改它就得跟着走，否则错位 8px */
+  .mentions {
+    left: var(--space-4);
+  }
+
+  /*
+   * 审批卡的三个按钮（拒绝 / 允许这一次 / 总是允许）。
+   *
+   * 横排时它们默认都允许被压缩：缩放后最先坏的是最右边那颗——文字被压出按钮边框，
+   * 看起来像"总是允许"四个字飘在卡片上。改成可换行 + 不压缩：
+   * 宁可占两行，也不能让一个按钮变成半截。
+   */
+  .approval__actions {
+    flex-wrap: wrap;
+  }
+
+  .approval__actions .btn {
+    flex: 0 0 auto;
+  }
+
+  /*
+   * 顶栏在缩放后最先被挤坏（左边标题压成零宽、右边操作区顶出窗口）。
+   * 让步顺序靠原有的 flex 声明就够了：.topbar__actions 是 flex: 0 0 auto（不让），
+   * .topbar__left 是 min-width: 0（让），可截断的标题自己收。
+   * 这里只补两件原来没管的事：窄一点的内边距，以及品牌名不许折成两行。
+   */
+  .topbar {
+    padding: 0 var(--space-3);
+  }
+
+  .brand {
+    /* 空间不够时它会被压成"Hi"/"Bot"两行，44px 的顶栏里很扎眼 */
+    white-space: nowrap;
+  }
+}
+
+/* ============================================================
+   更窄（<760px）：顶栏只留必须的信息
+   ============================================================ */
+@media (max-width: 759px) {
+  /*
+   * 720px 的顶栏里要同时站下 7 个元素。让位顺序按"用户在窄窗最不需要"来排：
+   * 产品名（已经在里面了）→「对话」两个字（标题自己会说话）。
+   * 顶栏那颗 Bot 头像、连接状态、任务/审批徽标都留着——它们回答的是
+   * "我在跟谁说话""有没有事等我"，一个字节都不该省。
+   */
+  .brand {
+    display: none;
+  }
+
+  .topbar__sessions-label {
+    display: none;
+  }
+
+  /*
+   * 8 个字符宽。用 em 而不是 ch：ch 是"0"的宽度（约 7px），
+   * 一个汉字是 13px，写 8ch 实际只截到 4 个半汉字，比"8 个字符"少了一半。
+   */
+  .topbar__sessions-title {
+    max-width: 8em;
+  }
+
+  /* Bot 名字也给个上限：会话标题被限宽之后，长名字会成为新的顶栏霸主 */
+  .topbar__bot {
+    max-width: 120px;
+  }
+}
+
+/* ============================================================
+   超宽屏（>=1800px）
+   ============================================================ */
+/*
+ * 正文不用在这里再写一遍 max-width：.thread / .composer / .empty / .approval / .error
+ * 各自都有 760px 上限并居中，在任何宽度下都是"一行字 760px"。重复声明只会让以后调宽度时
+ * 漏掉一处。真随屏宽变化的只有左栏——220px 在 2000px 的窗口里薄得像一条边，
+ * 名字和"3 分钟前"挤在一格里谁也看不全。
+ */
+@media (min-width: 1800px) {
+  .sidebar {
+    flex-basis: 248px;
+  }
+}
+
+/* ============================================================
+   缩放（125% / 150%）与长内容兜底
+   ============================================================ */
+/*
+ * 这一段不带媒体查询：缩放不是断点，它只是把"盒子算得太紧"的地方一起暴露出来。
+ * 同样的 1280 窗口在 150% 下是 853 个 CSS 像素，下面这些规则在全宽度都成立。
+ */
+/*
+ * MCP 工具名可能有 30 多个字符（mcp__github__search_code），而工具卡的头部是
+ * space-between 的一行：不断行就会顶破卡片右边界，连滚动条都不给。宁可折行。
+ */
+.tool__name {
+  min-width: 0;
+  word-break: break-all;
+}
+
+/*
+ * 抽屉容器是程序化聚焦的落点（打开抽屉时焦点移进来，读屏才会念"Bot 列表"），
+ * 它本身不可操作：画一整圈焦点环看起来像"整块被选中了"，反而盖住了真正的第一行。
+ */
+.sidebar:focus-visible {
+  outline: none;
+}

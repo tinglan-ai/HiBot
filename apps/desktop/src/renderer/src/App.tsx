@@ -170,6 +170,14 @@ export function App(): React.JSX.Element {
   // 左栏那个「已归档（N）」的数字取自这里，所以首屏就要拉一次，不能等点开才知道
   const [archived, setArchived] = useState<AgentSummary[]>([]);
   const [archivedOpen, setArchivedOpen] = useState(false);
+  /**
+   * 窄窗抽屉（<900px）。
+   *
+   * 只在窄窗有意义：宽窗的左栏是常驻的，这颗开关由 CSS 藏起来，这个状态没人读。
+   * "窄不窄"交给媒体查询而不是 JS 里的 matchMedia——抽屉与常驻是同一份 DOM、两套样式，
+   * 再加一个断点判断就多出一份会和样式表打架的真相（窗口拖过 900px 时谁说了算）。
+   */
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // null = 还没问过宿主。未配置时首屏要给引导，否则用户对着一个"能打字但发不出去"的框发愣
   const [modelReady, setModelReady] = useState<boolean | null>(null);
@@ -213,6 +221,9 @@ export function App(): React.JSX.Element {
   /** 每个会话离开时的 scrollTop 与是否贴底，切回来原样恢复 */
   const scrollMemoryRef = useRef<Map<string, { scrollTop: number; atBottom: boolean }>>(new Map());
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  /** 抽屉容器与顶栏那颗开关：焦点在两者之间往返（见下面的 effect） */
+  const sidebarRef = useRef<HTMLElement>(null);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   // 事件流只订阅一次，当前会话靠 ref 取：切 Bot 时重建订阅会把正在流式的连接掐掉
   const activeSessionRef = useRef<string | null>(null);
   // 连点两个 Bot 会并发载入两次，只有最后一次允许写进界面
@@ -742,6 +753,38 @@ export function App(): React.JSX.Element {
     groupOpen ||
     botFormTarget !== null ||
     archiveTarget !== null;
+
+  /**
+   * 窄窗抽屉的焦点与 Esc。
+   *
+   * 不用 useDialogFocus：那个 hook 是给模态弹层写的（焦点陷阱 + 关闭时还焦点），
+   * 而抽屉不是模态——遮罩后面就是对话区，把 Tab 关在 264px 里反而挡了"看一眼就去打字"。
+   * 这里只做两件必须做的事：打开时把焦点移进抽屉（否则焦点还留在抽屉外面，读屏用户不知道它开了），
+   * 关闭时还给那颗开关（抽屉此刻 visibility: hidden，焦点留在里面等于焦点凭空消失）。
+   */
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    sidebarRef.current?.focus();
+    function onKey(event: KeyboardEvent): void {
+      // 输入法组词时的 Esc 是"取消候选"
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Escape") return;
+      /*
+       * Esc 分层，沿用主界面现有的那套判断，不另造一套：
+       * 1. 输入框里有草稿/@ 联想时，composer 已经 preventDefault 吃掉这一次——草稿优先；
+       * 2. 浮层开着时归浮层（useDialogFocus），压在下面的抽屉不该跟着关。
+       * 所以监听挂在冒泡阶段：上面两层先过手，它们认领了这里就什么都不做。
+       * 挂捕获阶段会抢在 composer 之前，按 Esc 会连抽屉带草稿一起收掉。
+       */
+      if (event.defaultPrevented || overlayOpenRef.current) return;
+      setSidebarOpen(false);
+    }
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      sidebarToggleRef.current?.focus();
+    };
+  }, [sidebarOpen]);
 
   /** 偏好变了：落到 <html data-motion>（CSS 靠它关动画）并持久化 */
   useEffect(() => {
@@ -1526,6 +1569,31 @@ export function App(): React.JSX.Element {
     <div className="shell">
       <header className="topbar">
         <div className="topbar__left">
+          {/*
+            窄窗才有这颗按钮（宽窗由 CSS 藏起来，见样式 99-responsive.css）。
+            900px 以下左栏收成抽屉，没有它就再也回不到 Bot 列表。
+            纯图标，语义交给 aria-label；aria-expanded 说明抽屉当前是开是关。
+          */}
+          <button
+            ref={sidebarToggleRef}
+            type="button"
+            className="btn btn--ghost btn--sm topbar__menu"
+            onClick={() => setSidebarOpen((open) => !open)}
+            aria-label="打开 Bot 列表"
+            aria-expanded={sidebarOpen}
+            title="Bot 列表"
+            data-testid="sidebar-toggle"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+              <path
+                d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
           <span className="brand">HiBot</span>
           {/*
             当前在跟谁说话，一眼能看到；它同时是「Bot 设置」的入口——
@@ -1631,8 +1699,23 @@ export function App(): React.JSX.Element {
         </div>
       </header>
 
-      <div className="workspace">
-        <aside className="sidebar" aria-label="Bot 列表">
+      {/* workspace--drawer 只在窄窗有样式（见 99-responsive.css 的媒体查询） */}
+      <div className={sidebarOpen ? "workspace workspace--drawer" : "workspace"}>
+        {/*
+          遮罩：只在 drawer 打开时挂上，点它关闭。宽窗下它 display: none，
+          所以"开着抽屉把窗口拉宽"不会在对话区上留一层挡住内容的半透明灰。
+          它对读屏是隐藏的、也不进 Tab 序——键盘用户走 Esc，遮罩只是鼠标的落点。
+        */}
+        {sidebarOpen ? (
+          <div
+            className="workspace__scrim"
+            aria-hidden="true"
+            onClick={() => setSidebarOpen(false)}
+            data-testid="sidebar-scrim"
+          />
+        ) : null}
+        {/* tabIndex=-1：只做程序化聚焦的落点（打开抽屉时焦点进这里，读屏才会念出「Bot 列表」） */}
+        <aside className="sidebar" aria-label="Bot 列表" ref={sidebarRef} tabIndex={-1}>
           <div className="sidebar__title">Bot</div>
           <ul className="bot-list" data-testid="bot-list">
             {agents.map((agent) => {
@@ -1648,7 +1731,11 @@ export function App(): React.JSX.Element {
                       type="button"
                       className={`bot-item${active ? " bot-item--active" : ""}`}
                       aria-current={active ? "page" : undefined}
-                      onClick={() => void selectAgent(agent)}
+                      onClick={() => {
+                        // 窄窗下点 Bot 是想看对话：抽屉顺势收起，别让它挡着正文
+                        setSidebarOpen(false);
+                        void selectAgent(agent);
+                      }}
                       data-testid="bot-item"
                     >
                       <BotAvatar agent={agent} size={18} />
