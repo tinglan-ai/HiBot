@@ -69,12 +69,18 @@
   list-style: none;
 }
 
+/*
+ * 这里只管一件虚拟滚动会看的事：行间距。行内的排版（grid 列、署名、气泡）
+ * 全在 features/chat/components/message-row.css —— 组件 CSS 在打包顺序上先于本文件，
+ * 两边都写同一条属性时"谁最后生效"就成了看顺序的谜题，所以干脆不重叠。
+ */
 .msg {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
   animation: rise var(--dur-base) var(--ease-out-quint);
-  /* 行间距由行自己带（见 .thread 的说明）：虚拟滚动的占位块不能被算进这个间距 */
+  /*
+   * 行间距由行自己带（见 .thread 的说明），数值必须等于 use-virtual-list 的 THREAD_GAP：
+   * 虚拟滚动按"每行内容高 + 20"推算占位块高度，这里改成别的值，
+   * 屏外那一段的高度就和真实内容对不上，长对话滚起来会越滚越偏。
+   */
   margin-bottom: var(--space-5);
   /*
    * 这里**不再**用 content-visibility: auto。
@@ -93,54 +99,8 @@
   to { opacity: 1; transform: none; }
 }
 
-.msg__role {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
-}
-
-.msg--user .msg__role { color: var(--brand-700); }
-
-.msg__text {
-  font-size: var(--text-base);
-  line-height: 24px;
-  color: var(--color-text-primary);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.msg--user .msg__text {
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  padding: var(--space-3) var(--space-4);
-}
-
-.msg__reasoning {
-  font-size: var(--text-xs);
-  line-height: 20px;
-  color: var(--color-text-tertiary);
-  border-left: 2px solid var(--n-300);
-  padding-left: var(--space-3);
-  white-space: pre-wrap;
-}
-
-/* 流式光标：只动 opacity，不触发布局 */
-.caret {
-  display: inline-block;
-  width: 2px;
-  height: 1em;
-  margin-left: 2px;
-  vertical-align: -0.15em;
-  background: var(--color-brand-solid);
-  animation: blink 1s steps(2, start) infinite;
-}
-
-@keyframes blink {
-  50% { opacity: 0; }
-}
+/* 行内部（署名行、头像、正文/气泡、悬停复制、折叠）的样式跟着组件走：见
+   features/chat/components/message-row.css —— 那里也能整块替换，不动这个文件。 */
 
 .empty {
   max-width: 760px;
@@ -162,31 +122,63 @@
 }
 
 /**
- * 内联错误条：原因一行、按钮一组。
- * 按钮是"出错时就地处理"的入口，不能做成 toast——toast 消失后用户只剩一句红字。
+ * 内联错误条：第一行"图标 + 原因"，第二行"动作"。
+ *
+ * 拆成两行是因为原来的单行在长原因下会把按钮挤成一列竖排字；
+ * 而动作必须一直是图上就能点到的实体按钮——它是"出错时就地处理"的唯一入口，
+ * 不能做成 toast（toast 消失后用户手里只剩一句红字）。
  */
 .error {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: var(--space-3);
+  row-gap: var(--space-2);
   max-width: 760px;
   margin: var(--space-4) auto 0;
-  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
   background: var(--color-bad-bg);
   color: var(--color-bad-fg);
   font-size: var(--text-sm);
+  line-height: 20px;
+}
+
+/* 图标只是把"出事了"这层意思提前半秒传到：原因文字本身说清了是什么事 */
+.error__icon {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: var(--radius-full);
+  background: var(--color-bad-fg);
+  color: var(--color-bad-bg);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  line-height: 1;
 }
 
 .error__text {
-  flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
 .error__actions {
   display: flex;
-  flex: 0 0 auto;
-  gap: var(--space-1);
+  flex-wrap: wrap;
+  grid-column: 2;
+  gap: var(--space-2);
+}
+
+/* 按钮压在警示底色上：描边与文字都跟同一套警示色，灰描边在这里会像另一个系统的控件 */
+.error .btn--ghost {
+  border-color: color-mix(in srgb, var(--color-bad-fg) 32%, transparent);
+  background: var(--color-surface);
+  color: var(--color-bad-fg);
+}
+
+.error .btn--ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-bad-fg) 12%, var(--color-surface));
 }
 

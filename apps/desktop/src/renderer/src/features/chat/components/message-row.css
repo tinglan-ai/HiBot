@@ -1,6 +1,25 @@
-/* 系统提示：成员进出这类会话事件，只占一行浅色字，不抢发言人的位置 */
+/* message-row.css —— 单条消息内部：头像列、署名行、正文/气泡、悬停操作、折叠、流式光标
+   行与行之间的间距**不在**这里：它必须与 use-virtual-list 的 THREAD_GAP 严格相等，
+   和 .msg 一起留在 30-chat.css（在这里改会让占位块高度和真实内容对不上）。 */
+
+/* ---------- 角色区分 ---------- */
+/* 一行是 grid：左列头像、右列正文。默认单列，Bot 行在下面把左列打开 */
+.msg {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/*
+ * Bot 回复走文档流：左列 28px 放头像，正文自己占满整行。
+ * 不做成气泡，是因为长回复套进气泡后左右各让出两层内边距，一屏能读的字少了两成。
+ */
+.msg--bot {
+  grid-template-columns: 28px minmax(0, 1fr);
+  column-gap: var(--space-3);
+}
+
 .msg--system {
-  align-items: center;
+  justify-items: center;
 }
 
 .msg__system {
@@ -9,4 +28,195 @@
   line-height: 20px;
   color: var(--color-text-tertiary);
   text-align: center;
+}
+
+.msg__avatar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  /* 顶边对齐名字那一行，不与正文垂直居中：长回复居中后头像会飘到看不见的地方 */
+  padding-top: 2px;
+}
+
+.msg__content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+/* 用户消息是"我说的"：右对齐、没有头像列，和左侧的文档流一眼分得开 */
+.msg--user .msg__content {
+  align-items: flex-end;
+}
+
+.msg__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 20px;
+}
+
+.msg--user .msg__head {
+  justify-content: flex-end;
+}
+
+.msg__role {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  /* 加粗而不是换色：两种主题下都不用赌哪一个品牌色刚好够对比度 */
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 数字等宽：一列时间上下对齐，扫一眼就能看出间隔多久 */
+.msg__time {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 悬停操作 ---------- */
+/*
+ * 复制按钮常驻布局、只用 opacity 显隐：
+ * 用 display:none 会让它从 Tab 顺序里消失（键盘用户永远够不到），
+ * 用"隐藏时才占位"的写法又会让鼠标一移入就把正文挤动一下。
+ */
+.msg__copy {
+  margin-left: auto;
+  padding: 1px var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  cursor: pointer;
+  opacity: 0;
+  /* 看不见的时候也不吃点击：否则点到行尾空白会莫名触发一次复制 */
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out-quint);
+}
+
+.msg:hover .msg__copy,
+.msg:focus-within .msg__copy {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msg__copy:hover {
+  background: var(--color-hover);
+}
+
+.msg__copy:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
+
+.msg--user .msg__copy {
+  margin-left: var(--space-1);
+}
+
+/* ---------- 正文 ---------- */
+.msg__body {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* 用户消息才是一枚气泡：淡品牌底由 --brand-500 混出来，暗色主题自动跟着变 */
+.msg--user .msg__body {
+  max-width: min(720px, 100%);
+  padding: var(--space-3) var(--space-4);
+  /* 只收窄右下角，视觉上指向"这句是我发的" */
+  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl);
+  background: color-mix(in srgb, var(--brand-500) 9%, var(--color-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 14%, transparent);
+}
+
+.msg__text {
+  font-size: var(--text-base);
+  line-height: 24px;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/*
+ * 纯文本阶段的换行要留着：markdown 落地前正文就是一个文本节点，不留 pre-wrap 会把
+ * 多行回答压成一行。落地后根元素里是 <p>/<ul>/<pre> 这些块，块之间的排版归
+ * 32-markdown.css 管（它在本文件之后加载），这里就不再往它们的行内空白里伸手。
+ */
+.msg__text:not(:has(> *)) {
+  white-space: pre-wrap;
+}
+
+.msg__reasoning {
+  max-width: 100%;
+  padding-left: var(--space-3);
+  /* 用语义边框色而不是 --n-300：色阶不随主题翻转，暗色下那条会变成一条刺眼的亮线 */
+  border-left: 2px solid var(--color-border);
+  font-size: var(--text-xs);
+  line-height: 20px;
+  color: var(--color-text-tertiary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 长回复折叠 ---------- */
+/*
+ * 纯文字按钮：长回复里再冒出一个实心块按钮，比正文本身还抢眼。
+ * 品牌色在暗色下换成更亮的一档（brand-600 在近黑底上读不清）。
+ */
+.msg__fold {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--brand-600);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.msg--user .msg__fold {
+  align-self: flex-end;
+}
+
+.msg__fold:hover {
+  text-decoration: underline;
+}
+
+.msg__fold:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+[data-theme="dark"] .msg__fold {
+  color: var(--brand-400);
+}
+
+/* ---------- 流式光标 ---------- */
+/*
+ * 一颗呼吸的圆点，替掉原来的闪烁竖条。
+ * 只动 opacity/transform：动 width/height 会让流式那一行每帧都重排，
+ * 虚拟滚动正挂在它的高度上，跟着一起抖。
+ */
+.caret {
+  width: 6px;
+  height: 6px;
+  margin: 9px 0 0 2px;
+  border-radius: var(--radius-full);
+  background: var(--color-brand-solid);
+  animation: breathe 1.4s var(--ease-out-quint) infinite;
+}
+
+@keyframes breathe {
+  0%, 100% { opacity: 0.35; transform: scale(0.75); }
+  50% { opacity: 1; transform: scale(1); }
 }
