@@ -35,3 +35,19 @@
   line-height: 1;
 }
 
+/*
+ * 左栏那一处要 22px（配合 40px 的行高）。
+ *
+ * 尺寸是内联写在元素上的，CSS 只有 !important 压得住——所以把范围收到 .sidebar，
+ * 别让它溢出到消息署名、表单预览这些用同一组件的地方。
+ * 以后若给 BotAvatar 加 size 变体，这两条就该删掉。
+ */
+.sidebar .bot-avatar {
+  width: 22px !important;
+  height: 22px !important;
+}
+
+/* emoji 兜底的字号也是内联按 size 算出来的（0.82×），跟着放大一档，不然它缩在正中间 */
+.sidebar .bot-avatar__emoji {
+  font-size: 18px !important;
+}
