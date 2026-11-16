@@ -8,6 +8,15 @@
   --color-warn-bg: #fdf3e3;
   --color-warn-fg: #8a5a12;
   --color-warn-line: #e8b96b;
+
+  /*
+   * 卡片里"凹进去"的底色：参数块、输出块、影响面、目标路径。
+   *
+   * 优先吃合并后 00-tokens 里的 --color-raised；这个分支上它还没进来，
+   * 就退到一条跟着主题走的 color-mix。绝不拿 --n-200 之类的中性色阶兜底：
+   * 色阶不随主题翻转，暗色下会变成近白底配近白字，文字直接消失。
+   */
+  --card-inset-bg: var(--color-raised, color-mix(in srgb, var(--color-text-primary) 6%, var(--color-surface)));
 }
 
 [data-theme="dark"] {
@@ -16,10 +25,15 @@
   --color-warn-line: #6b4c1d;
 }
 
+/* ---------- 工具卡 ---------- */
+/*
+ * 12px 圆角 + 1px 边 + 无阴影：它嵌在消息流里，卡片自己先"安静"下来，
+ * 让状态胶囊的颜色成为唯一的注意力入口。
+ */
 .tool {
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--n-200);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
   padding: var(--space-2) var(--space-3);
   margin: var(--space-2) 0;
   font-size: var(--text-xs);
@@ -28,37 +42,143 @@
 .tool__head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-2);
+  min-width: 0;
 }
 
-.tool__name {
+.tool__icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+}
+
+/* 动作 + 目标一行读完；目标太长就截断，完整值留在 title 里 */
+.tool__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--color-text-secondary);
+}
+
+.tool__target {
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   color: var(--color-text-primary);
 }
 
+/* 状态胶囊：四态四色。文字始终在——颜色不是唯一的信息载体 */
 .tool__status {
+  position: relative;
+  flex: 0 0 auto;
+  overflow: hidden;
+  padding: 1px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.tool--ok .tool__status { background: var(--color-ok-bg); color: var(--color-ok-fg); }
+.tool--error .tool__status { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+.tool--denied .tool__status { background: var(--color-warn-bg); color: var(--color-warn-fg); }
+
+.tool--running .tool__status {
+  background: color-mix(in srgb, var(--brand-500) 14%, transparent);
+  color: var(--color-brand-solid);
+}
+
+/*
+ * 运行中：一道微光扫过胶囊，不用 spinner。
+ * 转圈在"等一个不出声的进程"这件事上会被读成"卡住重试"；微光只表示"还在跑"。
+ * 只动 transform：长对话里几十张卡可能同时动，动 background-position 会一直重绘整条消息。
+ */
+.tool--running .tool__status::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 32%,
+    color-mix(in srgb, var(--brand-500) 40%, transparent) 50%,
+    transparent 68%
+  );
+  transform: translateX(-100%);
+  animation: tool-running-shimmer 1.6s var(--ease-out-quint) infinite;
+}
+
+@keyframes tool-running-shimmer {
+  to { transform: translateX(100%); }
+}
+
+.tool__args {
+  margin-top: var(--space-2);
+  color: var(--color-text-secondary);
+}
+
+.tool__args summary {
+  cursor: pointer;
   color: var(--color-text-tertiary);
 }
 
-.tool--ok .tool__status { color: var(--color-ok-fg); }
-.tool--error .tool__status { color: var(--color-bad-fg); }
-.tool--denied .tool__status { color: var(--color-warn-fg); }
-.tool--running .tool__status { color: var(--color-brand-solid); }
+.tool__args summary:hover { color: var(--color-text-secondary); }
 
-.tool__args {
-  margin: var(--space-2) 0 0;
-  color: var(--color-text-secondary);
-  white-space: pre-wrap;
-  word-break: break-all;
+.tool__args summary:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.tool__name {
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
 }
 
-.tool__summary {
-  margin-top: var(--space-1);
+.tool__args pre {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2);
+  max-height: 160px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--card-inset-bg);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 输出块：和参数块同为"凹进去"的底色，但它是结果不是细节，所以带一条复制入口 */
+.tool__output {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--card-inset-bg);
+}
+
+.tool__output-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+
+.tool__copy-status {
   color: var(--color-text-tertiary);
 }
 
+.tool__copy-status--bad {
+  color: var(--color-bad-fg);
+}
+
+.tool__summary {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  color: var(--color-text-primary);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* ---------- 会话内审批卡 ---------- */
 .approvals {
   display: flex;
   flex-direction: column;
@@ -66,7 +186,8 @@
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--color-border);
-  background: var(--color-surface);
+  /* 容器用页面底色：卡片自己才是白面，"这里挂着几张卡"才数得清 */
+  background: var(--color-bg);
   /* 一轮里连调几个工具会同时挂几张审批卡；不给上限会把输入框顶出窗口 */
   max-height: 40vh;
   overflow-y: auto;
@@ -78,10 +199,25 @@
   width: 100%;
   max-width: 760px;
   box-sizing: border-box;
-  border: 1px solid var(--color-warn-line);
-  background: var(--color-warn-bg);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
   border-radius: var(--radius-lg);
   padding: var(--space-3) var(--space-4);
+}
+
+/*
+ * 三档视觉，靠边框形态区分，不靠整卡换色：
+ * 普通 = 中性边框；高风险 = 左侧 3px 红条（再配「高风险」文字标签）；
+ * 已挂起 = 虚线框——它是"停住了在等你"，不是出错，不该用红色。
+ */
+.approval--high {
+  border-left-width: 3px;
+  border-left-style: solid;
+  border-left-color: var(--color-bad-fg);
+}
+
+.approval--suspended {
+  border-style: dashed;
 }
 
 .approval__head {
@@ -128,26 +264,35 @@
   font-size: var(--text-xs);
 }
 
-/* 影响面：用户点允许前最该读的一行。高风险用坏色，并配文字标签（不只靠颜色） */
+/*
+ * 影响面：用户点允许前最该读的一行。
+ * 浅底块把它和上面的理由分开——它是一句"后果"，不是又一段说明。
+ */
 .approval__impact {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-2);
   margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--card-inset-bg);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
 }
 
 .approval__impact--high {
+  background: var(--color-bad-bg);
   color: var(--color-bad-fg);
 }
 
+/* 「高风险」用实心红标而不是红字：它得在红底块里也一眼可见 */
 .approval__risk {
+  flex: 0 0 auto;
   padding: 0 6px;
   border-radius: var(--radius-full);
-  background: var(--color-bad-bg);
-  color: var(--color-bad-fg);
+  background: var(--color-bad-fg);
+  color: var(--color-surface);
   font-weight: 600;
 }
 
@@ -170,7 +315,8 @@
   flex: 1 1 240px;
   padding: 2px 6px;
   border-radius: var(--radius-sm);
-  background: var(--code-bg, var(--n-200));
+  background: var(--card-inset-bg);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   color: var(--color-text-primary);
   word-break: break-all;
 }
@@ -208,17 +354,26 @@
   font-size: var(--text-xs);
 }
 
+.approval__args summary {
+  cursor: pointer;
+  color: var(--color-text-tertiary);
+}
+
+.approval__args summary:hover { color: var(--color-text-secondary); }
+
 .approval__args pre {
   margin: var(--space-1) 0 0;
   padding: var(--space-2);
-  background: var(--code-bg, var(--n-200));
+  background: var(--card-inset-bg);
   border-radius: var(--radius-sm);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   white-space: pre-wrap;
   word-break: break-all;
   max-height: 160px;
   overflow: auto;
 }
 
+/* 按钮从左到右：拒绝（文字）→ 总是允许（描边）→ 允许这一次（实心主操作） */
 .approval__actions {
   display: flex;
   gap: var(--space-2);
@@ -247,13 +402,24 @@
   background: var(--color-hover);
 }
 
-/* 审批卡里的次要按钮用警示色，和卡片本身同一个语义 */
-.approval .btn--ghost {
-  border-color: var(--color-warn-line);
-  color: var(--color-warn-fg);
+/*
+ * 文字按钮：拒绝这类"会毁掉一件事"的动作不该和主操作抢注意力，
+ * 所以不画框，只靠危险色（外加文字本身）表态。
+ */
+.btn--text {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--color-text-secondary);
 }
 
-.approval .btn--ghost:hover:not(:disabled) {
-  background: rgb(232 185 107 / 0.18);
+.btn--text:hover:not(:disabled) {
+  background: var(--color-hover);
 }
 
+.btn--danger {
+  color: var(--color-bad-fg);
+}
+
+.btn--danger:hover:not(:disabled) {
+  background: var(--color-bad-bg);
+}

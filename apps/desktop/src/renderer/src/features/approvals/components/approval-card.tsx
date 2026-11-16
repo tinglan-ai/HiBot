@@ -28,7 +28,12 @@ export function ApprovalCard({
     approval.status === undefined || approval.status === "pending" || approval.status === "suspended";
 
   return (
-    <div className={`approval${embedded ? " approval--embedded" : ""}`} data-testid={`${testIdPrefix}-card`}>
+    <div
+      className={`approval${embedded ? " approval--embedded" : ""}${
+        approval.highRisk ? " approval--high" : ""
+      }${approval.status === "suspended" ? " approval--suspended" : ""}`}
+      data-testid={`${testIdPrefix}-card`}
+    >
       <div className="approval__head">
         <span className="approval__dot" aria-hidden="true" />
         需要你确认
@@ -54,29 +59,31 @@ export function ApprovalCard({
       ) : null}
       {decidable ? (
         <div className="approval__actions">
+          {/* 从左到右：拒绝（文字）→ 总是允许（描边）→ 允许这一次（实心主操作）。
+              主操作靠"实心品牌色"这一件事表态，其余两个只做退让，不抢视线。 */}
           <button
-            className="btn btn--ghost"
+            className="btn btn--text btn--danger"
             data-testid={`${testIdPrefix}-deny`}
             onClick={() => onDecide(approval.id, "deny")}
           >
             拒绝
           </button>
-          <button
-            className="btn btn--ghost"
-            data-testid={`${testIdPrefix}-once`}
-            onClick={() => onDecide(approval.id, "once")}
-          >
-            允许这一次
-          </button>
           {approval.grantScope ? (
             <button
-              className="btn"
+              className="btn btn--ghost"
               data-testid={`${testIdPrefix}-always`}
               onClick={() => onDecide(approval.id, "always")}
             >
               总是允许
             </button>
           ) : null}
+          <button
+            className="btn"
+            data-testid={`${testIdPrefix}-once`}
+            onClick={() => onDecide(approval.id, "once")}
+          >
+            允许这一次
+          </button>
         </div>
       ) : null}
     </div>

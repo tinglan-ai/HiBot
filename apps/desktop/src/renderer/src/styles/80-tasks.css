@@ -26,36 +26,72 @@
   background: var(--color-bg);
 }
 
-.job__head {
-  display: flex;
+/*
+ * 一条任务一行：状态点 → 状态字 → 命令首行 → Bot → 耗时（靠右）。
+ * 命令吃掉所有剩余宽度并在超长时省略；其余列都不许压缩，
+ * 否则窗口一窄就变成"Hi… 耗时 3…"这种读不出来的东西。
+ */
+.job__row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
   align-items: center;
   gap: var(--space-2);
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
 }
 
-.job__status {
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: var(--text-xs);
-  background: var(--color-hover);
-  color: var(--color-text-secondary);
+/* 状态点按终态上色；旁边的状态字保证颜色不是唯一信息载体 */
+.job__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-text-tertiary);
 }
 
-.job__status--running { background: var(--color-bad-bg); color: var(--color-bad-fg); }
-.job__status--done { background: var(--color-ok-bg); color: var(--color-ok-fg); }
-.job__status--failed { background: var(--color-bad-bg); color: var(--color-bad-fg); }
-.job__status--killed { background: var(--color-bad-bg); color: var(--color-bad-fg); }
-.job__status--interrupted { background: var(--color-hover); color: var(--color-text-secondary); }
+/* 运行中的点缓慢呼吸：告诉用户"它还在动"，但不用转圈抢眼 */
+.job__dot--running {
+  background: var(--color-brand-solid);
+  animation: job-dot-live 1.4s var(--ease-out-quint) infinite;
+}
+
+.job__dot--done { background: var(--color-ok-fg); }
+.job__dot--failed { background: var(--color-bad-fg); }
+
+/* 被停 / 被中断是"人把它停了"，不是它自己坏了：留灰，不用红 */
+.job__dot--killed,
+.job__dot--interrupted {
+  background: var(--color-text-tertiary);
+}
+
+@keyframes job-dot-live {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+.job__status {
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
 
 /* 命令可能上千字：一行省略，完整内容放 title，别把列表撑爆 */
 .job__command {
-  display: block;
+  min-width: 0;
   overflow: hidden;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   font-size: var(--text-sm);
   color: var(--color-text-primary);
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.job__bot {
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+.job__time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .job__meta {
@@ -69,14 +105,37 @@
   margin-top: 2px;
 }
 
+/*
+ * 点了停止、进程还没退：按钮已经是 disabled，再给一层呼吸，
+ * 让"正在停"和"点了没反应"看起来不一样（通道是 opacity，不触发布局）。
+ */
+.job__stop--busy {
+  animation: job-stop-busy 1.2s var(--ease-out-quint) infinite;
+}
+
+@keyframes job-stop-busy {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 0.9; }
+}
+
 .job__group {
   margin-top: var(--space-3);
 }
 
+/* 组头带计数：一眼知道"还有几个在跑" */
 .job__group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   margin: 0 0 var(--space-1);
   font-size: var(--text-sm);
   color: var(--color-text-secondary);
+}
+
+.job__group-count {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .job__group-empty {
@@ -101,16 +160,56 @@
   color: var(--color-text-secondary);
 }
 
+/* ---------- 时间线 ---------- */
+/*
+ * 真竖线 + 圆点，而不是一行行文字：
+ * 线画在列表上、点画在每一项上，所以线的长度跟着实际条目走，不会多出一截。
+ * 圆点的语气跟任务终态一致（完成绿 / 失败红 / 被停灰），创建与开始是中性/品牌色。
+ */
 .job__timeline {
+  position: relative;
   margin: 0;
-  padding-left: var(--space-3);
+  padding-left: 18px;
+  list-style: none;
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
 }
 
-.job__timeline li {
-  margin: 2px 0;
+.job__timeline::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--color-border);
 }
+
+.job__point {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 4px 0;
+  min-height: 18px;
+}
+
+/* 圆点是不透明的，自己就把身后的竖线盖住了，不需要再给白边 */
+.job__point::before {
+  content: "";
+  position: absolute;
+  left: -17px;
+  top: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-text-tertiary);
+}
+
+.job__point--brand::before { background: var(--color-brand-solid); }
+.job__point--ok::before { background: var(--color-ok-fg); }
+.job__point--bad::before { background: var(--color-bad-fg); }
+.job__point--warn::before { background: var(--color-warn-fg); }
 
 .job__timeline-label {
   display: inline-block;
@@ -130,6 +229,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-bg);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   font-size: var(--text-xs);
   white-space: pre-wrap;
   word-break: break-all;
@@ -148,10 +248,21 @@
   margin-top: var(--space-3);
 }
 
+/* 输出块的工具条：左边说"现在有多少行"，右边是复制与跳到末尾 */
 .job__output-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
   margin-bottom: var(--space-1);
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
+}
+
+.job__output-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-left: auto;
 }
 
 .job__output {
@@ -162,6 +273,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-bg);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   font-size: var(--text-xs);
   line-height: 1.5;
   white-space: pre-wrap;
@@ -241,4 +353,3 @@
   color: var(--color-text-tertiary);
   font-size: 11px;
 }
-

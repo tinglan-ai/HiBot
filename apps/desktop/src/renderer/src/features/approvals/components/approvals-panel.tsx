@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
+  AgentSummary,
   ApprovalSummary,
   GrantSummary,
 } from "@hibot/protocol";
@@ -14,6 +15,7 @@ import { formatGrantExpiry } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { EmptyState, ErrorState } from "../../../components/feedback.js";
+import { BotAvatar } from "../../bots/components/bot-avatar.js";
 import { ApprovalCard, ApprovalFacts } from "./approval-card.js";
 
 /** 一次拉多少条已处理审批。50 条足够翻"上周它想动我什么"，再多面板自己就要滚很久 */
@@ -59,7 +61,28 @@ export function ApprovalsPanel({
   // null = 还没拉到。拉到之前页签上写「…」而不是 0：写 0 是在说假话
   const [history, setHistory] = useState<ApprovalSummary[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  /** 审批历史只带 agentId/agentName，头像得自己补齐 */
+  const [agents, setAgents] = useState<ReadonlyMap<string, AgentSummary>>(() => new Map());
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+
+  /*
+   * 补一张 Bot 头像表。
+   *
+   * 历史是跨会话的，"哪个 Bot 想干的"全靠这张脸来认；拉失败就退回纯名字——
+   * 头像是帮人回忆的，不是信息本身，不能因为它让整个列表报错。
+   */
+  useEffect(() => {
+    let cancelled = false;
+    void client
+      .listAgents()
+      .then((list) => {
+        if (!cancelled) setAgents(new Map(list.map((agent) => [agent.id, agent])));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
 
   const loadHistory = useCallback(async () => {
     try {
@@ -180,7 +203,11 @@ export function ApprovalsPanel({
             {history !== null && history.length > 0 ? (
               <ul className="panel__list">
                 {history.map((item) => (
-                  <ApprovalHistoryItem item={item} key={item.id} />
+                  <ApprovalHistoryItem
+                    item={item}
+                    key={item.id}
+                    agent={item.agentId === null ? undefined : agents.get(item.agentId)}
+                  />
                 ))}
               </ul>
             ) : null}
@@ -230,7 +257,14 @@ export function ApprovalsPanel({
  * 「哪个 Bot」是这张卡的重点：历史是跨会话的，只看到"运行命令：rmdir"想不起是谁要干的。
  * Bot 被删了就直说"已删除的 Bot"，不编造名字。
  */
-function ApprovalHistoryItem({ item }: { item: ApprovalSummary }): React.JSX.Element | null {
+function ApprovalHistoryItem({
+  item,
+  agent,
+}: {
+  item: ApprovalSummary;
+  /** 找不到 Bot（被删了/还没拉到）时不画头像，只留名字 */
+  agent: AgentSummary | undefined;
+}): React.JSX.Element | null {
   // 宿主的历史接口只返回终态；旧宿主万一混进待处理，这里静默跳过而不是显示一个空徽标
   if (!isDecided(item.status)) return null;
   const status = item.status;
@@ -245,7 +279,10 @@ function ApprovalHistoryItem({ item }: { item: ApprovalSummary }): React.JSX.Ele
           {approvalStatusLabel(status)}
         </span>
         <span className="history__time">{formatDecidedAt(item.decidedAt, Date.now())}</span>
-        <span className="history__bot">{item.agentName || "已删除的 Bot"}</span>
+        <span className="history__bot">
+          {agent === undefined ? null : <BotAvatar agent={agent} size={16} />}
+          {item.agentName || "已删除的 Bot"}
+        </span>
       </div>
       <div className="history__desc">{item.description}</div>
       <div className="history__reason">{item.reason}</div>

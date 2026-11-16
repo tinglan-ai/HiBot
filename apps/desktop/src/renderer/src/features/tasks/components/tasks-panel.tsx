@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import type { TaskSummary } from "@hibot/protocol";
+import { useEffect, useRef, useState } from "react";
+import type { TaskStatus, TaskSummary } from "@hibot/protocol";
 import { type HibotClient } from "../../../lib/client.js";
+import { copyText } from "../../../lib/clipboard.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { EmptyState } from "../../../components/feedback.js";
@@ -14,6 +15,9 @@ import {
 
 /** 空态引导用的示例：够长、能转后台，又不依赖具体项目结构 */
 const EXAMPLE_COMMAND = "npm test";
+
+/** 复制反馈的统一时长：短到不挡视线，长到够看一眼 */
+const COPIED_FLASH_MS = 1_500;
 
 /**
  * 任务面板（HIB-066/067）。
@@ -44,13 +48,15 @@ export function TasksPanel({
   onUseExample: (command: string) => void;
 }): React.JSX.Element {
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+  const outputRef = useRef<HTMLPreElement>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [output, setOutput] = useState("");
   const [outputOffset, setOutputOffset] = useState(0);
   const [outputError, setOutputError] = useState<string | null>(null);
   const [outputNote, setOutputNote] = useState<string | null>(null);
   const [outputTruncated, setOutputTruncated] = useState(false);
-  const [copied, setCopied] = useState(false);
+  /** 刚复制的是哪一块：命令和输出各有一个按钮，反馈必须对得上 */
+  const [copied, setCopied] = useState<"command" | "output" | null>(null);
   // 面板每次被列表轮询重新渲染都会重算"已经跑了多久"，不需要额外定时器
   const now = Date.now();
 
@@ -102,35 +108,46 @@ export function TasksPanel({
   }, [client, openId]);
 
   const groups = groupTasks(tasks);
+  // "最新 N 行"是给用户判断"值不值得读"的：空输出不该算成 1 行
+  const outputLines = output === "" ? 0 : output.replace(/\n$/, "").split("\n").length;
 
-  const copyCommand = async (task: TaskSummary): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(task.command);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1_500);
-    } catch {
+  /** 剪贴板被拒时要说出来：静默失败会被当成"复制成功了但粘不出来" */
+  const copy = async (what: "command" | "output", text: string): Promise<void> => {
+    if (!(await copyText(text))) {
       setOutputError("复制失败：当前环境不允许访问剪贴板。");
+      return;
     }
+    setCopied(what);
+    window.setTimeout(() => setCopied(null), COPIED_FLASH_MS);
+  };
+
+  /** 输出是往下长的：想确认"最新一行"时不该让用户自己滚鼠标 */
+  const jumpToEnd = (): void => {
+    const el = outputRef.current;
+    if (el !== null) el.scrollTop = el.scrollHeight;
   };
 
   const renderItem = (task: TaskSummary): React.JSX.Element => {
     const isStopping = stopping.has(task.id);
+    const stoppingNow = isStopping && task.status === "running";
     const expanded = task.id === openId;
     const timeline = taskTimeline(task);
     return (
       <li className="job" data-testid="job-item" key={task.id}>
-        <div className="job__head">
-          <span className={`job__status job__status--${task.status}`} data-testid="job-status">
-            {isStopping && task.status === "running" ? "停止中…" : TASK_STATUS_LABEL[task.status]}
+        <div className="job__row">
+          <span className={`job__dot job__dot--${task.status}`} aria-hidden="true" />
+          <span className="job__status" data-testid="job-status">
+            {stoppingNow ? "停止中…" : TASK_STATUS_LABEL[task.status]}
           </span>
+          <code className="job__command" title={task.command}>
+            {commandHead(task.command)}
+          </code>
+          <span className="job__bot">{task.agentName ?? "HiBot"}</span>
           <span className="job__time">
-            {task.agentName ?? "HiBot"} · {task.status === "running" ? "已跑 " : "耗时 "}
+            {task.status === "running" ? "已跑 " : "耗时 "}
             <span data-testid="task-duration">{taskDuration(task, now)}</span>
           </span>
         </div>
-        <code className="job__command" title={task.command}>
-          {commandHead(task.command)}
-        </code>
         <div className="job__meta">
           {task.outputBytes} 字节输出
           {task.exitCode === null ? "" : `　退出码 ${task.exitCode}`}
@@ -147,9 +164,10 @@ export function TasksPanel({
           {task.status === "running" ? (
             <button
               type="button"
-              className="btn btn--sm"
+              className={`btn btn--sm${isStopping ? " job__stop--busy" : ""}`}
               onClick={() => onStop(task.id)}
               disabled={isStopping}
+              aria-busy={isStopping}
               data-testid="job-stop"
             >
               {isStopping ? "停止中…" : "停止"}
@@ -162,7 +180,10 @@ export function TasksPanel({
             <div className="job__section-title">时间线</div>
             <ol className="job__timeline" data-testid="task-detail-timeline">
               {timeline.map((entry) => (
-                <li key={`${entry.label}-${entry.at}`}>
+                <li
+                  className={`job__point job__point--${timelineTone(entry.label, task.status)}`}
+                  key={`${entry.label}-${entry.at}`}
+                >
                   <span className="job__timeline-label">{entry.label}</span>
                   <time dateTime={new Date(entry.at).toISOString()}>{formatTimelineTime(entry.at)}</time>
                 </li>
@@ -174,17 +195,37 @@ export function TasksPanel({
               <button
                 type="button"
                 className="btn btn--ghost btn--sm job__copy"
-                onClick={() => void copyCommand(task)}
+                onClick={() => void copy("command", task.command)}
                 data-testid="task-copy"
               >
-                {copied ? "已复制" : "复制命令"}
+                {copied === "command" ? "已复制" : "复制命令"}
               </button>
             </div>
             <pre className="job__command-full">{task.command}</pre>
 
             <div className="job__output-head">
-              输出（{outputOffset} 字节）
-              {outputTruncated ? "　已达缓冲上限，更早的输出没有保留" : ""}
+              <span data-testid="task-output-lines">
+                最新 {outputLines} 行 · {outputOffset} 字节
+              </span>
+              {outputTruncated ? <span>已达缓冲上限，更早的输出没有保留</span> : null}
+              <span className="job__output-actions">
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => void copy("output", output)}
+                  data-testid="task-output-copy"
+                >
+                  {copied === "output" ? "已复制" : "复制"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={jumpToEnd}
+                  data-testid="task-output-jump"
+                >
+                  跳到末尾
+                </button>
+              </span>
             </div>
             {outputError === null ? null : (
               <div className="settings__status settings__status--bad" role="alert">
@@ -196,7 +237,7 @@ export function TasksPanel({
                 {outputNote}
               </div>
             )}
-            <pre className="job__output" data-testid="job-output">
+            <pre className="job__output" data-testid="job-output" ref={outputRef}>
               {output === "" ? (outputNote === null ? "（还没有输出）" : "") : output}
             </pre>
           </div>
@@ -239,7 +280,10 @@ export function TasksPanel({
         ) : (
           <>
             <section className="job__group" data-testid="task-group-active">
-              <h3 className="job__group-title">进行中（{groups.active.length}）</h3>
+              <h3 className="job__group-title">
+                进行中
+                <span className="job__group-count">（{groups.active.length}）</span>
+              </h3>
               {groups.active.length === 0 ? (
                 <p className="job__group-empty">没有正在跑的任务。</p>
               ) : (
@@ -247,7 +291,10 @@ export function TasksPanel({
               )}
             </section>
             <section className="job__group" data-testid="task-group-done">
-              <h3 className="job__group-title">已完成（{groups.done.length}）</h3>
+              <h3 className="job__group-title">
+                已完成
+                <span className="job__group-count">（{groups.done.length}）</span>
+              </h3>
               {groups.done.length === 0 ? (
                 <p className="job__group-empty">完成的任务会出现在这里。</p>
               ) : (
@@ -278,4 +325,28 @@ function formatTimelineTime(at: number): string {
   const time = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
   const sameDay = new Date().toDateString() === d.toDateString();
   return sameDay ? time : `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${time}`;
+}
+
+/**
+ * 时间线圆点的语气。
+ *
+ * 只有"结束"这一点的颜色有意义：它跟着任务终态走（完成绿 / 失败红 / 被人停掉是琥珀）。
+ * 创建是中性、开始是品牌色——扫一眼就知道走到哪一步、最后结果是什么。
+ */
+function timelineTone(
+  label: string,
+  status: TaskStatus,
+): "neutral" | "brand" | "ok" | "bad" | "warn" {
+  if (label === "开始") return "brand";
+  if (label !== "结束") return "neutral";
+  switch (status) {
+    case "done":
+      return "ok";
+    case "failed":
+      return "bad";
+    case "killed":
+      return "warn";
+    default:
+      return "neutral";
+  }
 }
