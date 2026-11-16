@@ -1,2 +1,183 @@
-/* 32-markdown.css —— Markdown 渲染（标题/列表/代码块/表格）
-   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。 */
+/* 32-markdown.css —— Markdown 块元素排版（标题/列表/代码块/表格）
+   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。
+
+   选择器一律以 .msg__text 开头，只作用于消息正文内部的块元素：
+   气泡的宽度、对齐、white-space 归 30-chat.css，本文件在它之后加载，
+   一旦写 .msg__text 自身的属性就会把气泡布局覆盖掉。 */
+
+.msg__text p {
+  margin: 0 0 var(--space-2);
+  line-height: 1.75;
+}
+
+.msg__text h2,
+.msg__text h3,
+.msg__text h4 {
+  margin: var(--space-4) 0 var(--space-2);
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.msg__text h2 { font-size: var(--text-md); }
+.msg__text h3 { font-size: var(--text-base); }
+.msg__text h4 { font-size: var(--text-sm); }
+
+/* 块与块之间靠 margin-bottom 分隔，首个元素不额外顶一段空白 */
+.msg__text > :first-child { margin-top: 0; }
+.msg__text > :last-child { margin-bottom: 0; }
+
+.msg__text ul,
+.msg__text ol {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-5);
+}
+
+.msg__text li {
+  line-height: 1.75;
+}
+
+.msg__text li + li {
+  margin-top: var(--space-1);
+}
+
+/* 嵌套列表贴着上一行，不额外撑开 */
+.msg__text li > ul,
+.msg__text li > ol {
+  margin: var(--space-1) 0 0;
+}
+
+.msg__text blockquote {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+.msg__text hr {
+  margin: var(--space-4) 0;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.msg__text a {
+  /* 链接靠下划线而不只是颜色："能点"不能只用一个颜色通道表达 */
+  color: var(--color-brand-solid);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.msg__text del { color: var(--color-text-secondary); }
+.msg__text strong { font-weight: 600; }
+
+/*
+ * 行内代码：--code-bg 在暗色主题里由 70-approvals.css 定义成深色，
+ * 亮色主题没有定义，回落到 --n-200。直接写 --n-200 暗色下会是近白色块。
+ */
+.msg__text code {
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg, var(--n-200));
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 0.92em;
+}
+
+/* ---------- 围栏代码块：标题行（语言名 + 复制）+ 代码体 ---------- */
+.msg__text .md-code {
+  margin: 0 0 var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--code-bg, var(--n-200));
+  overflow: hidden;
+}
+
+.msg__text .md-code__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  /* 固定最小高度：流式中围栏闭合那一刻多出「复制」按钮，代码块不该跟着长高 */
+  min-height: 28px;
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.msg__text .md-code__lang {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg__text .md-code__copy {
+  flex: none;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.msg__text .md-code__copy:hover {
+  background: var(--n-300);
+  color: var(--color-text-primary);
+}
+
+[data-theme="dark"] .msg__text .md-code__copy:hover {
+  background: var(--n-800);
+}
+
+.msg__text .md-code__copy:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
+
+.msg__text pre {
+  margin: 0;
+  padding: var(--space-3);
+  /* 长命令是常态：横向滚动，绝不折行把命令折成两行 */
+  overflow-x: auto;
+  background: var(--code-bg, var(--n-200));
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.msg__text pre code {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: inherit;
+}
+
+/* ---------- 表格 ---------- */
+.msg__text .md-table {
+  margin: 0 0 var(--space-2);
+  overflow-x: auto;
+}
+
+.msg__text table {
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.msg__text th,
+.msg__text td {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  line-height: 1.6;
+  text-align: left;
+  vertical-align: top;
+}
+
+/* 表头底纹同样走 --code-bg：暗色下 --n-200 是近白 */
+.msg__text th {
+  background: var(--code-bg, var(--n-200));
+  font-weight: 600;
+}
