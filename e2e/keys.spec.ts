@@ -83,7 +83,7 @@ async function focused(win: Page): Promise<string> {
   });
 }
 
-test("Ctrl+K 打开「对话」面板并把焦点放进搜索框", async () => {
+test("Ctrl+K 打开命令面板并自动聚焦；从里面进「对话」面板的搜索框", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-keys-search-"));
   try {
     const { app, win } = await launchApp(home);
@@ -92,12 +92,29 @@ test("Ctrl+K 打开「对话」面板并把焦点放进搜索框", async () => {
       await win.locator("[data-testid=composer]").click();
       expect(await focused(win)).toBe("composer");
 
+      // 语义变了：Ctrl+K 现在是命令面板（动作入口），不再是「对话」面板的搜索框
       await win.keyboard.press("Control+k");
-      await expect(win.locator("[data-testid=sessions-panel]")).toBeVisible({ timeout: 10_000 });
-      // 焦点必须真的在搜索框里：否则用户按 Ctrl+K 之后还要再 Tab 一次才能打字
-      expect(await focused(win)).toBe("session-search");
+      await expect(win.locator("[data-testid=command-palette]")).toBeVisible({ timeout: 10_000 });
+      expect(await focused(win)).toBe("command-input");
 
       // 打一句话进去，证明这个框是活的、能收到键盘输入
+      await win.keyboard.type("香蕉");
+      await expect(win.locator("[data-testid=command-input]")).toHaveValue("香蕉");
+      await win.keyboard.press("Escape");
+      // 等面板真的卸掉再按第二次：不然那一下 Ctrl+K 会变成"关掉还没关完的面板"
+      await expect(win.locator("[data-testid=command-palette]")).toHaveCount(0, { timeout: 10_000 });
+
+      // 原来 Ctrl+K 的能力（去对话里搜消息）还在，只是要走面板里那条动作
+      await win.keyboard.press("Control+k");
+      expect(await focused(win)).toBe("command-input");
+      await expect(win.locator("[data-testid=command-input]")).toHaveValue("");
+      await win.keyboard.type("消息");
+      // 回车执行的是面板里选中的第一条（焦点始终留在输入框上）
+      await expect(win.locator("[data-testid=command-option]").first()).toContainText("打开「对话」面板");
+      await win.keyboard.press("Enter");
+      await expect(win.locator("[data-testid=sessions-panel]")).toBeVisible({ timeout: 10_000 });
+      // 焦点必须真的在搜索框里：否则用户进了面板还要再 Tab 一次才能搜
+      expect(await focused(win)).toBe("session-search");
       await win.keyboard.type("香蕉");
       await expect(win.locator("[data-testid=session-search]")).toHaveValue("香蕉");
 

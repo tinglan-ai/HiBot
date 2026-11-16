@@ -3,21 +3,27 @@
    改顺序等于改动级联优先级，别随意调。 */
 
 /* ---------- 快捷键速查浮层（Ctrl+/，HIB-135） ---------- */
-/* 四组 × 每组最多 6 行：520px 够一行放下说明与键位，再窄就得折行 */
+/*
+ * 四组 × 每组最多 6 行。
+ * 560px 是因为全局组多了一行"Ctrl+1~4 四个键"：520px 下那一行的说明会被挤到两行，
+ * 一行两行的混在一起，扫读时节奏就乱了。
+ */
 .settings__panel--keymap {
-  max-width: 520px;
+  max-width: 560px;
 }
 
+/* 收一档：组与组之间留白比行间距大一档就够，留太多会让这是一张表的感觉散掉 */
 .keymap__group {
-  margin-bottom: var(--space-4);
+  margin-bottom: var(--space-3);
 }
 
 .keymap__title {
-  margin: 0 0 var(--space-1);
+  margin: 0 0 2px;
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--color-text-tertiary);
-  letter-spacing: 0.04em;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .keymap__list {
@@ -30,8 +36,11 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: 3px 0;
+  /* 12px 行高 + 2px 内边距：一屏能看完全部四组，不用滚 */
+  padding: 2px 0;
   border-bottom: 1px solid var(--color-border);
+  font-size: var(--text-xs);
+  line-height: 18px;
 }
 
 .keymap__row:last-child {
