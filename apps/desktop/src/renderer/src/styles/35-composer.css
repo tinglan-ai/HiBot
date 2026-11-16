@@ -79,13 +79,20 @@
   font: inherit;
   resize: none;
   outline: none;
-  transition: border-color var(--dur-fast) var(--ease-out-quint),
-    box-shadow var(--dur-fast) var(--ease-out-quint);
+  transition: border-color var(--dur-fast) var(--ease-out-quint);
 }
 
+/*
+ * 输入框聚焦：一圈贴着边框的环。
+ *
+ * 原来那层 3px 的 box-shadow 光晕糊在边框外面，看起来像"这个框在发光"，
+ * 而键盘用户需要的是"焦点在这里"的清晰边界；改用 outline 还能省掉一次阴影重绘。
+ * 颜色走 --color-focus-ring：两种主题下都过 WCAG 3:1。
+ */
 .composer__input:focus-visible {
-  border-color: var(--brand-500);
-  box-shadow: 0 0 0 3px rgb(172 97 221 / 0.18);
+  border-color: var(--color-focus-ring);
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
 }
 
 .btn {
@@ -107,6 +114,22 @@
 .btn:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
+}
+
+/* 发送是输入区唯一的主动作：品牌色实心 + 稍重的字重，在一排描边控件里一眼认得出 */
+.composer .btn {
+  min-width: 76px;
+  font-weight: 600;
+}
+
+/* 停止是"打断正在跑的一回合"：用告警色描边把两者分开，又不至于像删除那么重 */
+.composer .btn--ghost {
+  border-color: var(--color-warn-line);
+  color: var(--color-warn-fg);
+}
+
+.composer .btn--ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-warn-fg) 12%, transparent);
 }
 
 /*
