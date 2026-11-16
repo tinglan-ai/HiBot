@@ -7,7 +7,13 @@
    依据：docs-internal/20-前端/01-设计系统与视觉语言（ADR-0006 暖色系）
    ============================================================ */
 :root {
-  /* 中性色 11 档 · 暖灰 H=50 */
+  /*
+   * 中性色 11 档 · 暖灰 H=50。
+   *
+   * 这 11 档是**绝对色**，不随主题翻转：组件里直接拿 --n-200 当背景，暗色下就是
+   * 近白底配近白字。要"浅一档的底"必须走语义 token（--color-surface / --color-hover /
+   * --color-bg），色阶只用来定义语义 token 自己。
+   */
   --n-0: #ffffff;    --n-100: #faf7f5;  --n-200: #f2eeeb;
   --n-300: #e7e1de;  --n-400: #d7cfcb;  --n-500: #b8afaa;
   --n-600: #948a85;  --n-700: #706762;  --n-800: #4e4642;
@@ -70,6 +76,13 @@
   --color-bg: var(--n-1000);
   --color-surface: #1e1815;
   --color-border: var(--n-800);
+  /*
+   * 暗色下描边要压一档。
+   *
+   * n-600 在 #1e1815 上是 5.21:1——当成 1px 输入框描边就是一道亮线，暗色界面会显得吵；
+   * n-700 是 3.18:1，刚好过 WCAG 1.4.11 对界面组件边界的 3:1，也安静。浅色主题不动。
+   */
+  --color-border-strong: var(--n-700);
   --color-text-primary: var(--n-200);
   --color-text-secondary: var(--n-300);
   --color-text-tertiary: var(--n-400);
@@ -81,6 +94,66 @@
   --color-bad-bg: #341919;
   --color-bad-fg: #ff8b8b;
   color-scheme: dark;
+}
+
+/* ============================================================
+   8 个主题色（M2-HIB-102）
+   ============================================================
+   只覆盖 --brand-400/500/600/700 四档。全站品牌色都走这四个变量
+   （实心按钮、选中态、焦点环、徽标、链接、气泡边、头像环），
+   所以换主题色是改 4 个变量，而不是满地改颜色。
+
+   每个色都按同一组对比度锚点求解，切换时界面"分量"不变
+   （有的色刺眼、有的色发灰，比整片变色更难受）：
+     --brand-600 在页面底色 #faf7f5 上 ≥ 4.5:1  —— 品牌色文字；也是实心按钮底，白字放上去 ≈5.4:1
+     --brand-400 在暗色面板 #1e1815 上 ≥ 4.5:1  —— 暗色下的品牌字/焦点环
+     --brand-500 在白底上 ≥ 3:1                 —— 输入框聚焦描边、选中态浅染（非文字）
+   下面每个色注明实测值：600/浅底、400/暗底、500/浅底。
+
+   两条选择器一起写：data-accent 打在 <html> 上（全局生效），
+   data-accent-swatch 打在设置面板的色块上——色块必须自带颜色，
+   否则当前主题色一来，八个色块会全变成同一个色。 */
+
+/* 暖紫：就是 :root 里的默认值，这里重复一份给色块用（色块不继承"默认"） */
+[data-accent="violet"], [data-accent-swatch="violet"] {
+  --brand-400: #c188ea; --brand-500: #ac61dd;
+  --brand-600: #9543c6; --brand-700: #7b2da8;   /* 5.05 / 6.67 / 3.57 */
+}
+
+[data-accent="blue"], [data-accent-swatch="blue"] {
+  --brand-400: #6fa2e8; --brand-500: #4082e0;
+  --brand-600: #2167ca; --brand-700: #1a52a0;   /* 5.10 / 6.69 / 3.59 */
+}
+
+[data-accent="teal"], [data-accent-swatch="teal"] {
+  --brand-400: #24b0bf; --brand-500: #1e8f9b;
+  --brand-600: #187580; --brand-700: #135d65;   /* 5.05 / 6.72 / 3.61 */
+}
+
+[data-accent="green"], [data-accent-swatch="green"] {
+  --brand-400: #3fb479; --brand-500: #349364;
+  --brand-600: #2a7751; --brand-700: #215f40;   /* 5.11 / 6.70 / 3.58 */
+}
+
+[data-accent="amber"], [data-accent-swatch="amber"] {
+  --brand-400: #e18e12; --brand-500: #b7730f;
+  --brand-600: #945e0c; --brand-700: #754a0a;   /* 5.09 / 6.75 / 3.60 */
+}
+
+[data-accent="orange"], [data-accent-swatch="orange"] {
+  --brand-400: #eb854a; --brand-500: #d65e18;
+  --brand-600: #ae4c13; --brand-700: #8a3c0f;   /* 5.12 / 6.67 / 3.60 */
+}
+
+[data-accent="rose"], [data-accent-swatch="rose"] {
+  --brand-400: #e7829d; --brand-500: #dd4e75;
+  --brand-600: #c82651; --brand-700: #9f1e41;   /* 5.11 / 6.75 / 3.63 */
+}
+
+/* 石墨：几乎无色，给"不想看到彩色"的人。色阶偏暖灰，和中性色是同一族 */
+[data-accent="graphite"], [data-accent-swatch="graphite"] {
+  --brand-400: #a59f93; --brand-500: #898173;
+  --brand-600: #70695e; --brand-700: #59534a;   /* 5.09 / 6.67 / 3.61 */
 }
 
 * { box-sizing: border-box; }

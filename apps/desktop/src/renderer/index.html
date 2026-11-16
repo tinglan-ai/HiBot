@@ -1,11 +1,31 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;"
     />
+    <!--
+      首帧兜底（M2-HIB-101）。
+      data-theme 刻意不写死在 HTML 里：写死 "light" 的话下面这段媒体查询永远匹配不上，
+      深色用户在 JS 落地前会先看到一屏白。
+      这套规则只在 data-theme 还缺席时生效（:not([data-theme])），main.tsx 一打上属性就整体失效，
+      配色交回 00-tokens.css。两个色值与 --n-100 / --n-1000 相同——这里还没有任何 token 可用。
+      只能是 <style>：CSP 放开了 style-src 'unsafe-inline'，但没放开内联 script。
+    -->
+    <style>
+      /*
+       * 底色只写进 :root:not([data-theme])。
+       * 不能无条件给 html 上底色：html 一旦有自己的 background，body 的背景就不再
+       * 传播到画布上，暗色下窗口四周（含过卷区）会露出这块浅色。
+       */
+      :root:not([data-theme]) { background: #faf7f5; }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme]) { background: #130e0c; color-scheme: dark; }
+        :root:not([data-theme]) body { background: #130e0c; }
+      }
+    </style>
     <title>HiBot</title>
   </head>
   <body>
