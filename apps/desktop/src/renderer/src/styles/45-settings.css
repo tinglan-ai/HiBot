@@ -12,6 +12,18 @@
   --shadow-panel: 0 16px 40px -12px color-mix(in srgb, var(--n-1000) 20%, transparent);
 }
 
+/*
+ * 暗色下弹层要"浮"得更用力。
+ *
+ * 40% 的近黑压在近黑底色上几乎看不出深浅，弹层和后面的对话糊成一片；
+ * 提到 62% 才分得出前后。投影同理：暗底上的黑投影本就不显，加深一档让边缘立住
+ * （浅色主题的这两条值不动，浅底上 40% 已经够，再重就脏了）。
+ */
+[data-theme="dark"] {
+  --color-scrim: color-mix(in srgb, var(--n-1000) 62%, transparent);
+  --shadow-panel: 0 18px 44px -12px color-mix(in srgb, var(--n-1000) 76%, transparent);
+}
+
 .topbar__actions {
   display: flex;
   /* 不参与压缩：左边涨出一个长会话标题时，这里三个按钮不能被挤成半个 */

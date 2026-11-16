@@ -2,7 +2,18 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
 import { applyMotionPreference, readMotionPreference } from "./lib/motion.js";
+import { initTheme } from "./lib/theme.js";
 import "./styles.css";
+
+/**
+ * 主题先于动效落地，两者都必须在 React 挂载之前。
+ *
+ * 主题晚一帧的代价最大：用户会先看到一整屏浅色界面再跳成深色，比没有这个功能还难看。
+ * 所以这里直接读 localStorage 并给 <html> 打上 data-theme/data-accent，
+ * 组件树从第一帧起就在正确的配色里渲染。index.html 里那段内联 <style>
+ * 兜的是"连这份 CSS 都还没落地"的更早一瞬。
+ */
+initTheme();
 
 /**
  * 动效偏好在 React 挂载之前就落到 <html>。

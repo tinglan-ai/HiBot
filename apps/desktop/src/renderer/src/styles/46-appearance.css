@@ -1,2 +1,135 @@
-/* 46-appearance.css —— 外观设置（主题与主题色选块）
-   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。 */
+/* 46-appearance.css —— 外观设置（主题模式分段控件 + 主题色色板）
+   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。
+
+   颜色只用语义 token，不写死：整套外观在浅色/深色下都靠 00-tokens.css 的映射换，
+   这里不出现任何 #hex —— 一旦出现，暗色主题就会立刻坏。 */
+
+/* ---------- 外观区 ---------- */
+/* 独立一段：上面是网关表单，这里换主题，跟"配模型"不是一回事，所以拉一条分隔线 */
+.appearance {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+
+.appearance__title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.appearance__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.appearance__label {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+/*
+ * 分段控件：一个凹槽 + 三个等宽格。
+ * 凹槽用 --color-hover（浅色 n-200 / 暗色 n-800），选中格盖上 --color-surface，
+ * 于是"选中的那块是凸出来的"，两种主题下都读得出来，不用另挑颜色。
+ */
+.appearance__segments {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-hover);
+}
+
+.appearance__segment {
+  height: 30px;
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out-quint),
+    color var(--dur-fast) var(--ease-out-quint);
+}
+
+.appearance__segment:hover:not([aria-pressed="true"]) {
+  color: var(--color-text-primary);
+}
+
+/*
+ * 选中态：底色 + 字重 + 阴影，三样一起变。
+ * 只靠颜色区分的话，在色弱/低对比屏幕上看不出选的是哪个。
+ */
+.appearance__segment[aria-pressed="true"] {
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--n-1000) 14%, transparent);
+}
+
+.appearance__segment:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  /* 负偏移：分段控件四格挤在一起，外扩的环会被相邻格盖住 */
+  outline-offset: -2px;
+}
+
+/* ---------- 主题色色板 ---------- */
+/* 色块之间留出 gap：选中环画在色块外面，内边距不够会互相压住 */
+.appearance__accents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 3px;
+}
+
+.accent-swatch {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-full);
+  /* 具体色由 00-tokens.css 的 [data-accent-swatch=…] 给到 --brand-* */
+  background: var(--brand-500);
+  cursor: pointer;
+  /* 一圈内描边：浅色块（比如琥珀）在浅底上不至于边缘糊掉 */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--n-1000) 14%, transparent);
+  transition: transform var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
+}
+
+/* 暗色下亮一档：600/500 在深色面板上会糊成一块，看不出色相 */
+[data-theme="dark"] .accent-swatch {
+  background: var(--brand-400);
+}
+
+.accent-swatch:hover {
+  /* 只动 transform：改宽高会触发相邻色块重排 */
+  transform: scale(1.08);
+}
+
+/*
+ * 选中态 = 一圈带缝的环（先铺一圈面板底色当缝，再套品牌环）。
+ * 环是形状上的差异，不依赖颜色；aria-pressed 给读屏。
+ */
+.accent-swatch[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 3.5px var(--color-focus-ring);
+}
+
+.accent-swatch:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 3px;
+}
+
+/* 动效偏好在这里也是最后一个字段：不再需要额外留白 */
+.appearance .settings__field--check {
+  margin-bottom: 0;
+}

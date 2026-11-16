@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type {
   ProviderList,
   ProviderSettings,
@@ -13,6 +13,13 @@ import {
 } from "../../../lib/settings.js";
 import { errorText } from "../../../lib/error.js";
 import { type MotionPreference } from "../../../lib/motion.js";
+import {
+  THEME_ACCENTS,
+  THEME_MODES,
+  getTheme,
+  setTheme,
+  subscribeTheme,
+} from "../../../lib/theme.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { ModelNameField } from "./model-name-field.js";
 
@@ -56,6 +63,9 @@ export function SettingsPanel({
   // 删网关不可撤销（密钥文件跟着删），所以点一下还得再问一次
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+  // 主题状态的唯一来源是 lib/theme.ts 的 store：面板只读它、写它，不自己留一份副本，
+  // 否则将来的命令面板改了主题，这里会显示上一个值。
+  const theme = useSyncExternalStore(subscribeTheme, getTheme, getTheme);
 
   /** 把某个网关填进表单。apiKey 永远留空：明文不回显，留空就是"不改" */
   const editProvider = useCallback((provider: ProviderSettings | null) => {
@@ -382,25 +392,86 @@ export function SettingsPanel({
           </label>
 
           {/*
-            动效开关（HIB-129）。
-            语义是"取或"：系统开了减少动效，或者这里勾上，任一成立就不动。
-            所以它不显示"系统当前是什么"——那个由操作系统决定，勾掉这里也不该假装能覆盖系统。
+            外观（M2-HIB-101/102）：独立一段。
+            它不是网关的一部分——网关是"怎么连模型"，这里是"界面长什么样"，
+            混在表单里会让人以为不改网关就不该动它。
           */}
-          <label className="settings__field settings__field--check">
-            <input
-              type="checkbox"
-              className="settings__checkbox"
-              checked={motion === "reduced"}
-              onChange={(event) => onMotionChange(event.target.checked ? "reduced" : "system")}
-              data-testid="settings-reduced-motion"
-            />
-            <span>
-              <span className="settings__label">减少动效</span>
-              <span className="settings__hint">
-                关掉面板展开、光标闪烁这类动画。系统里已经开启"减少动态效果"时同样生效。
+          <section className="appearance" aria-labelledby="appearance-title">
+            <h3 className="appearance__title" id="appearance-title">
+              外观
+            </h3>
+
+            <div className="appearance__group">
+              <span className="appearance__label" id="appearance-mode-label">
+                主题
               </span>
-            </span>
-          </label>
+              {/*
+                分段控件而不是下拉框：三选一，平铺出来一眼看到全部选项，少一次点击。
+                按钮自带键盘语义（Tab 可达、Enter/空格触发），aria-pressed 让读屏念出当前值。
+              */}
+              <div className="appearance__segments" role="group" aria-labelledby="appearance-mode-label">
+                {THEME_MODES.map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    className="appearance__segment"
+                    aria-pressed={theme.mode === mode.id}
+                    onClick={() => setTheme({ mode: mode.id })}
+                    data-testid={`theme-mode-${mode.id}`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="appearance__group">
+              <span className="appearance__label" id="appearance-accent-label">
+                主题色
+              </span>
+              <div className="appearance__accents" role="group" aria-labelledby="appearance-accent-label">
+                {THEME_ACCENTS.map((accent) => (
+                  <button
+                    key={accent.id}
+                    type="button"
+                    className="accent-swatch"
+                    /*
+                     * 色块里只有颜色，没有文字：可访问名字必须由 aria-label 提供，
+                     * 否则读屏只会念"按钮"。名字统一由 lib/theme.ts 给，不在这里再抄一遍。
+                     */
+                    aria-label={`主题色：${accent.label}`}
+                    title={accent.label}
+                    aria-pressed={theme.accent === accent.id}
+                    data-accent-swatch={accent.id}
+                    onClick={() => setTheme({ accent: accent.id })}
+                    data-testid={`accent-${accent.id}`}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/*
+              动效开关（HIB-129）。
+              语义是"取或"：系统开了减少动效，或者这里勾上，任一成立就不动。
+              所以它不显示"系统当前是什么"——那个由操作系统决定，勾掉这里也不该假装能覆盖系统。
+              它归外观：和主题一样是"这台机器上的界面偏好"，不该散在网关表单末尾。
+            */}
+            <label className="settings__field settings__field--check">
+              <input
+                type="checkbox"
+                className="settings__checkbox"
+                checked={motion === "reduced"}
+                onChange={(event) => onMotionChange(event.target.checked ? "reduced" : "system")}
+                data-testid="settings-reduced-motion"
+              />
+              <span>
+                <span className="settings__label">减少动效</span>
+                <span className="settings__hint">
+                  关掉面板展开、光标闪烁这类动画。系统里已经开启"减少动态效果"时同样生效。
+                </span>
+              </span>
+            </label>
+          </section>
 
         </div>
 
