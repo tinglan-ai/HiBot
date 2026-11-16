@@ -159,7 +159,8 @@
 .msg__reasoning {
   max-width: 100%;
   padding-left: var(--space-3);
-  border-left: 2px solid var(--n-300);
+  /* 用语义边框色而不是 --n-300：色阶不随主题翻转，暗色下那条会变成一条刺眼的亮线 */
+  border-left: 2px solid var(--color-border);
   font-size: var(--text-xs);
   line-height: 20px;
   color: var(--color-text-tertiary);
