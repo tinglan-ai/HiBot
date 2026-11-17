@@ -363,6 +363,32 @@ export function createMessagesRepo(db: Db) {
     },
 
     /**
+     * 上次进程死在工具调用中间时剩下的"运行中"工具卡（启动修补用）。
+     *
+     * 只捞"自己说自己在跑"的片段，**不判断该不该修**：挂着断点的回合是真的停在
+     * 那里等用户点审批，那张卡的"运行中"是事实。归属判定留给宿主（crash-safety），
+     * 仓库这边多一条对 journal 的依赖就是两个模块互相牵着走。
+     *
+     * 只扫未完成消息：一条已经记了 completed_at 的回复里不可能还有没跑完的调用
+     * （finish 先改卡片再收尾），把它算进来只会在大库上白扫一遍。
+     */
+    listStuckToolParts(): Array<{ id: string; messageId: string; sessionId: string; content: string }> {
+      const rows = allRows<{ id: string; message_id: string; session_id: string; content: string }>(
+        db,
+        `SELECT p.id AS id, p.message_id AS message_id, m.session_id AS session_id, p.content AS content
+           FROM message_parts p
+           JOIN messages m ON m.id = p.message_id
+          WHERE p.kind = 'tool_call' AND m.completed_at IS NULL AND p.content LIKE '%running%'`,
+      );
+      return rows.map((row) => ({
+        id: row.id,
+        messageId: row.message_id,
+        sessionId: row.session_id,
+        content: row.content,
+      }));
+    },
+
+    /**
      * 游标分页：取 seq < beforeSeq 的最近 limit 条，按 seq 升序返回。
      *
      * 首页不传 beforeSeq，取最近一页；再往前翻用上一页第一条的 seq（**不含**它，

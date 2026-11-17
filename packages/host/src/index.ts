@@ -22,6 +22,7 @@ import { createJobService, type PermissionTier } from "@hibot/tools";
 import { createFailOnceProvider, createMockProvider, createScriptedToolProvider, type LlmProvider } from "@hibot/llm";
 import { buildApp, newToken } from "./app.js";
 import { createAvatarStore } from "./avatars.js";
+import { planStuckToolRepairs, type StuckToolPart } from "./crash-safety.js";
 import { createEventBus } from "./events.js";
 import { createLogger, type Logger } from "./logger.js";
 import { createModelCatalog } from "./model-catalog.js";
@@ -81,6 +82,50 @@ function migrationsDir(): string {
 }
 
 /**
+ * 启动修补：上一个进程死在工具调用中间时，库里留着一张永远转圈的工具卡。
+ *
+ * 为什么会留下：工具卡的收尾（改状态、写审计、发事件）发生在命令跑完/文件写完**之后**，
+ * 进程一死，"之后"就不存在了。而这张卡不属于任何人——没有断点就不会有回合把它接上，
+ * 用户重启多少次看到的都是同一条"运行中"。这是最像功能的一条谎：它看着还在干活。
+ *
+ * 有断点的消息整条跳过：那条回合是真的停在那里等用户点审批，卡片的"运行中"是事实
+ * （判定在 crash-safety）。断点读不出来（坏 JSON）时整批不修——宁可留一张转圈的卡，
+ * 也不能把一条还在等审批的回合标成失败。
+ */
+function repairInterruptedToolCards(deps: {
+  messages: ReturnType<typeof createMessagesRepo>;
+  journal: ReturnType<typeof createJournalRepo>;
+  logger: Logger;
+}): void {
+  let stuck: StuckToolPart[] = [];
+  try {
+    stuck = deps.messages.listStuckToolParts();
+  } catch (error) {
+    deps.logger.warn("读取残留工具卡失败，跳过启动修补", {
+      detail: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
+  if (stuck.length === 0) return;
+
+  let parked: string[] = [];
+  try {
+    parked = deps.journal.listAll().map((row) => row.messageId);
+  } catch (error) {
+    deps.logger.warn("断点读不出来，跳过启动修补", {
+      detail: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
+
+  const repairs = planStuckToolRepairs(stuck, parked);
+  for (const repair of repairs) deps.messages.setPartContent(repair.partId, repair.content);
+  if (repairs.length > 0) {
+    deps.logger.info("修补了上次没跑完的工具卡", { repaired: repairs.length, candidates: stuck.length });
+  }
+}
+
+/**
  * 启动宿主。
  *
  * **硬约束（ADR-0002）**：这个文件不许 import 任何 `electron`。
@@ -128,6 +173,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   if (interrupted > 0) {
     logger.info("上次退出时有后台任务没跑完，已标记为中断", { count: interrupted });
   }
+  repairInterruptedToolCards({ messages, journal, logger });
   // 上一个进程的等待者已经不存在了，但"等待者没了"不等于"这个回合没救了"：
   // 有断点的转 suspended，决定一到就从断点续跑；没断点的才真的只能标超时。
   approvals.reclaimPending();
