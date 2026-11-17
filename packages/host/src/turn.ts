@@ -1,5 +1,5 @@
 import type { ChatMessage, LlmProvider, ToolCallPayload } from "@hibot/llm";
-import { describeToolCall } from "@hibot/protocol";
+import { describeToolCall, type BudgetStatus } from "@hibot/protocol";
 import {
   REQUEST_TOOLS_NAME,
   decide,
@@ -29,6 +29,7 @@ import type { EventBus } from "./events.js";
 import type { Logger } from "./logger.js";
 import type { UsageRepo } from "./usage.js";
 import { describeApproval } from "./approval-info.js";
+import { BudgetBlockedError } from "./budget.js";
 
 export interface RunTurnInput {
   sessionId: string;
@@ -109,6 +110,14 @@ export interface RunTurnDeps {
    * 拿自己的决定值来执行，就会执行一个用户并没有做出的决定。
    */
   awaitApproval: (approvalId: string, signal: AbortSignal) => Promise<"decided" | "aborted">;
+  /**
+   * 发模型请求前的额度检查（M3「预算」）。不传 = 不检查（测试与 CLI 沿用旧行为）。
+   *
+   * 每发一次请求都问一次，而不是回合开头问一次：一轮最多 8 次请求，而"调高上限"之后
+   * 用户点重试要立刻生效——读一次缓存的额度会让用户以为设置没保存。
+   * taskId 只在"这一轮刚好起了一个后台任务"时给，单任务上限才比得着对象。
+   */
+  budgetStatus?: (taskId?: string) => BudgetStatus;
 }
 
 /** 用户对一条审批能做的三种决定。 */
@@ -511,6 +520,27 @@ export async function resumeTurn(
 async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed: boolean }> {
   while (state.remainingRounds > 0) {
     if (state.signal.aborted) break;
+
+    /**
+     * 额度检查必须在发请求之前：超了就**一次模型请求都不发**——这是"钱不能悄悄花超"
+     * 唯一的硬保证，做事后记账只能让用户事后知道自己花超了。
+     *
+     * 为什么抛异常而不是 return { failed: true }：后者会让路由把这一轮报成
+     * 「回复失败：…（网关报错）」，一句关于网关的话，而真相是关于钱。抛出去走的是
+     * 同一条"回合没说完"的出口（completed_at 保持 NULL、可以重新生成），
+     * 区别只是错误里带着真正的原因，用户才知道该去改哪里。
+     */
+    const budget = deps.budgetStatus?.(state.taskIds.length === 1 ? state.taskIds[0] : undefined);
+    if (budget !== undefined && budget.level === "blocked") {
+      deps.logger.warn("额度已用完，这一轮不发模型请求", {
+        sessionId: state.sessionId,
+        hit: budget.hit,
+        usedTokens: budget.usedTokens,
+        usedUsd: budget.usedUsd,
+      });
+      throw new BudgetBlockedError(budget);
+    }
+
     state.remainingRounds -= 1;
 
     const round = await streamRound(deps, state);

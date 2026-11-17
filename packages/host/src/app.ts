@@ -43,7 +43,8 @@ import type {
   TurnPlanRow,
 } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
-import { createBudgetRoutes } from "./routes/budget.js";
+import { createBudgetRoutes, readBudgetSettings } from "./routes/budget.js";
+import { createBudgetGate } from "./budget.js";
 import { createTransferRoutes } from "./routes/transfer.js";
 import { AvatarValidationError, type AvatarStore } from "./avatars.js";
 import type { EventBus } from "./events.js";
@@ -612,6 +613,18 @@ export function buildApp(options: BuildAppOptions): Hono {
   );
 
   /**
+   * 发请求前的额度闸（M3「预算」）：三个数据源在这里接上，判定与文案在 budget.ts。
+   *
+   * 上限每次现读 budget.json（而不是启动时读一次）：用户在设置里调高之后点重试，
+   * 就该按新上限走——让他重启应用才生效，等于把这个设置做成一次性开关。
+   */
+  const budgetGate = createBudgetGate({
+    usage,
+    today: todayUsageTotals,
+    settings: () => readBudgetSettings(options.dataDir),
+  });
+
+  /**
    * 正在等用户决定的审批：id → 唤醒函数。
    *
    * 只负责"叫醒回合"，不传递决定值：并发的两次 decide 只有一次能过 CAS，
@@ -700,6 +713,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       workspaceRoot: options.workspaceRoot,
       tier,
       awaitApproval,
+      budgetStatus: budgetGate,
     };
   }
 
