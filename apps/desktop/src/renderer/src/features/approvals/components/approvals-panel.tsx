@@ -14,7 +14,7 @@ import {
 import { formatGrantExpiry } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
-import { EmptyState, ErrorState } from "../../../components/feedback.js";
+import { DelayedSkeleton, EmptyState, ErrorState } from "../../../components/feedback.js";
 import { BotAvatar } from "../../bots/components/bot-avatar.js";
 import { ApprovalCard, ApprovalFacts } from "./approval-card.js";
 import { ApprovalStack } from "./approval-stack.js";
@@ -54,6 +54,10 @@ export function ApprovalsPanel({
   pending,
   grants,
   actionError,
+  pendingError = null,
+  pendingLoading = false,
+  onRetryPending,
+  offline = false,
   onClose,
   onDecide,
   onRevoke,
@@ -63,6 +67,19 @@ export function ApprovalsPanel({
   grants: GrantSummary[];
   /** 面板内操作的错误（审批失败/撤销失败）：必须显示在面板里，别被遮罩挡在外面 */
   actionError?: string | null;
+  /**
+   * 待办列表拉取失败的原因。
+   *
+   * 与"确实没有待办"必须分开：以前这里拉不到就剩一个空数组，页签写着 0、
+   * 正文写「暂无待办」——用户以为没人等他，而实际上审批还挂在库里。
+   */
+  pendingError?: string | null;
+  /** 还没成功拉到过一次待办（首屏）：给骨架，别先画「暂无待办」 */
+  pendingLoading?: boolean;
+  /** 错误态里的重试：真的重新拉一次待办 */
+  onRetryPending?: () => Promise<void>;
+  /** 界面认为现在断线了：点批准不会生效，要在按之前就说清楚 */
+  offline?: boolean;
   onClose: () => void;
   onDecide: (id: string, decision: "once" | "always" | "deny") => void;
   onRevoke: (fingerprint: string) => void;
@@ -82,7 +99,19 @@ export function ApprovalsPanel({
   const [botFilter, setBotFilter] = useState("all");
   const [decisionFilter, setDecisionFilter] = useState<DecisionFilter>("all");
   const [timeFilter, setTimeFilter] = useState<TimeFilter>("all");
+  /** 待办错误态的重试按钮：等一次真实请求再解锁，防止连点发两次 */
+  const [pendingRetrying, setPendingRetrying] = useState(false);
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+
+  const retryPending = async (): Promise<void> => {
+    if (onRetryPending === undefined) return;
+    setPendingRetrying(true);
+    try {
+      await onRetryPending();
+    } finally {
+      setPendingRetrying(false);
+    }
+  };
 
   /*
    * 补一张 Bot 头像表。
@@ -202,9 +231,37 @@ export function ApprovalsPanel({
           </button>
         </div>
 
+        {/*
+          断线时"点了不会有反应"必须先说。
+          卡片上的按钮不改、也不禁用：禁用的按钮什么都不会说，用户只会再按三次。
+        */}
+        {offline && pending.length > 0 ? (
+          <div className="settings__status settings__status--bad" role="status" data-testid="approvals-offline-note">
+            现在没连上宿主，点头「批准」/「拒绝」暂时不会生效。等你看到顶上的黄条消失后再处理——
+            这些事一件都不会丢。
+          </div>
+        ) : null}
+
         {tab === "pending" ? (
           <section data-testid="approvals-pending" aria-label="待处理">
-            {pending.length === 0 ? (
+            {/*
+              四种状态分开（HIB-153）：拉取中 / 拉取失败 / 真的没有 / 有内容。
+              失败优先于空态：这时说「暂无待办」是在骗人（宿主那边可能正等着）。
+            */}
+            {pendingError === null ? null : (
+              <ErrorState
+                title="没能读到待处理的事"
+                detail={pendingError}
+                onRetry={onRetryPending === undefined ? undefined : () => void retryPending()}
+                retrying={pendingRetrying}
+                testId="approvals-pending-error"
+                retryTestId="approvals-pending-retry"
+              />
+            )}
+            {pendingError !== null && pending.length === 0 ? null : pendingLoading &&
+              pending.length === 0 ? (
+              <DelayedSkeleton lines={3} label="正在读取待处理的事" testId="approvals-pending-skeleton" />
+            ) : pending.length === 0 ? (
               /*
                 空态给一句"下一步能干什么"（HIB-052）。
                 只写「没有需要你决定的事」等于告诉用户"这儿现在没用"；
@@ -252,6 +309,10 @@ export function ApprovalsPanel({
           </section>
         ) : (
           <section data-testid="approvals-history" aria-label="已处理">
+            {/* 历史还在路上：给骨架，别让两个页签看起来都空着 */}
+            {history === null && historyError === null ? (
+              <DelayedSkeleton lines={4} label="正在读取审批历史" testId="approvals-history-skeleton" />
+            ) : null}
             {/* 历史拉取失败同样要有重试入口：这里以前只把原因当正文显示，用户没有下一步 */}
             {historyError === null ? null : (
               <ErrorState

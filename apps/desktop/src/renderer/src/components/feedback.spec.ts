@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { EmptyState, ErrorState, Skeleton } from "./feedback.js";
+import { DelayedSkeleton, EmptyState, ErrorState, Skeleton } from "./feedback.js";
 
 /**
  * 三个反馈组件的行为。
@@ -11,17 +11,22 @@ import { EmptyState, ErrorState, Skeleton } from "./feedback.js";
  * 服务端渲染验不出来——直接调用组件函数拿元素树，再手动调它的 onClick。
  * 这比引入 @testing-library 轻得多，也没有多一个依赖。
  */
+type FoundButton = { props: { onClick: () => void; disabled?: boolean } };
+
 /** 从元素树里按 type 找按钮：按位置找会在"有没有 hint"变化时错位 */
-function findButton(tree: unknown): { props: { onClick: () => void; disabled?: boolean } } | null {
-  const node = tree as { props?: { children?: unknown } } | null;
-  const children = node?.props?.children;
+function findButton(tree: unknown): FoundButton | null {
+  if (typeof tree !== "object" || tree === null) return null;
+  const element = tree as { type?: unknown; props?: Record<string, unknown> };
+  // 引导按钮现在是一个共用组件（FeedbackActionButton）：元素树里那一层是函数组件，
+  // 不是 <button>。把它当普通函数调一次拿到它渲染出的元素——它自己不带 hook，
+  // 所以这样调是安全的（带 hook 的组件不能这么验，见下面 DelayedSkeleton 的用例）。
+  if (typeof element.type === "function") {
+    return findButton((element.type as (props: Record<string, unknown>) => unknown)(element.props ?? {}));
+  }
+  if (element.type === "button") return element as FoundButton;
+  const children = element.props?.children;
   const list = Array.isArray(children) ? children : [children];
   for (const child of list) {
-    if (typeof child !== "object" || child === null) continue;
-    const element = child as { type?: unknown; props?: { children?: unknown } };
-    if (element.type === "button") {
-      return element as { props: { onClick: () => void; disabled?: boolean } };
-    }
     // 按钮可能被包在一层里（当前没有，但结构会变；按 type 找比按位置稳）
     const nested = findButton(child);
     if (nested !== null) return nested;
@@ -122,5 +127,25 @@ describe("Skeleton", () => {
   it("行数为 0 也给一条：空骨架等于什么都不显示", () => {
     const html = renderToStaticMarkup(createElement(Skeleton, { lines: 0 }));
     expect(html.match(/feedback__bone/g)?.length).toBe(1);
+  });
+});
+
+/**
+ * 延迟骨架的"前 120ms 什么都不画"。
+ *
+ * 只能验首帧：定时器到点之后的分支没有 DOM（也没有渲染器跑 effect）验不出来，
+ * 它由 e2e/four-states.spec.ts 用"故意慢 600ms 的响应"覆盖——
+ * 那条用例同时反证"慢加载时不能先画空态"。
+ *
+ * 这里走 renderToStaticMarkup 而不是直接调组件函数：组件里有 hook，
+ * 像普通函数那样调会 "Invalid hook call"；服务端渲染是真渲染器，effect 不跑，
+ * 正好就是"首帧"。
+ */
+describe("DelayedSkeleton", () => {
+  it("首帧什么都不画：几十毫秒就回来的请求不该在屏幕上闪一下", () => {
+    const html = renderToStaticMarkup(
+      createElement(DelayedSkeleton, { lines: 3, testId: "x-skeleton" }),
+    );
+    expect(html).toBe("");
   });
 });

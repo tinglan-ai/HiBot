@@ -23,7 +23,7 @@ import { sessionTitle } from "./lib/sessions.js";
 import { formatLastActive } from "./lib/time.js";
 import { chatReducer, initialChatState } from "./state/chat.js";
 import { ArchiveIcon } from "./components/ui/icons.js";
-import { EmptyState, ErrorState, Skeleton } from "./components/feedback.js";
+import { DelayedSkeleton, EmptyState, ErrorState, Skeleton } from "./components/feedback.js";
 import { OfflineBanner, type OfflinePhase } from "./components/offline-banner.js";
 import { PanelBoundary } from "./components/panel-fallback.js";
 import {
@@ -178,6 +178,15 @@ export function App(): React.JSX.Element {
   // 任务中心：面板关着也要 5 秒拉一次，否则用户发现不了"它还在跑"
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [tasksOpen, setTasksOpen] = useState(false);
+  /**
+   * 任务列表的四态（HIB-153）。
+   *
+   * loaded 记"有没有成功拉到过一次"而不是"此刻在不在请求"：列表每 5 秒轮询，
+   * 用后者会让任务面板每轮都闪一下骨架。error 单独记——失败时 tasks 还是空数组，
+   * 把空数组画成「还没有任务」就是假空态。
+   */
+  const [tasksLoaded, setTasksLoaded] = useState(false);
+  const [tasksError, setTasksError] = useState<string | null>(null);
   // 点了停止、进程还没退出的任务：按钮要显示"停止中"，不能让人连点
   const [stoppingTasks, setStoppingTasks] = useState<ReadonlySet<string>>(() => new Set());
   // 当前会话对象。顶栏那个按钮要显示标题，而 agent.sessionId 只是一个 id：
@@ -192,6 +201,15 @@ export function App(): React.JSX.Element {
    * 而库里其实有。宁可让输入框多等几百毫秒。
    */
   const [loadingSession, setLoadingSession] = useState(false);
+  /**
+   * 这段对话的历史没读到（HIB-153）。
+   *
+   * 与"这个对话确实还没聊过"必须分开：以前拉历史失败也只剩一个空消息区，
+   * 正文照旧写「跟「小周」说点什么」——用户以为记录没了，其实只是这次没读到。
+   * 单独记一份而不是塞进 state.error：错的是"读历史"，不是这一回合的对话，
+   * 它要带重试按钮、要占正文的位置，而不是缩在输入框上面的一条红字里。
+   */
+  const [sessionLoadError, setSessionLoadError] = useState<string | null>(null);
   /** 当前会话是否还有更早的消息；false 时「加载更早」直接不渲染 */
   const [hasMore, setHasMore] = useState(false);
   /** 当前已加载的最早一条消息的 seq，翻页游标；空会话为 null */
@@ -209,6 +227,14 @@ export function App(): React.JSX.Element {
   const [grants, setGrants] = useState<GrantSummary[]>([]);
   // 面板里的操作错误要显示在面板里：它压在上面时，对话区的红字用户根本看不到
   const [approvalsActionError, setApprovalsActionError] = useState<string | null>(null);
+  /**
+   * 待办列表拉到了没有（HIB-153）。
+   *
+   * 以前失败被静默吞掉、pending 停在空数组上：面板于是写「暂无待办」、徽标不亮，
+   * 而审批还在库里等人点头。失败必须能被面板说出来。
+   */
+  const [approvalsLoaded, setApprovalsLoaded] = useState(false);
+  const [approvalsError, setApprovalsError] = useState<string | null>(null);
   // 归档相关。archiveTarget 存整个 Bot 而不只是 id：确认层的标题要写名字和头像
   const [archiveTarget, setArchiveTarget] = useState<AgentSummary | null>(null);
   const [archiving, setArchiving] = useState(false);
@@ -216,6 +242,9 @@ export function App(): React.JSX.Element {
   // 左栏那个「已归档（N）」的数字取自这里，所以首屏就要拉一次，不能等点开才知道
   const [archived, setArchived] = useState<AgentSummary[]>([]);
   const [archivedOpen, setArchivedOpen] = useState(false);
+  /** 「已归档」面板的四态（HIB-153）：口径与任务列表相同，见 tasksLoaded */
+  const [archivedLoaded, setArchivedLoaded] = useState(false);
+  const [archivedError, setArchivedError] = useState<string | null>(null);
   /**
    * 窄窗抽屉（<900px）。
    *
@@ -438,6 +467,8 @@ export function App(): React.JSX.Element {
         rememberScroll(previousSid);
       }
       setLoadingSession(true);
+      // 换了一个会话：上一次的"没读到"不能挂在新的这段对话上
+      setSessionLoadError(null);
       setHasMore(false);
       setOldestSeq(null);
       setLoadingOlder(false);
@@ -494,7 +525,13 @@ export function App(): React.JSX.Element {
           dispatch({ type: "streaming", messageId: streamingId });
         }
       } catch (error) {
-        if (seq === loadSeqRef.current) dispatch({ type: "error", message: errorText(error) });
+        /*
+         * 历史没读到：交给正文的错误态（带重试），不再往错误条里塞一份。
+         *
+         * 两处同时说同一件事时，用户看到的是"提示 + 空白正文"，还是不知道该怎么办；
+         * 而这里多一个 setSessionLoadError 之后，正文那块地方就能自己给下一步。
+         */
+        if (seq === loadSeqRef.current) setSessionLoadError(errorText(error));
       } finally {
         // 被更新的一次载入作废时不要清：新的那次会自己清，提前清会让输入框在旧对话上解锁
         if (seq === loadSeqRef.current) setLoadingSession(false);
@@ -502,6 +539,18 @@ export function App(): React.JSX.Element {
     },
     [client, rememberScroll],
   );
+
+  /**
+   * 重读当前这段对话的历史。
+   *
+   * 正文错误态上那个「重试」：重新走一次完整的载入（seq 也要新占一个，
+   * 否则迟到的旧响应会把它当成已作废的那一次）。
+   */
+  const retryLoadSession = useCallback((): void => {
+    if (currentAgent === null || sessionId === null) return;
+    const seq = (loadSeqRef.current += 1);
+    void loadSession(currentAgent, sessionId, seq, currentSession);
+  }, [currentAgent, currentSession, loadSession, sessionId]);
 
   /**
    * 选中一个 Bot：有会话就直接载入，没有就现场建一个。
@@ -548,6 +597,23 @@ export function App(): React.JSX.Element {
   );
 
   /**
+   * 重拉归档列表。归档/恢复之后都调它，别让左栏的数字和面板里的列表各说各话。
+   *
+   * 失败时不清空：留着上一次的真实列表（面板的错误态会连同这份旧结果一起显示），
+   * 并把原因记下来交给面板——把空数组画成「还没有归档的 Bot」是在说假话。
+   * 返回 Promise：面板的重试按钮要等这一次往返真的走完再解锁。
+   */
+  const refreshArchived = useCallback(async (): Promise<void> => {
+    try {
+      setArchived(await client.listArchivedAgents());
+      setArchivedError(null);
+      setArchivedLoaded(true);
+    } catch (error) {
+      setArchivedError(errorText(error));
+    }
+  }, [client]);
+
+  /**
    * 拉 Bot 列表并载入第一个。
    *
    * 抽成可重入的 callback 而不是写在 effect 里：左栏的「重试」按钮要能再调一次。
@@ -562,13 +628,9 @@ export function App(): React.JSX.Element {
         const list = await client.listAgents();
         setAgents(list);
         setConn("online");
-        // 归档列表顺手拉一次：左栏那个「已归档（N）」的数字不能等用户点开才准
-        void client
-          .listArchivedAgents()
-          .then(setArchived)
-          .catch(() => {
-            // 拉不到就先空着：这是个次要数字，不该拖住首屏，点开面板时会再拉一次
-          });
+        // 归档列表顺手拉一次：左栏那个「已归档（N）」的数字不能等用户点开才准。
+        // 不 await：它是个次要数字，不该拖住首屏；失败的路径交给 refreshArchived 自己记
+        void refreshArchived();
         // 已经选中过就不抢：用户可能正在看某个 Bot，重试只是把列表补回来
         const first = list.find((a) => a.id === preferId) ?? list[0];
         if (first !== undefined) await selectAgent(first);
@@ -578,7 +640,7 @@ export function App(): React.JSX.Element {
         setAgentsLoading(false);
       }
     },
-    [client, selectAgent],
+    [client, refreshArchived, selectAgent],
   );
 
   /**
@@ -698,15 +760,6 @@ export function App(): React.JSX.Element {
     setOnboardingOpen(false);
   }, []);
 
-  /** 重拉归档列表。归档/恢复之后都调它，别让左栏的数字和面板里的列表各说各话 */
-  const refreshArchived = useCallback(async () => {
-    try {
-      setArchived(await client.listArchivedAgents());
-    } catch {
-      // 拉不到就留着上一次的数字：把「已归档（3）」清成 0 比数字旧一点更容易误导
-    }
-  }, [client]);
-
   /**
    * 归档一个 Bot。
    *
@@ -779,14 +832,30 @@ export function App(): React.JSX.Element {
    * 不做定时轮询：审批只会在两种时刻变化——SSE 推来 approval.* 事件，或者用户自己动的手。
    * 定时拉只会在用户什么都没干的时候，每 5 秒打一次 API。
    */
-  const refreshApprovals = useCallback(async () => {
-    // 失败与"确实为空"必须分开：网络抖一下就把徽标清零，会让用户以为没人等他
-    const [nextPending, nextGrants] = await Promise.all([
-      client.listPendingApprovals().catch(() => null),
-      client.listGrants().catch(() => null),
+  const refreshApprovals = useCallback(async (): Promise<void> => {
+    /*
+     * 失败与"确实为空"必须分开：网络抖一下就把徽标清零，会让用户以为没人等他。
+     * 所以两件事分别记：拉到就换列表，拉不到就保留旧列表 + 记下原因（面板据此显示错误态）。
+     */
+    const [pendingResult, grantsResult] = await Promise.all([
+      client
+        .listPendingApprovals()
+        .then((rows) => ({ rows, error: null as string | null }))
+        .catch((error: unknown) => ({ rows: null, error: errorText(error) })),
+      client
+        .listGrants()
+        .then((rows) => ({ rows, error: null as string | null }))
+        .catch((error: unknown) => ({ rows: null, error: errorText(error) })),
     ]);
-    if (nextPending !== null) setPending(nextPending);
-    if (nextGrants !== null) setGrants(nextGrants);
+    if (pendingResult.rows !== null) {
+      setPending(pendingResult.rows);
+      setApprovalsError(null);
+      setApprovalsLoaded(true);
+    } else {
+      setApprovalsError(pendingResult.error);
+    }
+    // 授权列表是次要信息（面板下半段），失败就不动它，也不拿它当面板的错误态
+    if (grantsResult.rows !== null) setGrants(grantsResult.rows);
   }, [client]);
 
   // 启动时先拉一次：应用重启后审批记录还在库里，徽标不能等到下一条事件才亮
@@ -977,18 +1046,18 @@ export function App(): React.JSX.Element {
   }, [state.error]);
 
   /**
-   * 任务中心轮询。
+   * 拉一次任务列表。
    *
-   * 任务状态没有事件可订阅，只能拉：面板关着 5 秒一次（徽标要能自己亮起来），
-   * 开着 2 秒一次（盯着输出时得像个活的）。这里拉的是落库的 /v1/tasks，
-   * 所以重启后已完成的历史任务也能出现在面板里；输出仍然只在点开时按 offset 追。
+   * 从轮询 effect 里提出来是为了给面板一个真的重试入口（错误态上那颗按钮）。
+   * 失败时保留上一次的列表（面板会连同错误一起显示），并记下原因——
+   * 空数组 + 「还没有任务」是在骗人：任务还在库里的。
    */
-  useEffect(() => {
-    let cancelled = false;
-    const tick = async (): Promise<void> => {
-      const list = await client.listTasks("all").catch(() => null);
-      if (cancelled || list === null) return;
+  const refreshTasks = useCallback(async (): Promise<void> => {
+    try {
+      const list = await client.listTasks("all");
       setTasks(list);
+      setTasksError(null);
+      setTasksLoaded(true);
       // 已经不在跑的任务从"停止中"里摘掉：按钮状态跟着真实状态走
       setStoppingTasks((prev) => {
         if (prev.size === 0) return prev;
@@ -996,14 +1065,23 @@ export function App(): React.JSX.Element {
         for (const task of list) if (task.status !== "running") next.delete(task.id);
         return next.size === prev.size ? prev : next;
       });
-    };
-    void tick();
-    const timer = setInterval(() => void tick(), tasksOpen ? 2_000 : 5_000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [client, tasksOpen]);
+    } catch (error) {
+      setTasksError(errorText(error));
+    }
+  }, [client]);
+
+  /**
+   * 任务中心轮询。
+   *
+   * 任务状态没有事件可订阅，只能拉：面板关着 5 秒一次（徽标要能自己亮起来），
+   * 开着 2 秒一次（盯着输出时得像个活的）。这里拉的是落库的 /v1/tasks，
+   * 所以重启后已完成的历史任务也能出现在面板里；输出仍然只在点开时按 offset 追。
+   */
+  useEffect(() => {
+    void refreshTasks();
+    const timer = setInterval(() => void refreshTasks(), tasksOpen ? 2_000 : 5_000);
+    return () => clearInterval(timer);
+  }, [refreshTasks, tasksOpen]);
 
   /**
    * 重拉当前会话。
@@ -2040,7 +2118,22 @@ export function App(): React.JSX.Element {
                   外层 .empty 负责"居中在正文区"的定位，三个分支共用它。
                 */
                 <div className="empty">
-                  {noBot ? (
+                  {/*
+                    先分"还在读"与"没读到"，最后才是三种空态（HIB-153）。
+                    顺序有讲究：没有历史不等于没有同事——载入中就先画「跟小周说点什么」，
+                    用户会以为这段对话是空的；读失败却画空态，等于把记录弄丢了还不告诉他。
+                  */}
+                  {loadingSession || (agentsLoading && agents.length === 0) ? (
+                    <DelayedSkeleton lines={5} label="正在读取这段对话" testId="chat-skeleton" />
+                  ) : sessionLoadError !== null ? (
+                    <ErrorState
+                      title="没能读到这段对话"
+                      detail={sessionLoadError}
+                      onRetry={sessionId === null ? undefined : retryLoadSession}
+                      testId="chat-load-error"
+                      retryTestId="chat-load-retry"
+                    />
+                  ) : noBot ? (
                     <EmptyState
                       title="现在没有可聊的同事"
                       hint="点左下角「+ 新建 Bot」建一个；之前归档过的，可以在「已归档」里请回来。"
@@ -2349,6 +2442,10 @@ export function App(): React.JSX.Element {
             pending={pending}
             grants={grants}
             actionError={approvalsActionError}
+            pendingError={approvalsError}
+            pendingLoading={!approvalsLoaded}
+            onRetryPending={refreshApprovals}
+            offline={conn === "offline"}
             onClose={closeApprovals}
             onDecide={(id, decision) => void decideFromPanel(id, decision)}
             onRevoke={(fingerprint) => void revokeGrant(fingerprint)}
@@ -2362,6 +2459,10 @@ export function App(): React.JSX.Element {
             client={client}
             tasks={tasks}
             stopping={stoppingTasks}
+            loading={!tasksLoaded}
+            loadError={tasksError}
+            onRetry={refreshTasks}
+            offline={conn === "offline"}
             onClose={closeTasks}
             onUseExample={useTaskExample}
             onStop={(id) => {
@@ -2391,7 +2492,14 @@ export function App(): React.JSX.Element {
 
       {archivedOpen ? (
         <PanelBoundary>
-          <LazyArchivedPanel agents={archived} onClose={closeArchived} onRestore={restoreBot} />
+          <LazyArchivedPanel
+            agents={archived}
+            loading={!archivedLoaded}
+            loadError={archivedError}
+            onRetry={refreshArchived}
+            onClose={closeArchived}
+            onRestore={restoreBot}
+          />
         </PanelBoundary>
       ) : null}
 
@@ -2404,6 +2512,7 @@ export function App(): React.JSX.Element {
             agents={agents}
             currentSessionId={sessionId}
             focusSearch={sessionsFocusSearch}
+            offline={conn === "offline"}
             onClose={closeSessions}
             onSelect={switchSession}
             onNew={newSession}

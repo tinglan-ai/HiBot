@@ -10,7 +10,7 @@ import { formatLastActive } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { ExportIcon, RenameIcon, TrashIcon } from "../../../components/ui/icons.js";
-import { EmptyState, ErrorState, Skeleton } from "../../../components/feedback.js";
+import { DelayedSkeleton, EmptyState, ErrorState } from "../../../components/feedback.js";
 import { BotAvatar } from "../../bots/components/bot-avatar.js";
 
 /**
@@ -34,6 +34,7 @@ export function SessionsPanel({
   agents,
   currentSessionId,
   focusSearch = false,
+  offline = false,
   onClose,
   onSelect,
   onNew,
@@ -49,6 +50,8 @@ export function SessionsPanel({
   currentSessionId: string | null;
   /** 打开时把焦点放进搜索框（Ctrl+K 进来的路径）：用户的意图是"搜一句话" */
   focusSearch?: boolean;
+  /** 界面认为现在断线了。写操作要据此给一句话，而不是点了没反应 */
+  offline?: boolean;
   onClose: () => void;
   onSelect: (session: SessionSummary) => void;
   /** 新建对话。成功返回 null（面板自己收起来），失败返回给用户看的人话 */
@@ -159,6 +162,19 @@ export function SessionsPanel({
   }, [agent.id, client, trimmedQuery]);
 
   async function create(): Promise<void> {
+    /*
+     * 断线时不发请求，但也不禁用按钮。
+     *
+     * 禁用的按钮什么都不会说：用户只会觉得"点了没反应"，然后再点三次。
+     * 所以按钮照旧可按，按下去给一句为什么、以及什么时候能再点。
+     */
+    if (offline) {
+      setNotice({
+        text: "现在没连上宿主，新对话建不出来。等上面的黄条消失后再点一次。",
+        tone: "bad",
+      });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     const failure = await onNew();
@@ -524,7 +540,14 @@ export function SessionsPanel({
             </ul>
           )
         ) : sessions === null ? (
-          <Skeleton lines={3} label="正在读取对话" testId="sessions-skeleton" />
+          /*
+            首屏拉列表：超过 120ms 才画骨架（DelayedSkeleton），快的响应不闪一下。
+            失败时上面已经挂着错误态（带重试），这里不能再挂骨架——
+            同时说"正在读"和"没读到"只会让人不知道该等还是该点。
+          */
+          error === null ? (
+            <DelayedSkeleton lines={3} label="正在读取对话" testId="sessions-skeleton" />
+          ) : null
         ) : sessions.length === 0 ? (
           <EmptyState
             title="还没有对话"
