@@ -3,6 +3,13 @@ import { type ApprovalView } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
 
 /**
+ * 卡片能拿到的审批单：宿主 DTO 一直带发起人（ApprovalSummary.agentName），
+ * 渲染器的 ApprovalView 还没声明它。这里按"可能有"收下，有就显示、没有就不编造，
+ * 不用为一行字去改客户端的接口类型。
+ */
+export type ApprovalWithAuthor = ApprovalView & { agentName?: string | null | undefined };
+
+/**
  * 审批卡。这是产品的"闸门"：没有它，工具就等于把用户的电脑交出去。
  * 三类不显示"总是允许"：递归删除、系统目录、密钥读取（grantScope 为 null）。
  *
@@ -15,7 +22,7 @@ export function ApprovalCard({
   testIdPrefix = "approval",
   embedded = false,
 }: {
-  approval: ApprovalView;
+  approval: ApprovalWithAuthor;
   onDecide: (id: string, decision: "once" | "always" | "deny") => void;
   /** 审批中心用 pending：保留原有 data-testid= pending-deny 等选择器 */
   testIdPrefix?: string;
@@ -42,6 +49,15 @@ export function ApprovalCard({
         <span className="approval__suspended" data-testid={`${testIdPrefix}-suspended`}>
           已挂起 · 回合停在这里，决定后接着跑
         </span>
+      ) : null}
+      {/*
+        谁想干这件事。群聊里同一会话有多只 Bot，"是哪个同事要删我文件"比"要删什么"更先要认人；
+        单聊显示也不碍事。宿主没给名字（老数据、Bot 已删）就整行不出现，不写「未知 Bot」占地方。
+      */}
+      {approval.agentName ? (
+        <div className="approval__author" data-testid={`${testIdPrefix}-author`}>
+          由「{approval.agentName}」发起
+        </div>
       ) : null}
       <div className="approval__desc">{approval.description}</div>
       <div className="approval__reason">{approval.reason}</div>

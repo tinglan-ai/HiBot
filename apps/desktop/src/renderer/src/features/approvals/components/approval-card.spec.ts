@@ -1,14 +1,13 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { ApprovalView } from "../../../lib/client.js";
-import { ApprovalCard } from "./approval-card.js";
+import { ApprovalCard, type ApprovalWithAuthor } from "./approval-card.js";
 
 /**
  * 组件测试环境没有 DOM（不引 jsdom 这类新依赖），所以用服务端渲染验证结构；
  * 复制按钮真正调用 navigator.clipboard 的行为由 lib/clipboard.spec.ts 覆盖。
  */
-const base: ApprovalView = {
+const base: ApprovalWithAuthor = {
   id: "ap-1",
   toolName: "delete_path",
   description: "递归删除：build",
@@ -21,7 +20,7 @@ const base: ApprovalView = {
   expiresAt: 999,
 };
 
-const render = (approval: ApprovalView): string =>
+const render = (approval: ApprovalWithAuthor): string =>
   renderToStaticMarkup(createElement(ApprovalCard, { approval, onDecide: () => undefined }));
 
 describe("ApprovalCard", () => {
@@ -50,6 +49,16 @@ describe("ApprovalCard", () => {
     expect(html).toContain('data-testid="pending-suspended"');
     expect(html).toContain('data-testid="pending-target"');
     expect(html).toContain("approval--embedded");
+  });
+
+  it("显示发起人：带了 agentName 才有那一行，没带不编造", () => {
+    const html = render({ ...base, agentName: "小周" });
+    expect(html).toContain('data-testid="approval-author"');
+    expect(html).toContain("由「小周」发起");
+
+    // 老数据 / Bot 已删时宿主给 null：整行不出现，别写「未知 Bot」占地方
+    expect(render({ ...base, agentName: null })).not.toContain("发起");
+    expect(render(base)).not.toContain("发起");
   });
 
   it("续跑失败原因显示在卡片上", () => {
