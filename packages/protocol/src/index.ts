@@ -10,3 +10,4 @@ export * from "./jobs.js";
 export * from "./tasks.js";
 export * from "./sessions.js";
 export * from "./version.js";
+export * from "./usage.js";

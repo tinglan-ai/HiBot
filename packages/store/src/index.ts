@@ -35,6 +35,11 @@ export {
   type TaskRunStatus,
   type TaskRunTerminalStatus,
 } from "./tasks.js";
+export {
+  createUsageRepo,
+  type UsageEventInput,
+  type UsageEventRow,
+} from "./usage.js";
 export { newId } from "./ids.js";
 export { createSessionsRepo, type SessionRow } from "./sessions.js";
 export { createTurnPlansRepo, type TurnPlanRow, type TurnPlanStatus } from "./turn-plans.js";

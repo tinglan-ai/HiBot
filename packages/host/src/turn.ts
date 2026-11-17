@@ -27,6 +27,7 @@ import type {
 } from "./ports.js";
 import type { EventBus } from "./events.js";
 import type { Logger } from "./logger.js";
+import type { UsageRepo } from "./usage.js";
 import { describeApproval } from "./approval-info.js";
 
 export interface RunTurnInput {
@@ -90,6 +91,12 @@ export interface RunTurnDeps {
   jobs: JobService;
   /** 任务中心台账：run_command 转后台时落一行，结束时改终态 */
   tasks: TasksRepo;
+  /**
+   * 用量台账：回合收尾时记一条。
+   *
+   * 只在网关真的回了 usage 时才写——拿不到就不记（见 recordUsage）。
+   */
+  usage: UsageRepo;
   bus: EventBus;
   /** 工具的工作区边界与权限档位 */
   workspaceRoot: string;
@@ -170,6 +177,14 @@ interface TurnState {
   /** 还能再发几次模型请求。续跑时从断点里接着数 */
   remainingRounds: number;
   usage: { input: number; output: number; cached?: number };
+  /**
+   * 这一轮创建的后台任务。
+   *
+   * 收尾时"刚好一个"的话，整轮用量就归到它名下（任务详情显示"本任务花了多少"）。
+   * 两个以上就留空：把一轮的 token 平摊给两条命令是编出来的数字，
+   * 而用户看的是"这条命令花了多少钱"。
+   */
+  taskIds: string[];
 }
 
 /** 执行一次工具调用时的环境（与"这一轮"有关，与"这一次调用"无关）。 */
@@ -180,6 +195,8 @@ interface ToolCallContext {
   signal: AbortSignal;
   /** 本轮实际投喂给模型的工具名，用于"未知工具"时给出可操作的提示 */
   availableNames: readonly string[];
+  /** 这次调用起了后台任务时告诉回合一声（见 TurnState.taskIds） */
+  onTaskCreated: (taskId: string) => void;
 }
 
 /**
@@ -316,6 +333,7 @@ export async function runAssistantTurn(
     recentTools: collectRecentTools(history),
     remainingRounds: MAX_TOOL_ROUNDS,
     usage: { input: 0, output: 0 },
+    taskIds: [],
   };
 
   // 没投喂的工具不能留给模型瞎猜：明确告诉它"缺了哪些、怎么要"
@@ -427,6 +445,7 @@ export async function resumeTurn(
     remainingRounds: journal.remainingRounds,
     // usage 不跨进程累加：重启前那几轮的数字没存进断点，如实只报续跑之后的
     usage: { input: 0, output: 0 },
+    taskIds: [],
   };
 
   const calls: ToolCallPayload[] = [
@@ -439,6 +458,7 @@ export async function resumeTurn(
     agentId: state.agentId,
     signal: state.signal,
     availableNames: toolsFor(deps, state).map((tool) => tool.name),
+    onTaskCreated: (taskId) => state.taskIds.push(taskId),
   };
 
   for (let index = 0; index < calls.length; index += 1) {
@@ -506,6 +526,7 @@ async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed:
       agentId: state.agentId,
       signal: state.signal,
       availableNames: toolsFor(deps, state).map((tool) => tool.name),
+      onTaskCreated: (taskId) => state.taskIds.push(taskId),
     };
 
     let suspended = false;
@@ -647,12 +668,15 @@ async function streamRound(
   return { text: roundText, calls, failed };
 }
 
-/** 回合收尾：先落完成标记，再发 completed 并带上用量。 */
+/** 回合收尾：先落完成标记，再记用量，最后发 completed 并带上用量。 */
 function finishTurn(deps: RunTurnDeps, state: TurnState): void {
   // 先落库再发事件：界面收到 completed 时重拉历史，必须能查到"这条已经完成"。
   // 反过来的话重试接口会在一瞬间仍认为它没答完。
   deps.messages.markCompleted(state.messageId);
   const { input, output, cached } = state.usage;
+  // 用量在发事件之前落库：用户可能正开着设置页，收到 completed 就重拉一次，
+  // 晚一步写的话那一眼看到的还是旧账。
+  recordUsage(deps, state, { input, output });
   const usage =
     input === 0 && output === 0 && cached === undefined
       ? null
@@ -667,6 +691,37 @@ function finishTurn(deps: RunTurnDeps, state: TurnState): void {
     messageId: state.messageId,
     usage,
   });
+}
+
+/**
+ * 记一条用量。
+ *
+ * 两条界限：
+ * 1. **拿不到就不写**。input/output 都是 0 说明网关压根没回 usage（有的网关不报），
+ *    写一行 0 token 会让用量页显示"这周花了 0"，用户以为统计坏了。
+ * 2. 写失败只 warn。这一轮回复已经说完了，账没记上是我们的问题；把它抛出去会让
+ *    message.completed 发不出去，界面把一条答完的回复记成"没答完"，重试接口跟着 409。
+ */
+function recordUsage(deps: RunTurnDeps, state: TurnState, tokens: { input: number; output: number }): void {
+  if (tokens.input <= 0 && tokens.output <= 0) return;
+  // 一轮起了不止一个任务时分不清谁花的 → 留空（见 TurnState.taskIds）
+  const onlyTask = state.taskIds.length === 1 ? state.taskIds[0] : undefined;
+  try {
+    deps.usage.record({
+      sessionId: state.sessionId,
+      agentId: state.agentId,
+      providerId: state.provider.id,
+      model: state.model,
+      promptTokens: tokens.input,
+      completionTokens: tokens.output,
+      taskId: onlyTask ?? null,
+    });
+  } catch (error) {
+    deps.logger.warn("用量没记上（本轮回复不受影响）", {
+      sessionId: state.sessionId,
+      detail: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /**
@@ -1037,7 +1092,8 @@ async function runOneTool(
       jobs: deps.jobs,
       outsideApproved,
     });
-    recordBackgroundTask(deps, ctx, tool.name, parsed.data, result);
+    const createdTaskId = recordBackgroundTask(deps, ctx, tool.name, parsed.data, result);
+    if (createdTaskId !== null) ctx.onTaskCreated(createdTaskId);
     const outcome = finish(result, result.isError ? "error" : "ok", summarize(result));
     // 工具真的执行完了，审计与 tool.call.finished 也已经写好：现在才能消费断点。
     // 提前删会留下"审批 approved 但操作没执行"的永久空洞。
@@ -1156,6 +1212,8 @@ function historyContent(message: MessageRow & { parts: ReadonlyArray<{ kind: str
  * 判定只看结构化 meta.jobId，不看 content 文案——文案是给模型读的，随时可能改。
  * 落账失败必须只记日志、不影响工具结果：命令已经在跑了，把它报成"工具执行失败"
  * 会让用户以为什么都没发生，反而更难收拾。
+ *
+ * 返回落账后的任务 id（没落账就是 null）：收尾时要把这一轮的用量挂到它名下。
  */
 function recordBackgroundTask(
   deps: RunTurnDeps,
@@ -1163,28 +1221,29 @@ function recordBackgroundTask(
   toolName: string,
   args: unknown,
   result: ToolResult,
-): void {
-  if (toolName !== "run_command") return;
+): string | null {
+  if (toolName !== "run_command") return null;
   const jobId = result.meta?.jobId;
-  if (jobId === undefined) return;
+  if (jobId === undefined) return null;
   const command = typeof args === "object" && args !== null ? (args as Record<string, unknown>)["command"] : undefined;
   if (typeof command !== "string" || command.trim() === "") {
     deps.logger.warn("后台任务缺少命令原文，任务中心无法落账", { jobId, sessionId: ctx.sessionId });
-    return;
+    return null;
   }
   try {
-    deps.tasks.insert({
+    return deps.tasks.insert({
       sessionId: ctx.sessionId,
       agentId: ctx.agentId,
       jobId,
       command,
-    });
+    }).id;
   } catch (error) {
     deps.logger.warn("后台任务落账失败（命令仍在运行）", {
       jobId,
       sessionId: ctx.sessionId,
       detail: error instanceof Error ? error.message : String(error),
     });
+    return null;
   }
 }
 

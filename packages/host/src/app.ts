@@ -27,6 +27,7 @@ import {
   TaskOutput,
   TaskSummary,
   UpdateAgentInput,
+  UsageResponse,
   makeProblem,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
@@ -59,6 +60,7 @@ import { parseMentions } from "./mentions.js";
 import { describeApproval } from "./approval-info.js";
 import { appendSystemMessage } from "./notices.js";
 import { rewritePersona } from "./persona-rewrite.js";
+import { summarizeUsage, type UsageRepo } from "./usage.js";
 import type {
   AgentsRepo,
   ApprovalsRepo,
@@ -100,6 +102,13 @@ export interface BuildAppOptions {
   jobs: JobService;
   /** 任务中心台账。和 jobs 的区别：它落库，跨重启 */
   tasks: TasksRepo;
+  /**
+   * 用量台账（M3「可靠」）。
+   *
+   * 必填而不是可选：漏传的话回合照跑、账一条都不记，而界面上只是"用量为 0"——
+   * 那是查不出原因的静默失效。必填至少让接线错误在类型检查这一关就炸出来。
+   */
+  usage: UsageRepo;
   agents: AgentsRepo;
   /** 人格历史。每次保存人格留一版，最近 20 版可回滚 */
   personaVersions: PersonaRepo;
@@ -168,6 +177,19 @@ const GROUP_REPLY_CONCURRENCY = 3;
  */
 function effectiveTier(globalTier: PermissionTier, agent: AgentRow): PermissionTier {
   return tierRank(agent.tier) < tierRank(globalTier) ? agent.tier : globalTier;
+}
+
+/**
+ * 查询串里的 epoch ms。
+ *
+ * 三种结果必须分开：没传（不限）、传了合法的（用它）、传坏了（"bad"，让上层回 400）。
+ * 把坏值当成 undefined 处理就等于"从 1970 年算起"或"不限时间"，
+ * 用户拿到的数字既不是今天也不是全部，却没有任何提示。
+ */
+function parseEpochQuery(raw: string | undefined): number | undefined | "bad" {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? Math.trunc(value) : "bad";
 }
 
 /**
@@ -473,6 +495,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     logger,
     jobs,
     tasks,
+    usage,
     agents,
     personaVersions,
     avatars,
@@ -613,6 +636,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       logger,
       jobs,
       tasks,
+      usage,
       bus,
       workspaceRoot: options.workspaceRoot,
       tier,
@@ -1998,6 +2022,55 @@ export function buildApp(options: BuildAppOptions): Hono {
    * "停止"按钮被点两下、或者任务恰好在点击前自己退出了，都是常态。
    */
   app.post(`${API_PREFIX}/jobs/:id/kill`, (c) => c.json({ killed: jobs.kill(c.req.param("id")) }));
+
+  // ── 用量与花费（M3「可靠」） ─────────────────────────────────
+  // 数据源只有一个：网关自己在流末尾回的 usage（已经落在 usage_events 里）。
+  // 钱是**折算**出来的，不是账单，所以响应里恒带 estimated: true，界面上也必须写「估算」。
+
+  /**
+   * 用量汇总。设置里的三个口径（今天 / 近 7 天 / 全部）与任务详情都走这一个接口：
+   * - from / to：epoch ms，缺省不限；写坏了返回 400 而不是当成 0（悄悄从 1970 算起，
+   *   用户看到的是一个既不是今天也不是全部的怪数字）；
+   * - groupBy：day（按本地日期）或 agent（按 Bot），缺省 day；
+   * - taskId：只看这个后台任务名下的用量（任务详情里那一行"本任务 ≈ N tokens"）。
+   *
+   * 没有数据返回 0 与空数组，不是 404：新装的应用本来就没有用量，
+   * 404 只会让界面去分辨"没量"和"接口挂了"——那两件事用户都做不了什么。
+   */
+  app.get(`${API_PREFIX}/usage`, (c) => {
+    const groupBy = c.req.query("groupBy") ?? "day";
+    if (groupBy !== "day" && groupBy !== "agent") {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "groupBy 只能是 day 或 agent。" }), 400);
+    }
+    const from = parseEpochQuery(c.req.query("from"));
+    const to = parseEpochQuery(c.req.query("to"));
+    if (from === "bad" || to === "bad") {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "from / to 必须是毫秒时间戳。" }), 400);
+    }
+
+    const taskId = c.req.query("taskId");
+    const rows =
+      taskId !== undefined && taskId !== ""
+        ? usage.listByTask(taskId)
+        : usage.list({ ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) });
+
+    const summary = summarizeUsage(rows, {
+      groupBy,
+      // Bot 名只有宿主知道，纯函数不碰仓储
+      labelOf: (agentId) =>
+        agentId === null ? "未知来源" : (agents.getAny(agentId)?.name ?? "已归档的 Bot"),
+    });
+
+    return c.json(
+      UsageResponse.parse({
+        total: summary.total,
+        groups: summary.groups,
+        groupBy,
+        currency: "USD",
+        estimated: true,
+      }),
+    );
+  });
 
   /**
    * 权限档位现状：宿主的全局档位，以及因此得到的「上限」。
