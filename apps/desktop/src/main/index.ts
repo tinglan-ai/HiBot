@@ -1,8 +1,21 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { BrowserWindow, app, dialog, ipcMain, safeStorage, shell } from "electron";
+import { BrowserWindow, app, dialog, ipcMain, safeStorage, screen, shell } from "electron";
 import { startHost, type HostHandle, type SecretBox } from "@hibot/host";
 import { createStartupLog } from "./startup-log.js";
+import { AUTOSTART_ARG, isAutostartEnabled, setAutostart } from "./autostart.js";
+import { createTray } from "./tray.js";
+import {
+  DEFAULT_UI_PREFS,
+  WINDOW_BACKGROUND,
+  pickUiPatch,
+  readUiFile,
+  writeUiPrefs,
+  writeWindowState,
+  type UiFile,
+  type UiPrefs,
+} from "./ui-prefs.js";
+import { MIN_HEIGHT, MIN_WIDTH, clampToVisibleScreen, type DisplayLike } from "./window-state.js";
 
 // P-01：启动期日志必须早于 electron-log / pino，也必须早于单实例锁。
 // 拿不到锁时正式日志根本不会初始化，而"启动即静默退出"正是从这条路径来的。
@@ -21,6 +34,15 @@ const dataDir = join(
   "",
 );
 startupLog.stage("userData", { dir: dataDir });
+
+/**
+ * 无头模式（E2E / 截图）：
+ * 不建托盘、不拦截关窗。这两件都必须一起关——只关一半的话，托盘图标会在一台跑测试的机器上
+ * 堆成一个列表，而 app.close() 会被"收进托盘"挂住，整轮测试卡死（M2-HIB-144 的硬约束）。
+ */
+const headless = process.env.HIBOT_HEADLESS === "1";
+/** 开机自启带的参数：这次启动只到托盘，不把窗口弹到用户脸上 */
+const startHidden = process.argv.includes(AUTOSTART_ARG);
 
 /** 崩溃详情进日志前截断：一个超长堆栈不该把启动日志撑成几 MB */
 const CRASH_TEXT_MAX = 4000;
@@ -49,6 +71,25 @@ if (process.platform === "win32") app.setAppUserModelId("com.hibot.app");
 
 let host: HostHandle | undefined;
 let mainWindow: BrowserWindow | undefined;
+/** 托盘对象必须留一个引用：交给 GC 之后图标会自己消失 */
+let tray: Electron.Tray | null = null;
+
+/**
+ * 界面偏好（关闭行为、窗口记忆、底色）的当前值。
+ * ready 之前是默认值，ready 之后从 ui.json 读；每次写入都整体重读，内存里不维护第二份副本。
+ */
+let uiFile: UiFile = { ...DEFAULT_UI_PREFS, window: null };
+
+/**
+ * 真的在退出了。
+ *
+ * before-quit 里置位，close 处理器据此放行——否则 app.quit() 会被"收进托盘"的逻辑
+ * 拦成 hide()，退出菜单点了没反应，E2E 的 app.close() 也会一直挂到超时。
+ */
+let isQuitting = false;
+
+/** 自启启动时的第一扇窗不显示；之后的窗口（用户点托盘、activate）照常弹出来 */
+let pendingHiddenStart = startHidden;
 
 /**
  * 把 { origin, token } 安全地交给渲染器。
@@ -59,18 +100,59 @@ function bootstrapArgs(): string[] {
   return [`--hibot-origin=${host.origin}`, `--hibot-token=${host.token}`];
 }
 
+/**
+ * 显示器工作区，主屏固定排第一。
+ * clampToVisibleScreen 用"第一块"当兜底屏，顺序不能靠 getAllDisplays() 自己的顺序。
+ */
+function displayList(): DisplayLike[] {
+  const primary = screen.getPrimaryDisplay();
+  const others = screen.getAllDisplays().filter((display) => display.id !== primary.id);
+  return [primary, ...others].map((display) => ({ workArea: display.workArea }));
+}
+
+/**
+ * 记下窗口的位置与尺寸。
+ *
+ * 用 getNormalBounds()：最大化/全屏状态下 getBounds() 给的是整块屏幕，
+ * 拿它当"窗口大小"记忆，用户取消最大化后就得到一个满屏的普通窗口。
+ */
+function saveWindowState(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!uiFile.rememberWindow) return;
+  const bounds = mainWindow.getNormalBounds();
+  writeWindowState(dataDir, { ...bounds, maximized: mainWindow.isMaximized() });
+}
+
+/** 把窗口拎到眼前：隐藏、最小化、已经关掉三种情况都要能叫回来 */
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
 function createWindow(): void {
+  // 记忆优先：先算出"一定看得见"的矩形，再交给 BrowserWindow。窗口一旦以屏幕外的坐标创建，
+  // 用户拿不到它，只能杀进程——P-01 里"双击没反应"就是这个样子。
+  const restored = clampToVisibleScreen(uiFile.rememberWindow ? uiFile.window : null, displayList());
+
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    // 720：左栏收到 720 以下会退化成抽屉（见渲染器 styles/99-responsive.css），
+    x: restored.x,
+    y: restored.y,
+    width: restored.width,
+    height: restored.height,
+    // 720/600：左栏收到 720 以下会退化成抽屉（见渲染器 styles/99-responsive.css），
     // 再窄对话区就只剩一列字，不如让用户去用抽屉。150% 缩放下 720 物理像素 ≈ 480 CSS 像素，
     // 抽屉 264 + 输入框仍然放得下，这是能用的下限。
-    minWidth: 720,
-    minHeight: 600,
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
     show: false,
-    // 暖灰底（ADR-0006），避免首帧白闪
-    backgroundColor: "#faf7f5",
+    // 冷启动底色：深色主题下这一帧是用户在 CSS 落地前唯一看到的东西，
+    // 写死浅色就会闪白（M2 上一轮记下的缺陷）。值来自 ui.json，见 ui-prefs.ts。
+    backgroundColor: WINDOW_BACKGROUND[uiFile.theme],
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     webPreferences: {
       preload: join(__dirname, "../preload/index.js"),
@@ -84,10 +166,29 @@ function createWindow(): void {
     },
   });
 
-  // 自动化测试与截图时不要把窗口弹到用户脸上：页面照常渲染，Playwright 也能截图，
-  // 只是不 show()。人在这台机器上干别的时，跑一次 E2E 不该抢焦点。
-  const headless = process.env.HIBOT_HEADLESS === "1";
-  if (!headless) mainWindow.once("ready-to-show", () => mainWindow?.show());
+  if (restored.maximized) mainWindow.maximize();
+
+  // 自启带 --hidden 时第一扇窗只进托盘；无头模式（E2E/截图）也不弹窗，但页面照常渲染
+  const showNow = !headless && !pendingHiddenStart;
+  pendingHiddenStart = false;
+  if (showNow) mainWindow.once("ready-to-show", () => mainWindow?.show());
+
+  /*
+   * 点 × 的语义：收进托盘（默认）或直接退出。
+   *
+   * saveWindowState 放在拦截之前：托盘常驻时窗口几乎不会真的 close，
+   * 等到退出那一刻再记，记住的是"上次隐藏时的位置"，托盘里放一夜就过期了。
+   */
+  mainWindow.on("close", (event) => {
+    saveWindowState();
+    // 无头模式不拦截：Playwright 的 app.close() 靠这条路径退出
+    if (headless || isQuitting || !uiFile.closeToTray) {
+      mainWindow = undefined;
+      return;
+    }
+    event.preventDefault();
+    mainWindow?.hide();
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
@@ -127,6 +228,43 @@ ipcMain.handle("hibot:save-text", async (_event, input: unknown) => {
   if (canceled || filePath === undefined || filePath === "") return { saved: false };
   await writeFile(filePath, record.content, "utf8");
   return { saved: true };
+});
+
+/** 设置面板要的完整状态：偏好 + 系统的自启实际状态（两者可能不一致，见 autostart.ts） */
+function prefsSnapshot(): { prefs: UiPrefs; autostart: boolean } {
+  const { closeToTray, launchAtLogin, rememberWindow, theme } = uiFile;
+  return { prefs: { closeToTray, launchAtLogin, rememberWindow, theme }, autostart: isAutostartEnabled() };
+}
+
+ipcMain.handle("hibot:ui-prefs-get", () => prefsSnapshot());
+
+/**
+ * 改界面偏好。三项都要立刻生效，所以不重启应用：
+ * closeToTray / rememberWindow 直接读 uiFile，setAutostart 直接动系统启动项。
+ *
+ * 失败必须回传原因：设置面板要把它说出来。静默失败在这里最坏——
+ * 用户以为关掉了开机自启，下次开机又冒出来一个窗口。
+ */
+ipcMain.handle("hibot:ui-prefs-set", (_event, input: unknown) => {
+  const patch = pickUiPatch(input);
+  let error: string | null = null;
+
+  // 先动系统再写文件：系统拒绝（组策略、商店版限制）时，文件里不该留下一个"已开启"的假记录
+  if (patch.launchAtLogin !== undefined) {
+    const outcome = setAutostart(patch.launchAtLogin);
+    if (!outcome.ok) {
+      error = `系统没有接受开机自启设置：${outcome.error}`;
+      delete patch.launchAtLogin;
+    }
+  }
+
+  if (patch.rememberWindow === false) writeWindowState(dataDir, null);
+
+  const written = writeUiPrefs(dataDir, patch);
+  if (!written.ok) error = `设置没能保存到磁盘：${written.error}`;
+
+  uiFile = readUiFile(dataDir);
+  return { ok: error === null, error, ...prefsSnapshot() };
 });
 
 /**
@@ -177,9 +315,8 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+    // 第二次启动要能把"收进托盘"的窗口叫回来，所以走 showMainWindow 而不是 focus
+    showMainWindow();
   });
 
   void app.whenReady().then(async () => {
@@ -195,11 +332,37 @@ if (!gotLock) {
       logQuit("host-start-failed");
       throw error;
     }
+    // 先读偏好再建窗口：底色与窗口位置都必须在 new BrowserWindow 之前定下来
+    uiFile = readUiFile(dataDir);
+    startupLog.stage("uiPrefs", {
+      theme: uiFile.theme,
+      closeToTray: uiFile.closeToTray,
+      rememberWindow: uiFile.rememberWindow,
+      autostart: isAutostartEnabled(),
+    });
     createWindow();
     startupLog.stage("window");
 
+    // 托盘与无头模式互斥：跑测试的机器上不该堆一排图标
+    if (!headless) {
+      tray = createTray({
+        open: () => showMainWindow(),
+        newChat: () => {
+          showMainWindow();
+          // 渲染器只做"聚焦输入框"：真正新建会话要动会话树（App.tsx），不属于外壳职责
+          mainWindow?.webContents.send("hibot:focus-composer");
+        },
+        quit: () => {
+          // 不置位的话，下面这个 quit 会被 close 处理器拦成又一次 hide（见 isQuitting）
+          isQuitting = true;
+          app.quit();
+        },
+      });
+      startupLog.stage("tray", { ok: tray !== null });
+    }
+
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      showMainWindow();
     });
   });
 
@@ -208,8 +371,19 @@ if (!gotLock) {
   });
 
   app.on("before-quit", () => {
+    // 硬约束：置位之后 close 一律放行。没有这一句，"退出"只会把窗口藏起来
+    // （Quit 变成 Hide），而 E2E 的 app.close() 会一直等到超时。
+    isQuitting = true;
+    saveWindowState();
     logQuit("before-quit");
     void host?.close();
+  });
+
+  app.on("will-quit", () => {
+    // 不显式销毁的话，Windows 上会留下一块"幽灵图标"：鼠标划过去才消失，
+    // 用户以为是没退干净（这正是"点 × 之后到底退没退"的疑问来源之一）
+    tray?.destroy();
+    tray = null;
   });
 }
 

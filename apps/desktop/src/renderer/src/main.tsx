@@ -2,7 +2,8 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
 import { applyMotionPreference, readMotionPreference } from "./lib/motion.js";
-import { initTheme } from "./lib/theme.js";
+import { currentBridge, saveTheme } from "./lib/prefs.js";
+import { getTheme, initTheme, subscribeTheme } from "./lib/theme.js";
 import "./styles.css";
 
 /**
@@ -14,6 +15,17 @@ import "./styles.css";
  * 兜的是"连这份 CSS 都还没落地"的更早一瞬。
  */
 initTheme();
+
+/**
+ * 把解析出来的主题同步给主进程，供**下次**冷启动时给窗口定底色。
+ *
+ * 窗口的 backgroundColor 只能在 new BrowserWindow 那一刻给，那时渲染器还没跑，
+ * 主进程读不到 localStorage——所以只能提前写进 <HIBOT_HOME>/ui.json（HIB-144）。
+ * 订阅只为了"改完立刻同步"：用户切到深色后马上关掉应用，下次起屏也得是深色。
+ */
+const prefsBridge = currentBridge();
+saveTheme(prefsBridge, getTheme().resolved);
+subscribeTheme(() => saveTheme(prefsBridge, getTheme().resolved));
 
 /**
  * 动效偏好在 React 挂载之前就落到 <html>。
