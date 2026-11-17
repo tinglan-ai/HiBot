@@ -1,7 +1,14 @@
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { BrowserWindow, app, dialog, ipcMain, safeStorage, screen, shell } from "electron";
 import { startHost, type HostHandle, type SecretBox } from "@hibot/host";
+import {
+  DEEP_LINK_CHANNEL,
+  DEEP_LINK_PROTOCOL,
+  findDeepLink,
+  parseDeepLink,
+  type DeepLinkTarget,
+} from "./deep-link.js";
 import { createStartupLog } from "./startup-log.js";
 import { AUTOSTART_ARG, isAutostartEnabled, setAutostart } from "./autostart.js";
 import { createTray } from "./tray.js";
@@ -134,6 +141,59 @@ function showMainWindow(): void {
   mainWindow.focus();
 }
 
+/**
+ * 窗口还没加载完时先攒着的深链目标（HIB-148）。
+ *
+ * 攒着的原因：主进程在 did-finish-load 之前发过去的消息落在空文档上，
+ * 渲染器一侧根本没挂监听。首启就带 hibot://... 时这是**必然**发生的时序。
+ */
+let pendingDeepLink: DeepLinkTarget | null = null;
+
+/**
+ * 把深链送到渲染器：能叫到前台、坏了也不影响审批。
+ *
+ * 窗口不在（被关掉）时 showMainWindow 会重建一个，重建的窗口加载完再补发，
+ * 所以"点链接 → 应用起来 → 落在需要你面板"这条路径不依赖窗口是否已存在。
+ */
+function deliverDeepLink(target: DeepLinkTarget): void {
+  // macOS 的 open-url 可能早于 ready：那时候连 BrowserWindow 都还不能建
+  if (!app.isReady()) {
+    pendingDeepLink = target;
+    return;
+  }
+  showMainWindow();
+  const contents = mainWindow?.webContents;
+  if (contents === undefined || contents.isLoadingMainFrame()) {
+    pendingDeepLink = target;
+    return;
+  }
+  contents.send(DEEP_LINK_CHANNEL, target);
+}
+
+/**
+ * 把 hibot:// 注册给本应用。
+ *
+ * 未打包时（process.defaultApp）必须把 execPath 与入口一起交给系统：只注册协议名
+ * 的话，系统会去启动一个裸的 electron.exe，它不知道要跑哪个应用——这是 Electron
+ * 文档里明确要求分开处理的分支。
+ *
+ * 失败只 warn：注册表被组策略锁住、或用户另外装了一个抢注同一协议的软件时，
+ * 深链不生效而已，应用必须照常启动。
+ */
+function registerDeepLinkProtocol(): void {
+  try {
+    const entry = process.argv[1];
+    const registered =
+      process.defaultApp === true && entry !== undefined
+        ? app.setAsDefaultProtocolClient(DEEP_LINK_PROTOCOL, process.execPath, [resolve(entry)])
+        : app.setAsDefaultProtocolClient(DEEP_LINK_PROTOCOL);
+    startupLog.stage("deepLink", { registered });
+    if (!registered) console.warn("[hibot] hibot:// 没能注册（深链将不可用）");
+  } catch (error) {
+    console.warn("[hibot] 注册 hibot:// 失败（深链将不可用）", error);
+  }
+}
+
 function createWindow(): void {
   // 记忆优先：先算出"一定看得见"的矩形，再交给 BrowserWindow。窗口一旦以屏幕外的坐标创建，
   // 用户拿不到它，只能杀进程——P-01 里"双击没反应"就是这个样子。
@@ -193,6 +253,13 @@ function createWindow(): void {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
     return { action: "deny" };
+  });
+
+  // 页面就绪后补发攒下的深链（首启带链接、或窗口被关掉后又被链接唤起）
+  mainWindow.webContents.on("did-finish-load", () => {
+    const target = pendingDeepLink;
+    pendingDeepLink = null;
+    if (target !== null) mainWindow?.webContents.send(DEEP_LINK_CHANNEL, target);
   });
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -314,9 +381,27 @@ if (!gotLock) {
   }
   app.quit();
 } else {
-  app.on("second-instance", () => {
+  /*
+   * 第二次启动：带深链就跳过去，没带就只是把窗口叫回来。
+   *
+   * argv 是命令行原文（Windows 上系统就是用参数把 hibot://... 交给我们的），
+   * 解析放 deep-link.ts 里做——它是外部输入，不认识的路径一律当没有。
+   */
+  app.on("second-instance", (_event, argv) => {
+    const target = findDeepLink(argv);
+    if (target !== null) {
+      deliverDeepLink(target);
+      return;
+    }
     // 第二次启动要能把"收进托盘"的窗口叫回来，所以走 showMainWindow 而不是 focus
     showMainWindow();
+  });
+
+  // macOS 的深链不走 argv，走 open-url（可能发生在 ready 之前，deliverDeepLink 会攒着）
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    const target = parseDeepLink(url);
+    if (target !== null) deliverDeepLink(target);
   });
 
   void app.whenReady().then(async () => {
@@ -340,8 +425,20 @@ if (!gotLock) {
       rememberWindow: uiFile.rememberWindow,
       autostart: isAutostartEnabled(),
     });
+    // 注册 hibot:// 是"锦上添花"：失败只在日志里留一行，不影响启动。
+    // 无头（E2E / 截图）时不注册——测试不该去改这台机器的注册表。
+    if (!headless) registerDeepLinkProtocol();
+
     createWindow();
     startupLog.stage("window");
+
+    /*
+     * 首启就带深链：双击 hibot:// 时系统会把 URL 当参数启动我们。
+     * 放在 createWindow 之后：窗口刚建好还没加载完，deliverDeepLink 会先攒着，
+     * 等 did-finish-load 再发（否则渲染器还没挂监听，第一条深链必然丢）。
+     */
+    const coldStartTarget = pendingDeepLink ?? findDeepLink(process.argv);
+    if (coldStartTarget !== null) deliverDeepLink(coldStartTarget);
 
     // 托盘与无头模式互斥：跑测试的机器上不该堆一排图标
     if (!headless) {

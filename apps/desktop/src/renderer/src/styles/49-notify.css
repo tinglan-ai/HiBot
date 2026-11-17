@@ -1,2 +1,21 @@
 /* 49-notify.css —— 设置里的「通知」区（免打扰、上限）
-   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。 */
+   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。
+
+   颜色全部走语义 token（--color-raised / --color-text-secondary）：这一段在浅色/深色下
+   都要读得出来，写死一个 #hex 会立刻坏一套主题。段落标题、分组、勾选框行都复用
+   47-system.css 的 .system 那一套——同一个面板里同一种结构，抄一份就是给以后改样式留两处。 */
+
+/*
+ * 「现在会怎样」这一行。
+ *
+ * 给一块淡底而不是只加一行灰字：两个勾选框摆在一起时，用户真正想知道的是结论，
+ * 结论需要在视觉上离开"可点的控件"那一列，否则会被当成又一个说明文字划过去。
+ */
+.notify__now {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-raised);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
