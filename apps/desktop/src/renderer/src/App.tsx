@@ -17,12 +17,14 @@ import {
   type MotionPreference,
 } from "./lib/motion.js";
 import { applyMention, matchMentionTargets, mentionQueryAt, type MentionTarget } from "./lib/mentions.js";
+import { drain, EMPTY_OUTBOX, enqueue, OUTBOX_LIMIT, type Outbox } from "./lib/outbox.js";
 import { canRetryAgain, planSendFailure, retryLabel, type RetryAction } from "./lib/retry.js";
 import { sessionTitle } from "./lib/sessions.js";
 import { formatLastActive } from "./lib/time.js";
 import { chatReducer, initialChatState } from "./state/chat.js";
 import { ArchiveIcon } from "./components/ui/icons.js";
 import { EmptyState, ErrorState, Skeleton } from "./components/feedback.js";
+import { OfflineBanner, type OfflinePhase } from "./components/offline-banner.js";
 import { PanelBoundary } from "./components/panel-fallback.js";
 import {
   LazyApprovalsPanel,
@@ -76,6 +78,14 @@ const MESSAGE_PAGE_SIZE = 50;
 const STICK_THRESHOLD_PX = 200;
 
 /**
+ * 绿灯停留时长。
+ *
+ * 2 秒够看清「已恢复连接 · 已发出 2 条」，又不至于让一条已经过时的横条
+ * 一直占着正文上面的 28px。它只是个确认，不是状态。
+ */
+const RECOVERED_HIDE_MS = 2000;
+
+/**
  * 一次待执行的滚动修正。
  *
  * 必须在同一帧布局完成后做，且区分三种来源：加载更早要按高度差补偿，
@@ -95,6 +105,29 @@ interface RetryPlan {
 export function App(): React.JSX.Element {
   const client = useMemo(() => createClient(window.hibot.origin, window.hibot.token), []);
   const [conn, setConn] = useState<Conn>("connecting");
+  /**
+   * 断网期间排队待发的消息（《03-交互》§4.4）。
+   *
+   * 只放内存，不落 localStorage：跨进程重启的语义要单独定义（重启后还算待发吗、
+   * 算哪个会话的、宿主换了实例还认不认这些幂等键）。留个半成品比不做更糟——
+   * 用户会以为它可靠，而它只是"有时候会记得"。
+   */
+  const [outbox, setOutbox] = useState<Outbox>(EMPTY_OUTBOX);
+  /**
+   * 恢复提示（绿条）里那个"已发出几条"。null = 不显示。
+   *
+   * 存数字而不是 boolean：恢复那一刻是用户核对"我排的几句到底走没走"的唯一时机，
+   * 只说一句「已恢复连接」等于什么都没说。
+   */
+  const [recovered, setRecovered] = useState<number | null>(null);
+  /**
+   * 用户把黄条关掉了。
+   *
+   * 只压住**这一次**断线的提示，连恢复的绿条一起压——他刚说了别烦我。
+   * 但下一次真的又断了要重新出现（见下面的连接跳变 effect），
+   * 否则这个提示一次被关就永远沉默，等于没有。
+   */
+  const [bannerHidden, setBannerHidden] = useState(false);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [currentAgentId, setCurrentAgentId] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -234,6 +267,10 @@ export function App(): React.JSX.Element {
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   // 事件流只订阅一次，当前会话靠 ref 取：切 Bot 时重建订阅会把正在流式的连接掐掉
   const activeSessionRef = useRef<string | null>(null);
+  /** 上一次的连接状态：离线队列只在"离线 → 在线"这一次跳变上发车，不按 conn 的值反复跑 */
+  const prevConnRef = useRef<Conn>("connecting");
+  /** 曾经断过线（黄条要用它区分"启动中"和"重连中"：两者都是 connecting，但只有后者该出声） */
+  const everOfflineRef = useRef(false);
   // 连点两个 Bot 会并发载入两次，只有最后一次允许写进界面
   const loadSeqRef = useRef(0);
   // 发送状态也留一份 ref：selectAgent 是异步回调，从闭包读 state 会读到切会话之前的旧值
@@ -1206,6 +1243,24 @@ export function App(): React.JSX.Element {
   const noBot = agents.length === 0 && conn === "online" && agentsError === null;
 
   /**
+   * 黄条这一帧该显示什么。null = 不显示。
+   *
+   * 首屏的 connecting 与"断了又连"的 connecting 是两件事：前者是正常启动，
+   * 一上来就摆一条「正在重连…」会让人以为出事了，所以只有断过线之后才算重连。
+   * 顺序上 recovered 优先于 connecting：恢复那一瞬间如果连接又开始抖，
+   * 用户需要的还是"刚才那条已经发出去了"，而不是再吓他一跳。
+   */
+  const bannerPhase: OfflinePhase | null = bannerHidden
+    ? null
+    : conn === "offline"
+      ? "offline"
+      : recovered !== null
+        ? "recovered"
+        : conn === "connecting" && everOfflineRef.current
+          ? "reconnecting"
+          : null;
+
+  /**
    * 贴底，**但只在用户本来就贴着底时**。
    *
    * 以前这里无条件滚到底：用户正往上翻历史时发一句话（或点重试），视线会被
@@ -1272,6 +1327,98 @@ export function App(): React.JSX.Element {
     [client],
   );
 
+  /**
+   * **测试开关**：E2E 用它把界面切进离线态（生产里这个全局从来不存在）。
+   *
+   * 为什么不得不留这个口子：CDP 的 Network.emulateNetworkConditions 能拦住渲染器新发的
+   * fetch（实测断网后 fetch 立刻抛 Failed to fetch），但断不掉**已经建立**的事件流——
+   * 本地宿主那条 SSE 照旧有数据进来，界面要等 30 秒心跳超时才会察觉（实测断网 20 秒
+   * 顶栏仍是"已连接"）。E2E 等不起，也不该为了测试去改 SSE 客户端的重连策略。
+   *
+   * 只在值**变化**时才写 conn：测试把它拨回 false 之后这个轮询就彻底安静了，
+   * 不会每 400ms 把一次真的断线又抹成在线。读到非 boolean（生产）一律什么都不做。
+   */
+  const lastForcedOfflineRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    const tick = (): void => {
+      // as: 这个全局只由测试注入，类型契约就是"可能是任何值，只认 boolean"
+      const forced = (window as { __hibotForceOffline?: unknown }).__hibotForceOffline;
+      if (typeof forced !== "boolean" || lastForcedOfflineRef.current === forced) return;
+      lastForcedOfflineRef.current = forced;
+      setConn(forced ? "offline" : "online");
+    };
+    // 挂载时先看一眼：测试可能在页面加载前就把它设好了，等 400ms 白等一帧
+    tick();
+    const timer = setInterval(tick, 400);
+    return () => clearInterval(timer);
+  }, []);
+
+  /**
+   * 连接状态跳变：断线把黄条放回来，恢复把队列发出去。
+   *
+   * 只认"跳变"而不是 conn 的当前值：drain 失败时队列不会清空，按值写的话
+   * 每次重渲染都会再跑一遍，失败的那条被无限重发——那不是重试，是打自己。
+   * 失败就停在原地，等下一次重连（用户会先在错误条上看到原因）。
+   */
+  useEffect(() => {
+    const previous = prevConnRef.current;
+    prevConnRef.current = conn;
+    if (previous === conn) return;
+    if (conn === "offline") {
+      everOfflineRef.current = true;
+      // 新的一次断线：关掉过的提示要重新出现，丢弃数也从这一刻重新数
+      setBannerHidden(false);
+      setRecovered(null);
+      setOutbox((queue) => (queue.dropped === 0 ? queue : { ...queue, dropped: 0 }));
+      return;
+    }
+    // 启动时的 connecting → online 不是"恢复"：那一刻还没有过任何黄条，没什么好庆祝的
+    if (conn !== "online" || previous !== "offline") return;
+    if (outbox.items.length === 0) {
+      // 队列是空的：不用等任何请求，直接报恢复
+      setRecovered(0);
+      return;
+    }
+    void (async () => {
+      /*
+       * 逐条发，用 deliver 而不是裸 client.sendMessage：
+       * "发送中"的停止按钮、左栏活跃时间、输入框焦点与手工发送完全一致，
+       * 恢复后用户看到的界面不该因为这条消息是排队来的而少点什么。
+       */
+      const result = await drain(outbox, (item) =>
+        deliver(item.sessionId, item.text, item.clientMessageId),
+      );
+      setOutbox(result.queue);
+      if (result.failure !== null) {
+        // 排队的话没送出去不能装作恢复了：给原因，别让用户以为已经发出去了
+        dispatch({
+          type: "error",
+          message: `连接已恢复，但有 ${result.queue.items.length} 条消息没发出去：${errorText(result.failure.error)}`,
+        });
+        return;
+      }
+      setRecovered(result.sent);
+    })();
+    // outbox 进依赖是安全的：上面的 previous === conn 会让"队列变了但连接没变"的重跑立刻退出
+  }, [conn, deliver, outbox]);
+
+  /**
+   * 丢了消息就把黄条放回来。
+   *
+   * 用户关掉的是"离线"这条提示，不是"你写的话被丢了"这件事——静默丢是这条功能
+   * 最不能有的行为，所以哪怕他刚关掉，这一条也要重新出现并说清丢了几条。
+   */
+  useEffect(() => {
+    if (outbox.dropped > 0) setBannerHidden(false);
+  }, [outbox.dropped]);
+
+  /** 绿条自己让开：它是个"刚才通了"的确认，不是常驻状态条 */
+  useEffect(() => {
+    if (recovered === null) return;
+    const timer = setTimeout(() => setRecovered(null), RECOVERED_HIDE_MS);
+    return () => clearTimeout(timer);
+  }, [recovered]);
+
   const send = useCallback(async () => {
     const text = draft.trim();
     if (!text || sessionId === null || loadingSession || sendingForRef.current !== null) return;
@@ -1283,6 +1430,19 @@ export function App(): React.JSX.Element {
     setCaret(0);
     setMentionHidden(false);
     setMentionIndex(0);
+    /*
+     * 断网了：不进网络，直接排队。
+     *
+     * 幂等键在这里就生成——宿主按它去重，所以"发出去但回包丢了"的重发不会变成两条。
+     * 而排队期间用户可能把同一句话又敲一遍再发，那是两句话，各给一个键。
+     */
+    if (conn === "offline") {
+      setOutbox((queue) =>
+        enqueue(queue, { clientMessageId: crypto.randomUUID(), sessionId: sid, text }, OUTBOX_LIMIT),
+      );
+      // 不跟着滚底：消息还没进库，列表里没有新的一条可看，黄条上的数字才是这一下的反馈
+      return;
+    }
     // 同一条草稿重试复用同一个幂等键（见 pendingSendRef 的注释）
     const previous = pendingSendRef.current;
     const clientMessageId = previous?.text === text ? previous.id : crypto.randomUUID();
@@ -1306,7 +1466,7 @@ export function App(): React.JSX.Element {
       error: message,
       action: planSendFailure({ text, clientMessageId, persistedMessageId }),
     });
-  }, [deliver, draft, findPersistedUserMessage, loadingSession, scrollToBottom, sessionId]);
+  }, [conn, deliver, draft, findPersistedUserMessage, loadingSession, scrollToBottom, sessionId]);
 
   /**
    * 错误条上的动作。
@@ -1839,6 +1999,19 @@ export function App(): React.JSX.Element {
         </aside>
 
         <main className="main">
+          {/*
+            离线黄条挂在正文区顶部（顶栏之下）：断网时用户仍然要能查资料、把话打完，
+            所以它不是遮罩、也不拦截任何点击——它只占自己那 28px，出现和消失都不盖住内容。
+          */}
+          {bannerPhase === null ? null : (
+            <OfflineBanner
+              phase={bannerPhase}
+              pending={outbox.items.length}
+              dropped={outbox.dropped}
+              sent={recovered ?? 0}
+              onClose={() => setBannerHidden(true)}
+            />
+          )}
           <div className="chat-wrap">
             <div
               className="chat"

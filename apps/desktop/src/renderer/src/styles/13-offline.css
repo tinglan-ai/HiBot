@@ -1,2 +1,93 @@
 /* 13-offline.css —— 离线态黄条（《03-交互》§4.4）
    本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。 */
+
+/*
+ * 一条 28px 的带子，压在顶栏之下、正文之上（挂在 .main 里，横跨对话区）。
+ *
+ * 为什么不是浮层/遮罩：断网时用户最需要的是"照常查资料、照常把话打完"，
+ * 一块盖住内容的半透明层恰好让这件事做不到。它只占自己的 28px，不盖任何东西。
+ *
+ * 颜色全部走语义 token：--color-warn-* 与 --color-ok-* 在 40-cards.css / 00-tokens.css
+ * 里已经按亮暗两套定义过，这里写死 hex 会让暗色主题立刻坏掉（黄底配黄字）。
+ */
+.offline-banner {
+  display: flex;
+  /* 0 0 auto：说完就只占 28px，不跟正文抢高度 */
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  height: 28px;
+  padding: 0 var(--space-2) 0 var(--space-4);
+  border-bottom: 1px solid var(--color-warn-line);
+  background: var(--color-warn-bg);
+  color: var(--color-warn-fg);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  /*
+   * 没有入场动画。
+   *
+   * 试过 translateY(-6px) 淡入，两个理由都指向去掉：一是这条带子不盖住任何内容，
+   * 滑入买不到"用户不被吓到"；二是 **headless Electron 里 CSS 动画停在第一帧**
+   * （实测 1 秒后 opacity 仍是 0、transform 仍是 -6px），而所有 UI 验收都在 headless 里跑——
+   * 等于给自己造了一条"e2e 说可见、截图上却没有"的陷阱。
+   * 黄→绿这一下用颜色 transition 表达就够了：它不会把元素停成透明。
+   */
+  transition:
+    background-color var(--dur-base) var(--ease-out-quint),
+    color var(--dur-base) var(--ease-out-quint);
+}
+
+/* 恢复的那两秒是绿的：黄条自己变过去，不新开一条，用户的视线不用重新找 */
+.offline-banner--recovered {
+  border-bottom-color: color-mix(in srgb, var(--color-ok-fg) 35%, transparent);
+  background: var(--color-ok-bg);
+  color: var(--color-ok-fg);
+}
+
+/* 重连中仍是黄条：这一刻"还没好"，换成绿色或蓝色都会让人以为已经通了 */
+.offline-banner--reconnecting {
+  border-bottom-color: var(--color-warn-line);
+}
+
+/* 文案可以很长（"待发送 5 条 · 已丢弃 2 条"），窄窗下省略而不是换行把 28px 撑成两行 */
+.offline-banner__text {
+  min-width: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/*
+ * 关闭按钮：20px 是它在这条 28px 带子里能给的最大方框，
+ * 外面一圈透明留白让它离右边缘不至于是"贴边"。
+ */
+.offline-banner__close {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+  transition:
+    opacity var(--dur-fast) var(--ease-out-quint),
+    background var(--dur-fast) var(--ease-out-quint);
+}
+
+.offline-banner__close:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.offline-banner__close:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+  opacity: 1;
+}
