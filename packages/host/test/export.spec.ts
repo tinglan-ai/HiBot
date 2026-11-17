@@ -422,6 +422,24 @@ describe("包 → 导入输入", () => {
     expect(input.sessions).toEqual([]);
   });
 
+  it("导入时 upload: 头像退回 emoji（图片不在包里），预设头像照原样保留", () => {
+    const host = makeHost();
+    const transfer = createTransferRepo(host.db);
+    const base = { emoji: "🤖", persona: "", model: null, providerName: null, tier: "workspace" as const, createdAt: 1, updatedAt: 1, providerId: null };
+    transfer.importBundle({
+      bots: [
+        { ...base, name: "上传过头像的", avatar: "upload:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+        { ...base, name: "用预设的", avatar: "preset:fox" },
+      ],
+      sessions: [],
+      messages: [],
+    });
+    const byName = new Map(host.agents.list().map((agent) => [agent.name, agent]));
+    // 另一台机器上没有那张图：留着引用只会变成一个裂图，退回 emoji 才是完整的
+    expect(byName.get("上传过头像的")?.avatar).toBeNull();
+    expect(byName.get("用预设的")?.avatar).toBe("preset:fox");
+  });
+
   it("真库里导入的 Bot 带着换好的 providerId", async () => {
     const host = makeHost();
     const transfer = createTransferRepo(host.db);
