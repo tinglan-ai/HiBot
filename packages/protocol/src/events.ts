@@ -142,6 +142,14 @@ export const ApprovalRequested = z.object({
   type: z.literal("approval.requested"),
   sessionId: z.string(),
   approvalId: z.string(),
+  /**
+   * 发起这次操作的 Bot 名字。
+   *
+   * 必填而不是可选：宿主一定有这只 Bot（会话就得有主 Bot），缺了只能是发的人写漏了。
+   * 之前不带它，界面只能等重开会话、重新拉待办列表才显示「由「小周」发起」——
+   * 而群聊里卡片刚弹出的那一刻，恰恰最需要先认出是谁要删东西。
+   */
+  agentName: z.string(),
   toolName: z.string(),
   /** 人类可读的操作描述："运行命令：rm -rf build" */
   description: z.string().max(500),
