@@ -1,2 +1,62 @@
-/* 47-system.css —— 设置里的「系统」区（托盘、开机自启、窗口尺寸记忆）
-   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。 */
+/* 47-system.css —— 设置里的「系统」区（托盘常驻、开机自启、窗口尺寸记忆）
+   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。
+
+   颜色全部走语义 token：这一段在浅色/深色下都要读得出来，写死一个 #hex 会立刻坏一套主题。 */
+
+/* ---------- 系统区 ---------- */
+/* 与外观区一样独立一段：上面是"界面长什么样"，这里换的是"应用怎么活着"，拉一条分隔线 */
+.system {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+
+.system__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.system__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+/*
+ * 分段控件（收进托盘 / 直接退出）只有两格。
+ * 凹槽与按钮的样式沿用 46-appearance.css 的 .appearance__segments /
+ * .appearance__segment：同一个面板里的同一种控件，抄一份就等于给以后改样式留两处后果。
+ * 这里只覆盖列数。
+ */
+.system__segments {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/*
+ * 勾选框右边的「开关名 + 说明」要各自成行。
+ *
+ * .settings__label 与 .settings__hint 都是 inline span，直接排会连成一句
+ * 「开机自启登录系统后自动启动，只到托盘…」——开关名和说明糊在一起，
+ * 读者分不清哪个词是开关、哪句是解释（截图里最明显）。
+ * 「外观」区的减少动效是同一种结构、同一个毛病，但那块的样式在 46-appearance.css，
+ * 不归这条支线，改这里不能顺手把别人的面板一起改了。
+ */
+.system .settings__field--check > span {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+/* 最后一项之后不再留白：下面那行状态自带高度，再叠一个 margin 会顶到面板底 */
+.system .settings__field--check:last-of-type {
+  margin-bottom: 0;
+}
+
+/* 状态行：和设置面板底部那条同心（--text-xs / 三级文字），成功用 ok 色，失败用 bad 色 */
+.system .settings__status {
+  margin: var(--space-2) 0 0;
+}
