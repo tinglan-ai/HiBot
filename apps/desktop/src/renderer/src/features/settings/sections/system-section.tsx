@@ -325,7 +325,12 @@ function DataSection(): React.JSX.Element {
     setStatus({ text: "正在导入…", tone: "ok" });
     try {
       const result = await client.importBundle(pending.content);
-      setStatus({ text: importSummary(result), tone: "ok" });
+      // 补一句"左栏要重开窗口才变"：导入不会触发任何事件，界面此刻还是旧列表，
+      // 不说明白的话用户会以为一条都没导进来
+      setStatus({
+        text: `${importSummary(result)} 新导入的 Bot 会在下次打开窗口时出现在左栏。`,
+        tone: "ok",
+      });
       setPending(null);
     } catch (error) {
       // 宿主已经整体回滚了：这句话必须说，否则用户会担心留下半套数据
