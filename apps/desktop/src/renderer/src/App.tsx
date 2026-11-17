@@ -316,6 +316,13 @@ export function App(): React.JSX.Element {
   const loadingOlderRef = useRef(false);
   /** 下一次布局完成后要做的滚动修正；null = 普通消息到达 */
   const pendingScrollRef = useRef<PendingScroll | null>(null);
+  /**
+   * 当前错误条是不是"连接断了"造成的。
+   *
+   * 重连成功时只该清这一类：原来是无条件清，于是任何与连接无关的失败
+   * （库写不进去、网关报错）只要赶上一次重连就被擦掉，用户看不到任何说明。
+   */
+  const connErrorRef = useRef<string | null>(null);
   /** 每个会话离开时的 scrollTop 与是否贴底，切回来原样恢复 */
   const scrollMemoryRef = useRef<Map<string, { scrollTop: number; atBottom: boolean }>>(new Map());
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -1218,12 +1225,24 @@ export function App(): React.JSX.Element {
       },
       (message) => {
         setConn("offline");
+        // 记下这一条是"连接"造成的：重连成功时只该清它，见下面 onOpen
+        connErrorRef.current = message;
         dispatch({ type: "error", message });
       },
       (info) => {
-        // 连上了（含重连成功）：状态拨回在线，并清掉"连接已断开"那条已经过时的红字
+        // 连上了（含重连成功）：状态拨回在线
         setConn("online");
-        dispatch({ type: "clear_error" });
+        /**
+         * 只清"连接已断开"那条红字。
+         *
+         * 原来这里无条件 clear_error，后果是：任何与连接无关的失败（例如库写不进去、
+         * 网关报错）只要恰好赶上一次重连，就会被悄悄擦掉——用户看到输入框里的字被退回来了，
+         * 却没有任何说明，而失败信息已经没了。重连只证明"连得上"，不证明"刚才那件事成功了"。
+         */
+        if (connErrorRef.current !== null) {
+          dispatch({ type: "clear_error_if", message: connErrorRef.current });
+          connErrorRef.current = null;
+        }
         // 每次连上都重拉一次审批：断线期间可能刚好有一条审批出现/消失，
         // 只在"宿主重启"时拉会让恢复后的徽标一直停在旧数字上。
         void refreshApprovals();

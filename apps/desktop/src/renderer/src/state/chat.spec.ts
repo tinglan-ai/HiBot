@@ -421,6 +421,17 @@ describe("正在输入状态", () => {
     expect(state.typingAgentIds).toEqual([]);
   });
 
+  it("重连只清掉「连接」那条错误，不顺手擦掉别的失败", () => {
+    // 库写不进去、网关报错与连接无关：重连成功不能替它们"消失"
+    let state = chatReducer(initialChatState, { type: "error", message: "database is locked" });
+    state = chatReducer(state, { type: "clear_error_if", message: "连接已断开" });
+    expect(state.error).toBe("database is locked");
+
+    state = chatReducer(state, { type: "error", message: "连接已断开" });
+    state = chatReducer(state, { type: "clear_error_if", message: "连接已断开" });
+    expect(state.error).toBeNull();
+  });
+
   it("message.completed 按消息作者兜底清理，漏了 false 帧也不会常驻", () => {
     let state = chatReducer(initialChatState, { type: "event", event: assistant("m30") });
     state = chatReducer(state, { type: "event", event: typing("a1", true) });

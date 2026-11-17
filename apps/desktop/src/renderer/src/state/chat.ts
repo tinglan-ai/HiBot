@@ -87,7 +87,15 @@ export type ChatAction =
   | { type: "streaming"; messageId: string }
   | { type: "error"; message: string }
   /** 连接恢复时清掉"连接已断开"这类已过时的报错；不碰消息与水位 */
-  | { type: "clear_error" };
+  | { type: "clear_error" }
+  /**
+   * 只清掉"正好是这一条"的报错。
+   *
+   * 用于重连成功：重连只能证明连接好了，不能证明刚才那次失败没发生过。
+   * 无条件清会把"库写不进去"这类与连接无关的错误一起擦掉——用户看着输入框里的字
+   * 被退回来，却没有任何说明。
+   */
+  | { type: "clear_error_if"; message: string };
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
@@ -123,6 +131,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 
     case "clear_error":
       return state.error === null ? state : { ...state, error: null };
+
+    case "clear_error_if":
+      return state.error !== action.message ? state : { ...state, error: null };
 
     case "approval_decided":
       return { ...state, approvals: state.approvals.filter((a) => a.id !== action.approvalId) };
