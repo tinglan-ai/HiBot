@@ -192,6 +192,13 @@ interface ToolCallContext {
   sessionId: string;
   messageId: string;
   agentId: string | null;
+  /**
+   * 这一轮说话的 Bot 名字，审批卡要用它署名。
+   *
+   * 从 TurnState.authorName 带过来（群聊里就是当下这只，与 agentId 同一个来源），
+   * 而不是在这里再查一次 agents 表：dispatch 时查过一次，两处查出来的可能不是同一只。
+   */
+  agentName: string;
   signal: AbortSignal;
   /** 本轮实际投喂给模型的工具名，用于"未知工具"时给出可操作的提示 */
   availableNames: readonly string[];
@@ -456,6 +463,7 @@ export async function resumeTurn(
     sessionId: state.sessionId,
     messageId: state.messageId,
     agentId: state.agentId,
+    agentName: state.authorName,
     signal: state.signal,
     availableNames: toolsFor(deps, state).map((tool) => tool.name),
     onTaskCreated: (taskId) => state.taskIds.push(taskId),
@@ -524,6 +532,7 @@ async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed:
       sessionId: state.sessionId,
       messageId: state.messageId,
       agentId: state.agentId,
+      agentName: state.authorName,
       signal: state.signal,
       availableNames: toolsFor(deps, state).map((tool) => tool.name),
       onTaskCreated: (taskId) => state.taskIds.push(taskId),
@@ -967,6 +976,7 @@ async function runOneTool(
       type: "approval.requested",
       sessionId: ctx.sessionId,
       approvalId: approval.id,
+      agentName: ctx.agentName,
       toolName: tool.name,
       description,
       // 事件 schema 限 200 字：理由里常拼着命令本身，长命令会让整帧校验失败、

@@ -12,12 +12,25 @@ import type { ApprovalView, MessageView } from "../lib/client.js";
 
 export type { ApprovalView };
 
+/**
+ * 会话说到底要的那张审批卡：审批本体 + 发起人。
+ *
+ * 宿主一直在 DTO 里带 agentName（listApprovals 拉下来的对象天然有它），只有
+ * approval.requested 这条事件以前不带——于是"刚弹出来的卡"没有署名，得重开会话
+ * 才看得见。这一轮事件补齐了，这里把它一并映射进视图。
+ *
+ * 用交叉类型而不是去改 lib/client.ts 的 ApprovalView：那是整个客户端对宿主的
+ * 接口契约，为了界面上一行字改全局类型，代价和收益不对等。字段可选是因为
+ * 视图还有别的来源（升级前录制的事件、别处手拼的 fixture），缺了就不显示。
+ */
+export type ChatApprovalView = ApprovalView & { agentName?: string | null | undefined };
+
 export interface ChatState {
   messages: MessageView[];
   /** 正在流式输出的消息 id */
   streamingId: string | null;
   /** 等着用户点按钮的审批（可能多条：一轮里模型连调几个工具） */
-  approvals: ApprovalView[];
+  approvals: ChatApprovalView[];
   /**
    * 正在组织回复的 Bot。
    *
@@ -240,6 +253,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
             ...state.approvals,
             {
               id: e.approvalId,
+              /**
+               * 群聊里这张卡是谁要的。schema 已经要求必填，但事件流入口之外还有
+               * 别的供货方（升级前录制的 fixture、手写的回放数据），缺字段时退回
+               * null —— 卡片会整行不显示，不编一个"未知 Bot"占地方。
+               */
+              agentName: e.agentName ?? null,
               toolName: e.toolName,
               description: e.description,
               reason: e.reason,

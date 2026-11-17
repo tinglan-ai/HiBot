@@ -284,10 +284,11 @@ describe("加载更早（prepend）", () => {
   });
 });
 
-const requested = (): DomainEvent =>
+const requested = (agentName = "小周"): DomainEvent =>
   ev("approval.requested", {
     sessionId: "s1",
     approvalId: "ap1",
+    agentName,
     toolName: "run_command",
     description: "运行命令：rmdir /s /q build",
     reason: "这条命令会递归删除，必须确认",
@@ -305,6 +306,25 @@ describe("审批与工具卡", () => {
     state = chatReducer(state, { type: "event", event: requested() });
     expect(state.approvals).toHaveLength(1);
     expect(state.approvals[0]?.description).toContain("rmdir");
+  });
+
+  it("审批卡带发起人：群聊里刚弹出来就知道是谁要动手", () => {
+    // 以前只有重开会话、重拉待办列表才有名字，而"卡片刚弹出那一刻"才是最需要认人的时候
+    const state = chatReducer(initialChatState, { type: "event", event: requested("小周") });
+    expect(state.approvals[0]?.agentName).toBe("小周");
+  });
+
+  it("事件里没有发起人时退回 null，不编造", () => {
+    // 事件流入口虽然按 schema 校验，但这里还喂过升级前录制的事件与手写 fixture：
+    // 缺字段时卡片整行不显示，绝不能变成「由「undefined」发起」
+    const legacy = { ...(requested() as unknown as Record<string, unknown>) };
+    delete legacy["agentName"];
+    const state = chatReducer(initialChatState, {
+      type: "event",
+      event: legacy as unknown as DomainEvent,
+    });
+    expect(state.approvals).toHaveLength(1);
+    expect(state.approvals[0]?.agentName).toBeNull();
   });
 
   it("审批有结果后卡片消失", () => {
