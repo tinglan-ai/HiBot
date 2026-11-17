@@ -192,6 +192,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     modelCatalog,
     ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
     workspaceRoot,
+    dataDir,
     tier: options.tier ?? "workspace",
     ...(agentsFailures > 0 ? { agentsFailures } : {}),
   });

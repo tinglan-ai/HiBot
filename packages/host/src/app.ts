@@ -42,6 +42,8 @@ import type {
   TurnPlanRow,
 } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
+import { createBudgetRoutes } from "./routes/budget.js";
+import { createTransferRoutes } from "./routes/transfer.js";
 import { AvatarValidationError, type AvatarStore } from "./avatars.js";
 import type { EventBus } from "./events.js";
 import { ModelCatalogError, type ModelCatalog } from "./model-catalog.js";
@@ -60,7 +62,7 @@ import { parseMentions } from "./mentions.js";
 import { describeApproval } from "./approval-info.js";
 import { appendSystemMessage } from "./notices.js";
 import { rewritePersona } from "./persona-rewrite.js";
-import { summarizeUsage, type UsageRepo } from "./usage.js";
+import { estimateCost, summarizeUsage, type UsageRepo } from "./usage.js";
 import type {
   AgentsRepo,
   ApprovalsRepo,
@@ -131,6 +133,13 @@ export interface BuildAppOptions {
    * 而那个变量没有任何产品代码会设置）。
    */
   agentsFailures?: number;
+  /**
+   * 数据目录。预算设置与导出包都落在这里，和 providers 配置同一层。
+   *
+   * 必填：漏传会让预算读写静默失效（读不到 → 永远"不限"），
+   * 那正是最不该静默的一类失效。
+   */
+  dataDir: string;
 }
 
 /** 审批等不到决定时的兜底（与 turn.ts 的 TTL 一致） */
@@ -551,6 +560,39 @@ export function buildApp(options: BuildAppOptions): Hono {
     return model.resolve(agent);
   }
   const app = new Hono();
+
+  /**
+   * 今天的用量（token 与估算美元）。
+   *
+   * 按**本地时区**切日：用户说的"今天"是他墙上的今天，不是 UTC 的。
+   * 读失败按 0 处理——一个统计读不出来不该拦着人说话。
+   */
+  function todayUsageTotals(): { tokens: number; usd: number } {
+    try {
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      const rows = usage.list({ from: start.getTime() });
+      let tokens = 0;
+      let usd = 0;
+      for (const row of rows) {
+        tokens += row.totalTokens;
+        usd += estimateCost(row);
+      }
+      return { tokens, usd };
+    } catch {
+      return { tokens: 0, usd: 0 };
+    }
+  }
+
+  /*
+   * 新批次路由挂在这里，而不是继续往下面那个三千行的文件里堆。
+   *
+   * 预算与导出/导入各自一个模块：它们只吃仓储与配置，不需要 buildApp 里的
+   * 回合级闭包（waiters / running / resuming），混进来只会让这个函数更长。
+   * 挂载点先立好，实现由各自支线补在自己的文件里——这样并行时不会互相冲突。
+   */
+  app.route("/", createBudgetRoutes({ dataDir: options.dataDir, todayUsage: () => todayUsageTotals() }));
+  app.route("/", createTransferRoutes({ dataDir: options.dataDir, version }));
 
   /**
    * 正在等用户决定的审批：id → 唤醒函数。

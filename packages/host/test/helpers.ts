@@ -117,6 +117,7 @@ export function makeHost(options: HostOptions = {}) {
     logger,
     jobs,
     workspaceRoot,
+    dataDir,
     tier: options.tier ?? "workspace",
     ...(options.agentsFailures === undefined ? {} : { agentsFailures: options.agentsFailures }),
   });
