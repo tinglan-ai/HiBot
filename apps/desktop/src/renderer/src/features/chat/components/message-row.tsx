@@ -61,6 +61,14 @@ export function MessageRow({
    */
   posInSet: number;
   setSize: number;
+  /**
+   * 列表里的前一条（首条为 null）。
+   *
+   * 用来判断"该紧排还是松排"：同一个人连续说话要收窄间距，换人/换角色要放开；
+   * 日期分隔也只在这条是当天第一条时出现。行间距的算法见
+   * hooks/use-virtual-list.ts 顶部关于"间距必须算进行高"的注释。
+   */
+  prev?: MessageView | null;
 }): React.JSX.Element {
   const isUser = message.role === "user";
   const text = messageText(message);

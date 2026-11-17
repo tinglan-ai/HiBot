@@ -1949,6 +1949,8 @@ export function App(): React.JSX.Element {
                         // 整个列表里的位置，供读屏播报"第 42 条，共 2000 条"
                         posInSet={virtual.range.start + index + 1}
                         setSize={state.messages.length}
+                        // 前一条：紧排/松排与日期分隔都靠它判断，行内排版不必再回头查列表
+                        prev={state.messages[virtual.range.start + index - 1] ?? null}
                       />
                     ))}
                     <li
