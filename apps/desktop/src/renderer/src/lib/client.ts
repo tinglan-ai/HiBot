@@ -5,6 +5,8 @@ import {
   type ApprovalSummary,
   type AvatarSize,
   type AvatarUploadInput,
+  type BudgetSettings,
+  type BudgetStatus,
   type CreateAgentInput,
   type DomainEvent,
   type GrantSummary,
@@ -96,6 +98,15 @@ export interface HibotClient {
     groupBy?: "day" | "agent";
     taskId?: string;
   }): Promise<UsageResponse>;
+  /**
+   * 预算与今天的水位（M3「可靠」）。
+   *
+   * level 与 hit 由宿主算好：界面自己再乘一遍比例，迟早和"拦截时用的那个数"对不上，
+   * 于是出现"界面上写着 95%、发出去却被拦住"。
+   */
+  getBudget(): Promise<BudgetStatus>;
+  /** 保存预算，返回存完重算过的水位。没设过就是"全不限"，不是 404 */
+  saveBudget(settings: BudgetSettings): Promise<BudgetStatus>;
   createSession(agentId: string, title?: string, participantIds?: string[]): Promise<SessionSummary>;
   /** 群聊加人；返回更新后的会话（参与者已变）。已在群里时幂等 */
   addParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
@@ -429,6 +440,15 @@ export function createClient(origin: string, token: string): HibotClient {
       if (query?.taskId !== undefined) params.set("taskId", query.taskId);
       const suffix = params.size > 0 ? `?${params.toString()}` : "";
       return await json<UsageResponse>(`/v1/usage${suffix}`);
+    },
+
+    getBudget: () => json<BudgetStatus>("/v1/budget"),
+
+    async saveBudget(settings) {
+      return await json<BudgetStatus>("/v1/budget", {
+        method: "PUT",
+        body: JSON.stringify(settings),
+      });
     },
 
     async listSessions(agentId) {

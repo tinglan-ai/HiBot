@@ -1,4 +1,20 @@
+import { BUDGET_BLOCKED_MARKER } from "@hibot/protocol";
 import { briefError } from "../../../lib/error.js";
+
+/**
+ * 被额度拦住时，把用户带到"能改上限的地方"。
+ *
+ * ponytail: 点的是顶栏那颗「设置」按钮（testid 是既有契约，不会被人随手改掉），
+ * 等价于用户自己点一下。一条更干净的路是从 App 传 onOpenSettings 进来，但 App.tsx
+ * 这一轮被三条支线共用、不进改动范围；等下一轮把回调提成 props，这三行就可以删。
+ */
+function openSettings(): void {
+  const trigger =
+    typeof document === "undefined"
+      ? null
+      : document.querySelector<HTMLElement>('[data-testid="open-settings"]');
+  trigger?.click();
+}
 
 /**
  * 内联错误条。
@@ -23,6 +39,11 @@ export function ErrorBar({
   onRetry: () => void;
   onClose: () => void;
 }): React.JSX.Element {
+  /**
+   * 额度用完是**用户自己设的闸**，不是故障：只给"重新生成"等于让他反复撞同一堵墙。
+   * 认出这一类错误就多给一个「去调高」，那才是唯一能解决问题的那一下。
+   */
+  const budgetBlocked = error.includes(BUDGET_BLOCKED_MARKER);
   return (
     <div className="error" role="alert" data-testid="error-bar">
       {/* 感叹号画成图形而不是 emoji：emoji 在不同系统上大小不一，会和文字的基线对不齐 */}
@@ -33,6 +54,16 @@ export function ErrorBar({
         {briefError(error)}
       </span>
       <div className="error__actions">
+        {budgetBlocked ? (
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={openSettings}
+            data-testid="error-budget-limit"
+          >
+            去调高
+          </button>
+        ) : null}
         {retryLabel !== null ? (
           <button
             type="button"

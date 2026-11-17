@@ -1,8 +1,13 @@
 import { useEffect, useState } from "react";
 import {
   USAGE_ESTIMATE_NOTE,
+  formatBudgetUsd,
   formatUsageCost,
   formatUsageTokens,
+  parseBudgetLimitField,
+  type BudgetAction,
+  type BudgetSettings,
+  type BudgetStatus,
   type UsageResponse,
 } from "@hibot/protocol";
 import type { HibotClient } from "../../../lib/client.js";
@@ -28,6 +33,59 @@ interface UsageWindows {
   all: UsageResponse;
 }
 
+/** 预算表单里三个数字框的原始文本。空 = 不限（不是 0） */
+interface BudgetForm {
+  dailyTokens: string;
+  dailyUsd: string;
+  taskTokens: string;
+}
+
+const EMPTY_FORM: BudgetForm = { dailyTokens: "", dailyUsd: "", taskTokens: "" };
+
+/** 从已保存的上限回填表单：null 显示成空，因为"不限"在输入框里就是空 */
+function formOf(status: BudgetStatus): BudgetForm {
+  return {
+    dailyTokens: status.limits.dailyTokens === null ? "" : String(status.limits.dailyTokens),
+    dailyUsd: status.limits.dailyUsd === null ? "" : String(status.limits.dailyUsd),
+    taskTokens: status.limits.taskTokens === null ? "" : String(status.limits.taskTokens),
+  };
+}
+
+/**
+ * 提示条要说什么。
+ *
+ * 只说"超了"不够：用户得知道撞的是哪条线、现在发生了什么（被拦住还是继续跑）。
+ * 数字一律用与用量区同一套格式化，两处各写一份的话，同一天会出现两种金额。
+ */
+function budgetBanner(status: BudgetStatus): { tone: "warn" | "danger"; text: string } | null {
+  if (status.level === "none") return null;
+  const amount =
+    status.hit === "usd" && status.limits.dailyUsd !== null
+      ? `约 ${formatUsageCost(status.usedUsd)} / 上限 ${formatBudgetUsd(status.limits.dailyUsd)}`
+      : status.limits.dailyTokens !== null
+        ? `${formatUsageTokens(status.usedTokens)} / 上限 ${formatUsageTokens(status.limits.dailyTokens)} tokens`
+        : `约 ${formatUsageTokens(status.usedTokens)} tokens`;
+  if (status.level === "warn80") {
+    return {
+      tone: "warn",
+      text:
+        status.action === "block"
+          ? `今天的用量已经过了一半以上（${amount}）。到上限后会拦住新的回复，可以在下面调高。`
+          : `今天的用量已经过了一半以上（${amount}）。到上限后只提醒、不拦。`,
+    };
+  }
+  if (status.level === "warn100") {
+    return {
+      tone: "danger",
+      text: `今天的额度用完了（${amount}）。按你的设置仍会继续跑，只是每条都会提醒。`,
+    };
+  }
+  return {
+    tone: "danger",
+    text: `今天的额度用完了（${amount}）。新的回复会被拦住，直到你调高上限或等到明天。`,
+  };
+}
+
 /**
  * 「用量」区。
  *
@@ -37,37 +95,80 @@ interface UsageWindows {
  *
  * 三个口径各请求一次而不是拉全部再前端切片：宿主那边的窗口过滤走索引，
  * 而"全部"可能横跨一年，拉回来再筛是白搬数据。
+ *
+ * 这一区还管**上限**（M3「预算」）：默认全都不限，用户填了才设；判定由宿主做
+ * （GET /v1/budget 的 level），界面不自己乘比例——否则会出现"这里写 95%、
+ * 发出去却被拦住"。
  */
 export function UsageSection({ client }: { client: HibotClient }): React.JSX.Element {
   const [data, setData] = useState<UsageWindows | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [budget, setBudget] = useState<BudgetStatus | null>(null);
+  const [form, setForm] = useState<BudgetForm>(EMPTY_FORM);
+  const [action, setAction] = useState<BudgetAction>("block");
+  const [saving, setSaving] = useState(false);
+  const [note, setNote] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    const load = async (): Promise<void> => {
+    void (async () => {
       const now = Date.now();
       try {
-        const [todayUsage, weekUsage, allUsage] = await Promise.all([
+        const [todayUsage, weekUsage, allUsage, status] = await Promise.all([
           client.getUsage({ from: localMidnight(now), groupBy: "day" }),
           // 近 7 天含今天：往前数 6 天，不是 7 天，否则"近 7 天"会跨到第 8 天去
           client.getUsage({ from: localMidnight(now, 6), groupBy: "day" }),
           // 表格要的是"哪个 Bot 最贵"，所以这一条按 Bot 分组；窗口是全部
           client.getUsage({ groupBy: "agent" }),
+          // 预算与上面三个一起拉：分成两次会让提示条比数字晚一拍出现，看着像卡了一下
+          client.getBudget(),
         ]);
         if (cancelled) return;
         setData({ today: todayUsage, week: weekUsage, all: allUsage });
+        setBudget(status);
+        setForm(formOf(status));
+        setAction(status.action);
         setError(null);
       } catch (cause) {
         if (!cancelled) setError(errorText(cause));
       }
-    };
-    void load();
+    })();
     return () => {
       cancelled = true;
     };
   }, [client]);
 
+  /** 三个框各解析一次；有一个不对就不许保存（半套上限比没有上限更难理解） */
+  const save = async (): Promise<void> => {
+    const dailyTokens = parseBudgetLimitField(form.dailyTokens);
+    if (!dailyTokens.ok) return setNote({ text: dailyTokens.reason, tone: "bad" });
+    const dailyUsd = parseBudgetLimitField(form.dailyUsd);
+    if (!dailyUsd.ok) return setNote({ text: dailyUsd.reason, tone: "bad" });
+    const taskTokens = parseBudgetLimitField(form.taskTokens);
+    if (!taskTokens.ok) return setNote({ text: taskTokens.reason, tone: "bad" });
+
+    const next: BudgetSettings = {
+      limits: { dailyTokens: dailyTokens.value, dailyUsd: dailyUsd.value, taskTokens: taskTokens.value },
+      action,
+    };
+    setSaving(true);
+    setNote(null);
+    try {
+      const status = await client.saveBudget(next);
+      // 用宿主算好的那份回填：刚撞线的会立刻从 blocked 掉回 warn80，用户当场看到生效
+      setBudget(status);
+      setForm(formOf(status));
+      setAction(status.action);
+      setNote({ text: "已保存", tone: "ok" });
+    } catch (cause) {
+      setNote({ text: errorText(cause), tone: "bad" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const empty = data !== null && data.all.total.totalTokens === 0;
+  const banner = budget === null ? null : budgetBanner(budget);
 
   return (
     <section className="system" aria-labelledby="usage-title" data-testid="settings-usage">
@@ -78,6 +179,17 @@ export function UsageSection({ client }: { client: HibotClient }): React.JSX.Ele
       {error === null ? null : (
         <p className="settings__error" role="alert" data-testid="usage-error">
           读不到用量：{error}
+        </p>
+      )}
+
+      {banner === null ? null : (
+        // 黄 = 还有余地（80%），红 = 已经到顶/被拦住；颜色之外还有文字，色盲也读得懂
+        <p
+          className={`usage__banner usage__banner--${banner.tone}`}
+          role={banner.tone === "warn" ? "status" : "alert"}
+          data-testid="usage-budget-banner"
+        >
+          {banner.text}
         </p>
       )}
 
@@ -113,6 +225,113 @@ export function UsageSection({ client }: { client: HibotClient }): React.JSX.Ele
             </ul>
           )}
         </>
+      )}
+
+      {/*
+        预算编辑。放在数字下面：用户是先看到"今天花了不少"才想到该设一道闸的。
+        没拉到设置时整块不画——空表单看起来像"全都不限"，而真实设置可能不是这样，
+        照着它点一次保存就会把用户原来的上限抹掉。
+      */}
+      {budget === null ? null : (
+        <div className="usage__budget" data-testid="usage-budget">
+          <div className="usage__section-title">每日上限</div>
+          <p className="settings__hint">
+            留空 = 不限。默认就是全都不限，想设才填。上限按网关返回的 usage 估算，不是你账单上的数。
+          </p>
+
+          <label className="settings__field">
+            <span className="settings__label">每天最多 tokens</span>
+            <input
+              className="settings__input"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="不限"
+              value={form.dailyTokens}
+              onChange={(event) => setForm((f) => ({ ...f, dailyTokens: event.target.value }))}
+              data-testid="budget-daily-tokens"
+            />
+          </label>
+
+          <label className="settings__field">
+            <span className="settings__label">每天最多花费（美元）</span>
+            <input
+              className="settings__input"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="不限"
+              value={form.dailyUsd}
+              onChange={(event) => setForm((f) => ({ ...f, dailyUsd: event.target.value }))}
+              data-testid="budget-daily-usd"
+            />
+          </label>
+
+          <label className="settings__field">
+            <span className="settings__label">单个后台任务最多 tokens</span>
+            <input
+              className="settings__input"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="不限"
+              value={form.taskTokens}
+              onChange={(event) => setForm((f) => ({ ...f, taskTokens: event.target.value }))}
+              data-testid="budget-task-tokens"
+            />
+          </label>
+
+          {/*
+            超限行为用两个 radio 而不是下拉：只有两选一，平铺出来能一眼看到代价，
+            而且原生 radio 自带键盘与读屏语义（方向键切换）。
+          */}
+          <div className="usage__budget-actions" role="radiogroup" aria-label="到上限时怎么办">
+            <label className="settings__field settings__field--check">
+              <input
+                type="radio"
+                className="settings__checkbox"
+                name="budget-action"
+                checked={action === "block"}
+                onChange={() => setAction("block")}
+                data-testid="budget-action-block"
+              />
+              <span>
+                <span className="settings__label">拦住这一轮</span>
+                <span className="settings__hint">到上限后不发模型请求，这条回复会失败，可以调高后重新生成。</span>
+              </span>
+            </label>
+            <label className="settings__field settings__field--check">
+              <input
+                type="radio"
+                className="settings__checkbox"
+                name="budget-action"
+                checked={action === "warn"}
+                onChange={() => setAction("warn")}
+                data-testid="budget-action-warn"
+              />
+              <span>
+                <span className="settings__label">只提醒，继续跑</span>
+                <span className="settings__hint">适合长任务：它不会因为超限半路停下，你要自己盯着。</span>
+              </span>
+            </label>
+          </div>
+
+          <div className="usage__budget-save">
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => void save()}
+              disabled={saving}
+              data-testid="budget-save"
+            >
+              {saving ? "保存中…" : "保存预算"}
+            </button>
+            <span
+              className={`usage__budget-note usage__budget-note--${note?.tone ?? "idle"}`}
+              role="status"
+              data-testid="budget-note"
+            >
+              {note?.text ?? ""}
+            </span>
+          </div>
+        </div>
       )}
 
       {/* 这句话必须在场：数字是折算的，真账单在供应商那边 */}

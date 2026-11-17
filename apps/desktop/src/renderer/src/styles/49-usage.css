@@ -124,3 +124,74 @@
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
 }
+/* ---------- 预算：水量提示条 ---------- */
+/*
+ * 80% 黄、100%/拦住红。
+ *
+ * 颜色之外还必须有字：色弱用户分不出这两种底，提示条的文字里写的是"到上限后会怎样"。
+ * 也不靠 --n-* 当底色——那几档是绝对色，暗色主题下会变成浅底浅字。
+ */
+.usage__banner {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.usage__banner--warn {
+  border-color: var(--color-warn-line);
+  background: var(--color-warn-bg);
+  color: var(--color-warn-fg);
+}
+
+.usage__banner--danger {
+  /* 危险色没有专门的描边 token：用它自己的前景色降到 35% 当边，深浅两套主题都成立 */
+  border-color: color-mix(in srgb, var(--color-bad-fg) 35%, transparent);
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+}
+
+/* ---------- 预算编辑 ---------- */
+/*
+ * 与上面的数字隔一条线：上面是"已经花了多少"，下面是"以后最多花多少"，
+ * 不分开的话两组数字连在一起读，很容易把上限当成今天的用量。
+ */
+.usage__budget {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+/*
+ * 两个超限选项竖排。
+ *
+ * 每条说明都是一整句（"不发模型请求…" / "不会半路停下…"），横排会把句子压成
+ * 两三行窄柱，正是需要看清代价的时候最难读。
+ */
+.usage__budget-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.usage__budget-save {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.usage__budget-note {
+  font-size: var(--text-xs);
+}
+
+.usage__budget-note--ok {
+  color: var(--color-ok-fg);
+}
+
+.usage__budget-note--bad {
+  color: var(--color-bad-fg);
+}
