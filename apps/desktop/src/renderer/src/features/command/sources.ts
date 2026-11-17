@@ -1,5 +1,6 @@
 import type { AgentSummary } from "@hibot/protocol";
-import { formatShortcutText, type Platform } from "../../lib/keys.js";
+import type { Platform } from "../../lib/keys.js";
+import { shortcutText, type KeyOverrides } from "../../lib/keymap.js";
 import { toggleTheme } from "../../lib/theme.js";
 
 /**
@@ -27,11 +28,16 @@ export interface CommandGroup {
   readonly actions: readonly CommandAction[];
 }
 
-/** 面板要用的一切，和 CommandPaletteHostProps 一一对应（外加平台，只影响键帽写法） */
+/**
+ * 面板要用的一切，和 CommandPaletteHostProps 一一对应。
+ * 另外两样只影响显示：平台决定键帽的写法（Ctrl+K 还是 ⌘K），overrides 决定写的是不是用户改过的键。
+ */
 export interface CommandSource {
   readonly agents: readonly AgentSummary[];
   readonly currentAgentId: string | null;
   readonly platform: Platform;
+  /** 用户改过的键：键帽要显示"现在真能按的那颗"，而不是出厂默认 */
+  readonly overrides: KeyOverrides;
   readonly onSelectAgent: (agent: AgentSummary) => void;
   readonly onOpenSessions: () => void;
   readonly onNewSession: () => void;
@@ -53,14 +59,22 @@ export interface CommandSource {
  * 打开面板最常做的事就是开个新话题。
  */
 export function buildCommandGroups(source: CommandSource): CommandGroup[] {
-  const key = (text: string): string => formatShortcutText(text, source.platform);
+  /**
+   * 键帽。从注册表取，与命令面板宿主监听的是同一份 resolveShortcuts——
+   * 改过键之后，面板右侧写的那颗键必须跟着变，否则用户按它什么都不会发生。
+   * 取不到（命令不存在）就不画键帽：宁可少一个标记，也不写一个按了没反应的键。
+   */
+  const keycap = (commandId: string): { shortcut?: string } => {
+    const text = shortcutText(source.overrides, commandId, source.platform);
+    return text === null ? {} : { shortcut: text };
+  };
 
   const actions: CommandAction[] = [
     {
       id: "new-session",
       title: "新建对话",
       keywords: ["新会话", "换个话题", "聊天"],
-      shortcut: key("Ctrl+N"),
+      ...keycap("new-session"),
       run: () => source.onNewSession(),
     },
     {
@@ -73,28 +87,28 @@ export function buildCommandGroups(source: CommandSource): CommandGroup[] {
       id: "open-tasks",
       title: "打开任务中心",
       keywords: ["任务", "后台", "作业", "jobs"],
-      shortcut: key("Ctrl+2"),
+      ...keycap("open-tasks"),
       run: () => source.onOpenTasks(),
     },
     {
       id: "open-approvals",
       title: "打开「需要你」",
       keywords: ["审批", "待办", "允许", "授权", "approval"],
-      shortcut: key("Ctrl+3"),
+      ...keycap("open-approvals"),
       run: () => source.onOpenApprovals(),
     },
     {
       id: "open-settings",
       title: "打开设置",
       keywords: ["配置", "模型", "网关", "密钥", "偏好"],
-      shortcut: key("Ctrl+4"),
+      ...keycap("open-settings"),
       run: () => source.onOpenSettings(),
     },
     {
       id: "open-keymap",
       title: "快捷键速查",
       keywords: ["键盘", "键位", "帮助", "keymap"],
-      shortcut: key("Ctrl+/"),
+      ...keycap("open-keymap"),
       run: () => source.onOpenKeymap(),
     },
     /**
@@ -107,7 +121,7 @@ export function buildCommandGroups(source: CommandSource): CommandGroup[] {
       id: "toggle-theme",
       title: "切换浅色 / 深色",
       keywords: ["主题", "暗色", "夜间", "外观", "theme", "dark"],
-      shortcut: key("Ctrl+Shift+P"),
+      ...keycap("toggle-theme"),
       run: () => toggleTheme(),
     },
   ];
@@ -124,6 +138,8 @@ export function buildCommandGroups(source: CommandSource): CommandGroup[] {
   /**
    * 「对话」面板是唯一能按内容搜历史消息的地方，而 Ctrl+K 现在是命令面板，
    * 所以它必须在这里留一个入口，否则搜消息这个能力就没有键盘入口了。
+   * 键帽显示的是 open-sessions 的直达键（Ctrl+1）：它确实能打开这个面板，
+   * 至于"从面板里直达搜索框"仍然要按 Ctrl+K 再选这一条。
    */
   const contextActions: CommandAction[] = [
     {
@@ -131,7 +147,7 @@ export function buildCommandGroups(source: CommandSource): CommandGroup[] {
       title: "打开「对话」面板",
       hint: "能按内容搜消息",
       keywords: ["对话", "会话", "历史", "搜索", "消息", "sessions"],
-      shortcut: key("Ctrl+K"),
+      ...keycap("open-sessions"),
       run: () => source.onOpenSessions(),
     },
   ];
