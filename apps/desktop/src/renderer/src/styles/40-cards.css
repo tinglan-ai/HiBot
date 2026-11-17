@@ -178,6 +178,15 @@
   word-break: break-all;
 }
 
+/*
+ * 有折叠按钮时由折叠兜底限高（必须写在这条之后：同权重选择器靠顺序取胜）。
+ * 不然「展开全部（共 40 行）」旁边其实只看得到 11 行，两种藏法叠在一起：
+ * 用户既数不清行，也不知道该滚还是该点开。
+ */
+.tool__summary--fold {
+  max-height: none;
+}
+
 /* ---------- 会话内审批卡 ---------- */
 .approvals {
   display: flex;
@@ -240,6 +249,16 @@
 @keyframes approval-blink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
+}
+
+/*
+ * 发起人：比标题轻、比理由重——它是"认人"的一行。
+ * 不放进 .approval__head：那句「需要你确认」是状态，混进人名会读成"小周需要你确认"。
+ */
+.approval__author {
+  margin-top: var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
 }
 
 .approval__desc {

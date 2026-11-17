@@ -167,6 +167,25 @@ describe("审批判定：已记住的授权", () => {
   });
 });
 
+describe("审批判定：理由说人话", () => {
+  it("删除的理由指出要删哪一个，不出现 delete_path 这种标识符", () => {
+    const d = decide({ ...base, tool: deletePathTool, args: { path: "keep.txt" }, tier: "workspace" });
+    expect(d.verdict).toBe("ask");
+    expect(d.ruleId).toBe("tool.always_ask");
+    expect(d.reason).toBe("要删除 keep.txt，无法撤销");
+    expect(d.reason).not.toContain("delete_path");
+    // 措辞变了，安全边界没变：删除永远不给"记住"
+    expect(d.grantScope).toBeNull();
+  });
+
+  it("递归删除的命令理由保持原样（那条文案说明的是不可撤销的后果）", () => {
+    const cmd = "rm -rf build";
+    const d = decide({ ...base, tool: runCommandTool, args: { command: cmd }, tier: "workspace" });
+    expect(d.verdict).toBe("ask");
+    expect(d.reason).toBe(`这条命令会递归删除，必须确认：${cmd}`);
+  });
+});
+
 describe("审批判定：越界绕不过去", () => {
   it("run_command 的 cwd 和 path 同等校验（否则传 cwd 就能绕过路径检查）", () => {
     const d = decide({

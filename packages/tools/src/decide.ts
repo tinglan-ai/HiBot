@@ -186,7 +186,18 @@ export function decide(input: DecideInput): Decision {
   }
 
   if (REQUIRE_ALWAYS.has(tool.name)) {
-    candidate ??= ask(`${tool.name} 会删掉东西，需要你确认`, "tool.always_ask", null);
+    /*
+     * 理由要说人话，并且说清"删哪一个"。
+     * 以前这里是「delete_path 会删掉东西，需要你确认」：标题已经写着「删除 · keep.txt」，
+     * 理由再报一次工具名，用户看到的是两个名字讲同一件事，还得自己去查 delete_path 是什么。
+     * 只换措辞——判定、ruleId、grantScope 一个字不动。
+     */
+    const target = pathArgs(args)[0];
+    candidate ??= ask(
+      target === undefined ? "要删除东西，无法撤销" : `要删除 ${target}，无法撤销`,
+      "tool.always_ask",
+      null,
+    );
   }
 
   if (candidate !== null) {

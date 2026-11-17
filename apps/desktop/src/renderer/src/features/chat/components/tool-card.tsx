@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { toolActionLabel } from "@hibot/protocol";
 import { type ToolCard, humanArgs } from "../../../state/chat.js";
 import { copyText } from "../../../lib/clipboard.js";
 import {
@@ -20,23 +21,27 @@ const STATUS_LABEL: Record<ToolCard["status"], string> = {
 type ToolKind = "read" | "write" | "command" | "search" | "request";
 
 /**
- * 工具 → 图纸与动词。
+ * 工具 → 族（只用来选图标，不决定动词）。
  *
- * 为什么不让动词跟着族走：delete_path 属于"写"这一族（它就是在改磁盘），
- * 但标题写「写文件 · build」是在骗人——用户点开卡片是来核对"它要删什么"的。
- * 没登记的（插件/自定义工具）落进 default，给通用动词，不猜。
+ * 动词走 protocol 的 toolActionLabel：审批卡标题和工具卡标题本来各写一份词表，
+ * 结果同一件事在两个地方叫两个名字（审批卡写 delete_path、卡片写「删除」），
+ * 用户得先学会两套黑话。词表只有一份，这里只留"长什么样"。
+ *
+ * 为什么族不跟着动词走：delete_path 和 write_file 同属"写"这一族（都在改磁盘），
+ * 共用一枚图标就够；「删」和「写」的分界在标题的动词里，那部分归词表管。
+ * 没登记的（插件/自定义工具）落进 request，给通用图标，不猜。
  */
-const TOOL_META: Record<string, { kind: ToolKind; action: string }> = {
-  read_file: { kind: "read", action: "读文件" },
-  list_dir: { kind: "read", action: "看目录" },
-  read_process_output: { kind: "read", action: "读输出" },
-  write_file: { kind: "write", action: "写文件" },
-  edit_file: { kind: "write", action: "改文件" },
-  delete_path: { kind: "write", action: "删除" },
-  run_command: { kind: "command", action: "运行命令" },
-  kill_process: { kind: "command", action: "结束进程" },
-  search_files: { kind: "search", action: "搜索文件" },
-  request_tools: { kind: "request", action: "申请工具" },
+const TOOL_KIND: Record<string, ToolKind> = {
+  read_file: "read",
+  list_dir: "read",
+  read_process_output: "read",
+  write_file: "write",
+  edit_file: "write",
+  delete_path: "write",
+  run_command: "command",
+  kill_process: "command",
+  search_files: "search",
+  request_tools: "request",
 };
 
 const TOOL_ICON: Record<ToolKind, () => React.JSX.Element> = {
@@ -47,7 +52,17 @@ const TOOL_ICON: Record<ToolKind, () => React.JSX.Element> = {
   request: ToolRequestIcon,
 };
 
-const DEFAULT_META = { kind: "request" as ToolKind, action: "调用工具" };
+const DEFAULT_KIND: ToolKind = "request";
+
+/**
+ * 长输出的折叠线。
+ *
+ * 一次 read_file / 命令输出几十行很常见，整段摊开会把消息流撑成一屏日志，
+ * 上面的对话再也翻不回去。先给 20 行够看清"它做了什么"，剩下的按需展开。
+ * 30 行以下不折：折一个本来就放得下的块，等于多点一次才能读完。
+ */
+const FOLD_OVER_LINES = 30;
+const FOLD_HEAD_LINES = 20;
 
 /**
  * 会话里的工具卡。
@@ -58,8 +73,10 @@ const DEFAULT_META = { kind: "request" as ToolKind, action: "调用工具" };
  */
 export function ToolCardView({ card }: { card: ToolCard }): React.JSX.Element {
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
-  const meta = TOOL_META[card.toolName] ?? DEFAULT_META;
-  const Icon = TOOL_ICON[meta.kind];
+  const [expanded, setExpanded] = useState(false);
+  const kind = TOOL_KIND[card.toolName] ?? DEFAULT_KIND;
+  const Icon = TOOL_ICON[kind];
+  const action = toolActionLabel(card.toolName);
   const target = card.argsPreview === "" ? "" : humanArgs(card.argsPreview);
 
   const copy = (): void => {
@@ -68,11 +85,17 @@ export function ToolCardView({ card }: { card: ToolCard }): React.JSX.Element {
     void copyText(card.summary).then((ok) => setCopied(ok ? "copied" : "failed"));
   };
 
+  // 尾部的空行不算"一行"：否则「共 41 行」里那一行是看不见的，用户会以为少给了内容
+  const outputLines = card.summary === undefined ? [] : card.summary.replace(/\n+$/, "").split("\n");
+  // 运行中不折：这时输出还在长，折叠按钮会在用户眼前反复改数字
+  const foldable = card.status !== "running" && outputLines.length > FOLD_OVER_LINES;
+  const shownOutput = foldable && !expanded ? outputLines.slice(0, FOLD_HEAD_LINES) : outputLines;
+
   return (
     <div
-      className={`tool tool--${card.status} tool--${meta.kind}`}
+      className={`tool tool--${card.status} tool--${kind}`}
       data-testid="tool-card"
-      data-tool-kind={meta.kind}
+      data-tool-kind={kind}
       title={card.toolName}
     >
       <div className="tool__head">
@@ -80,7 +103,7 @@ export function ToolCardView({ card }: { card: ToolCard }): React.JSX.Element {
           <Icon />
         </span>
         <span className="tool__title">
-          {meta.action}
+          {action}
           {target === "" ? null : (
             <>
               <span aria-hidden="true"> · </span>
@@ -103,6 +126,18 @@ export function ToolCardView({ card }: { card: ToolCard }): React.JSX.Element {
       {card.summary === undefined ? null : (
         <div className="tool__output">
           <div className="tool__output-head">
+            {foldable ? (
+              /* 折叠入口和"复制"同一行：两者都是"对这段输出做什么"，分成两处反而要多找 */
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => setExpanded((on) => !on)}
+                aria-expanded={expanded}
+                data-testid="tool-output-toggle"
+              >
+                {expanded ? "收起" : `展开全部（共 ${outputLines.length} 行）`}
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn btn--ghost btn--sm"
@@ -120,7 +155,11 @@ export function ToolCardView({ card }: { card: ToolCard }): React.JSX.Element {
               </span>
             ) : null}
           </div>
-          <pre className="tool__summary">{card.summary}</pre>
+          {/* 折过的输出不再叠内部滚动条：否则「共 40 行」旁边只看得到 11 行，
+              两种藏法叠在一起，用户既数不清也不知道该滚还是该点 */}
+          <pre className={`tool__summary${foldable ? " tool__summary--fold" : ""}`}>
+            {shownOutput.join("\n")}
+          </pre>
         </div>
       )}
     </div>
