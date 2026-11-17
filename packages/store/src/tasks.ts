@@ -25,6 +25,10 @@ export interface TaskRunRow {
   finishedAt: number | null;
   exitCode: number | null;
   outputBytes: number;
+  /** 这条任务是从哪条被中断的任务续出来的。首跑为 null */
+  resumedFrom: string | null;
+  /** 这条任务所在链已经续跑过几次（0 = 没续过） */
+  resumeCount: number;
 }
 
 interface RawTaskRun {
@@ -39,6 +43,8 @@ interface RawTaskRun {
   finished_at: number | null;
   exit_code: number | null;
   output_bytes: number;
+  resumed_from: string | null;
+  resume_count: number;
 }
 
 const toRow = (r: RawTaskRun): TaskRunRow => ({
@@ -53,6 +59,8 @@ const toRow = (r: RawTaskRun): TaskRunRow => ({
   finishedAt: r.finished_at ?? null,
   exitCode: r.exit_code ?? null,
   outputBytes: r.output_bytes,
+  resumedFrom: r.resumed_from ?? null,
+  resumeCount: r.resume_count,
 });
 
 export type TaskListKind = "active" | "done" | "all";
@@ -139,6 +147,96 @@ export function createTaskRunsRepo(db: Db) {
         .prepare("UPDATE task_runs SET status = 'interrupted', finished_at = ? WHERE status = 'running'")
         .run(Date.now());
       return Number(result.changes);
+    },
+
+    /**
+     * 续跑：插入一条新任务，并把老那条的续跑次数 +1。
+     *
+     * 为什么是"新的一行"而不是把老行改回 running：输出缓冲、退出码、耗时全换了，
+     * 覆盖老行等于把"第一次跑了多久、怎么被中断的"抹掉——那恰好是复盘时要看的。
+     * 新行的 resumed_from 指回老行，界面据此说"已重新开始（第 N 次）"。
+     *
+     * 两步必须同一个事务：只插了新行、没加计数，下次还能继续点下去；
+     * 只加了计数、没插新行，则会丢掉一条正在跑的任务（进程起来了却没人记账）。
+     */
+    markResumed(oldId: string, newTask: TaskRunInput): TaskRunRow {
+      const old = this.get(oldId);
+      if (old === undefined) throw new Error(`找不到要续跑的任务：${oldId}`);
+      const id = newId();
+      const now = Date.now();
+      const resumeCount = old.resumeCount + 1;
+
+      db.exec("BEGIN");
+      try {
+        db.prepare(
+          `INSERT INTO task_runs (id, session_id, agent_id, job_id, command, status, created_at, started_at,
+                                  finished_at, exit_code, output_bytes, resumed_from, resume_count)
+           VALUES (?, ?, ?, ?, ?, 'running', ?, ?, NULL, NULL, 0, ?, ?)`,
+        ).run(
+          id,
+          newTask.sessionId,
+          newTask.agentId,
+          newTask.jobId,
+          newTask.command,
+          now,
+          now,
+          oldId,
+          resumeCount,
+        );
+        db.prepare("UPDATE task_runs SET resume_count = ? WHERE id = ?").run(resumeCount, oldId);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      return this.get(id) as TaskRunRow;
+    },
+
+    /**
+     * 这条任务所在的整条续跑链，从最早的排到最新的。
+     *
+     * 先往上找到链首再往下走：一条任务只可能有一个前驱，但可能有多个后继
+     * （脏数据、或者将来别的入口也来续）。按图遍历而不是假设线性，
+     * 分叉的链也能查全，也不会因为环转死。返回顺序按 created_at，
+     * 调用方（界面/路由）不用再排一次。
+     */
+    resumeChain(taskId: string): TaskRunRow[] {
+      const start = this.get(taskId);
+      if (start === undefined) return [];
+
+      const seen = new Set<string>([start.id]);
+      let head = start;
+      while (head.resumedFrom !== null && !seen.has(head.resumedFrom)) {
+        const parent = this.get(head.resumedFrom);
+        // 前驱被删了（会话级联删除）就停在能到达的那一层，别假装链还在
+        if (parent === undefined) break;
+        seen.add(parent.id);
+        head = parent;
+      }
+
+      // 往下走用自己的一份已访问集合：上面那趟记的是祖先，拿它去跳过后继，
+      // 会把"从链中间开始查"变成只返回链首一条（踩过）。
+      const visited = new Set<string>();
+      const chain: TaskRunRow[] = [];
+      const pending: TaskRunRow[] = [head];
+      for (let i = 0; i < pending.length; i += 1) {
+        const current = pending[i];
+        if (current === undefined) continue;
+        visited.add(current.id);
+        chain.push(current);
+        // 走 0016 的部分索引：绝大多数任务这一列是 NULL，不必扫全表
+        const children = allRows<RawTaskRun>(
+          db,
+          "SELECT * FROM task_runs WHERE resumed_from = ? ORDER BY created_at",
+          current.id,
+        ).map(toRow);
+        for (const child of children) {
+          if (visited.has(child.id)) continue;
+          visited.add(child.id);
+          pending.push(child);
+        }
+      }
+      return chain.toSorted((a, b) => a.createdAt - b.createdAt);
     },
   };
 }

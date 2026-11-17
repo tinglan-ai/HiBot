@@ -173,7 +173,17 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const tasks = createTaskRunsRepo(db);
   const interrupted = tasks.interruptRunning();
   if (interrupted > 0) {
-    logger.info("上次退出时有后台任务没跑完，已标记为中断", { count: interrupted });
+    /**
+     * 这里**故意不自动续跑**。
+     *
+     * interrupted 的命令可能已经改了文件（装了一半依赖、推了一半分支），
+     * 自动重跑等于把那些副作用再做一遍，而且没人看着。续跑入口是任务中心里
+     * 那颗「再跑一次」（POST /v1/tasks/:id/resume），必须由用户点一下——
+     * 启动日志只负责告诉他"有 N 条被打断了、去哪接着跑"。
+     */
+    logger.info("上次退出时有后台任务没跑完，已标记为中断（可在任务中心点「再跑一次」）", {
+      count: interrupted,
+    });
   }
   repairInterruptedToolCards({ messages, journal, logger });
   // 上一个进程的等待者已经不存在了，但"等待者没了"不等于"这个回合没救了"：

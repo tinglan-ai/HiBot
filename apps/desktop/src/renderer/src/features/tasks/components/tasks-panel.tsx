@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { formatUsageCost, formatUsageTokens, type TaskStatus, type TaskSummary, type UsageResponse } from "@hibot/protocol";
+import {
+  formatUsageCost,
+  formatUsageTokens,
+  MAX_TASK_RESUMES,
+  TASK_RESUME_LIMIT_DETAIL,
+  type TaskStatus,
+  type TaskSummary,
+  type UsageResponse,
+} from "@hibot/protocol";
 import { type HibotClient } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
 import { errorText } from "../../../lib/error.js";
@@ -80,6 +88,15 @@ export function TasksPanel({
   const [actionNote, setActionNote] = useState<string | null>(null);
   /** 重试按钮的"重试中…"：连点两次会发两个一样的请求 */
   const [retrying, setRetrying] = useState(false);
+  /** 续跑中的任务 id：同样防连点（连点会起两个进程，那是真的重复副作用） */
+  const [resumingId, setResumingId] = useState<string | null>(null);
+  /**
+   * 刚续跑成功、列表还没轮询到的那几条。
+   *
+   * 列表 2 秒轮询一次；等它不如直接用续跑接口的返回值画出来——
+   * 否则点完按钮到看见新任务之间有两秒"像是没反应"的空档。
+   */
+  const [extraTasks, setExtraTasks] = useState<TaskSummary[]>([]);
   // 面板每次被列表轮询重新渲染都会重算"已经跑了多久"，不需要额外定时器
   const now = Date.now();
 
@@ -156,7 +173,18 @@ export function TasksPanel({
     };
   }, [client, openId]);
 
-  const groups = groupTasks(tasks);
+  // 续跑刚产生、轮询还没带回来的任务先补进来；一旦列表里有它了就用列表那份
+  const pending = extraTasks.filter((task) => !tasks.some((known) => known.id === task.id));
+  const allTasks = pending.length === 0 ? tasks : [...pending, ...tasks];
+  const groups = groupTasks(allTasks);
+  /**
+   * 这条任务的续跑结果：整条链里 resumed_from 指向它的那条。
+   *
+   * 用列表（而不是本地记一个"点过了"）判断，是为了让"已重新开始"在关掉面板、
+   * 甚至重启应用之后依然成立——那是库里的事实，不是这一次渲染的记忆。
+   */
+  const resumeChildOf = (taskId: string): TaskSummary | undefined =>
+    allTasks.find((task) => task.resumedFrom === taskId);
   // "最新 N 行"是给用户判断"值不值得读"的：空输出不该算成 1 行
   const outputLines = output === "" ? 0 : output.replace(/\n$/, "").split("\n").length;
 
@@ -196,10 +224,86 @@ export function TasksPanel({
     onStop(taskId);
   };
 
+  /**
+   * 续跑一条被中断的任务。
+   *
+   * 宿主不接受"不问就跑"：不可自动续跑的任务（今天是全部命令任务）要求 confirm，
+   * 而界面上已经写明"会重新执行、可能重复上次的改动"——用户点这一下就是确认。
+   * 失败（409：到上限 / 已经续过 / 刚被别人续了）照原文显示，那是宿主给的人话。
+   */
+  const startResume = async (task: TaskSummary): Promise<void> => {
+    if (offline) {
+      setActionNote("现在没连上宿主，续跑送不出去。等上面的黄条消失后再点一次。");
+      return;
+    }
+    setActionNote(null);
+    setResumingId(task.id);
+    try {
+      const next = await client.resumeTask(task.id, { confirm: true });
+      setExtraTasks((prev) => [next, ...prev]);
+      // 详情接到新那条上：输出与退出码都是新的，老那条已经什么都不会再有了
+      setOpenId(next.id);
+    } catch (error) {
+      setActionNote(errorText(error));
+    } finally {
+      setResumingId(null);
+    }
+  };
+
   /** 输出是往下长的：想确认"最新一行"时不该让用户自己滚鼠标 */
   const jumpToEnd = (): void => {
     const el = outputRef.current;
     if (el !== null) el.scrollTop = el.scrollHeight;
+  };
+
+  /**
+   * 被中断任务的续跑入口。
+   *
+   * 三句话必须同时在场，缺一句用户就得猜：
+   * - 这条能不能直接继续（分档来自协议的 resumable，不是界面自己猜的）；
+   * - 点下去会发生什么（重跑会重复上次的改动——这是命令任务的天性）；
+   * - 已经续过几次了（第 N 次；到上限就不再给按钮，只说先看清楚卡在哪）。
+   */
+  const renderResume = (task: TaskSummary): React.JSX.Element => {
+    const child = resumeChildOf(task.id);
+    if (child !== undefined) {
+      return (
+        <p className="job__resume" data-testid="task-resumed">
+          已重新开始（第 {child.resumeCount ?? 1} 次）
+        </p>
+      );
+    }
+    if ((task.resumeCount ?? 0) >= MAX_TASK_RESUMES) {
+      return (
+        <p className="job__resume job__resume--limit" data-testid="task-resume-limit">
+          {TASK_RESUME_LIMIT_DETAIL}
+        </p>
+      );
+    }
+    const resumable = task.resumable === true;
+    const busy = resumingId === task.id;
+    return (
+      <div className="job__resume">
+        <span className="job__resume-hint" data-testid="task-resume-hint">
+          {resumable ? "已中断 · 可继续" : "已中断 · 需你确认才重跑"}
+        </span>
+        {resumable ? null : (
+          <span className="job__resume-warning" data-testid="task-resume-warning">
+            会重新执行这条命令，可能重复上次已经做出的改动。
+          </span>
+        )}
+        <button
+          type="button"
+          className="btn btn--sm"
+          onClick={() => void startResume(task)}
+          disabled={busy}
+          aria-busy={busy}
+          data-testid="task-resume"
+        >
+          {busy ? "重启中…" : resumable ? "继续" : "再跑一次"}
+        </button>
+      </div>
+    );
   };
 
   const renderItem = (task: TaskSummary): React.JSX.Element => {
@@ -249,6 +353,8 @@ export function TasksPanel({
             </button>
           ) : null}
         </div>
+
+        {task.status === "interrupted" ? renderResume(task) : null}
 
         {expanded ? (
           <div className="job__detail">
