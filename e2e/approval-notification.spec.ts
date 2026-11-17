@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { _electron as electron, expect, test } from "@playwright/test";
+import { _electron as electron, expect, test, type Page } from "@playwright/test";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(__dirname, "../apps/desktop");
@@ -11,6 +11,22 @@ const appRoot = resolve(__dirname, "../apps/desktop");
  * 审批通知在 headless 下可能根本发不出去（没有系统通知服务/权限）。
  * 这条用例守的是"发不出去也不能把应用带崩"：审批卡照常出现、页面照常活着。
  */
+/**
+ * 把渲染器的时钟钉在中午。
+ *
+ * 通知策略这一轮加了「22:00–08:00 免打扰」，而这两条用例验的是"窗口在后台时弹一次"，
+ * 不是免打扰本身。不钉时钟的话，半夜跑会因为它**正确地工作**而变红，
+ * 失败信息看起来却像通知坏了——这种红是最误导人的一种。
+ */
+async function pinNoon(win: Page): Promise<void> {
+  await win.evaluate(() => {
+    const at = new Date();
+    at.setHours(12, 0, 0, 0);
+    const fixed = at.getTime();
+    Date.now = () => fixed;
+  });
+}
+
 async function launch() {
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-notify-"));
   const command = process.platform === "win32" ? "rmdir /s /q build" : "rm -rf build";
@@ -36,6 +52,7 @@ test("窗口不在前台时出现审批：通知降级不影响审批卡", async
   try {
     const win = await session.app.firstWindow();
     await win.waitForLoadState("domcontentloaded");
+    await pinNoon(win);
     await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
 
     await win.locator("[data-testid=composer]").fill("删掉 build 目录");
@@ -55,6 +72,7 @@ test("窗口在后台时弹一次通知，点击打开「需要你」面板", as
   try {
     const win = await session.app.firstWindow();
     await win.waitForLoadState("domcontentloaded");
+    await pinNoon(win);
     await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
 
     // 替身 Notification：headless 里没有真实通知服务。同时把 hasFocus 压成 false，

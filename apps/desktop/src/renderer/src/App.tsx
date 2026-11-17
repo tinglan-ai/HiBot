@@ -20,6 +20,7 @@ import { applyMention, matchMentionTargets, mentionQueryAt, type MentionTarget }
 import { drain, EMPTY_OUTBOX, enqueue, OUTBOX_LIMIT, type Outbox } from "./lib/outbox.js";
 import { canRetryAgain, planSendFailure, retryLabel, type RetryAction } from "./lib/retry.js";
 import { sessionTitle } from "./lib/sessions.js";
+import { onOpen } from "./lib/ui-events.js";
 import { formatLastActive } from "./lib/time.js";
 import { chatReducer, initialChatState } from "./state/chat.js";
 import { ArchiveIcon } from "./components/ui/icons.js";
@@ -1031,6 +1032,37 @@ export function App(): React.JSX.Element {
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
   }, [keymapOpen, scrollTo, scrollToEnd]);
+
+  /**
+   * 深链（hibot://）落到界面动作。
+   *
+   * 审批那条已经由 use-approval-notifications 接通（通知点击跟它走同一条路径），
+   * 这里只补任务中心与会话。深链是**外部输入**：解析失败什么都不做，
+   * 会话取不到就只说一句错误，不抛没人接的 Promise。
+   *
+   * 会话这条要同时知道"哪个同事"和"哪个话题"：先用 getSession 拿归属，
+   * 再直接 loadSession（不能借 switchSession——它闭包里的 currentAgent 还是切之前那个）。
+   */
+  useEffect(() => {
+    return onOpen((target) => {
+      if (target.kind === "tasks") {
+        openPanel("tasks", () => setTasksOpen(true));
+        return;
+      }
+      if (target.kind !== "session" || target.sessionId === null) return;
+      const sid = target.sessionId;
+      void client
+        .getSession(sid)
+        .then((session) => {
+          const owner = agents.find((a) => a.id === session.participants[0]) ?? currentAgent;
+          if (owner === null) return;
+          setCurrentAgentId(owner.id);
+          const seq = (loadSeqRef.current += 1);
+          void loadSession(owner, sid, seq, session);
+        })
+        .catch((error: unknown) => dispatch({ type: "error", message: errorText(error) }));
+    });
+  }, [agents, client, currentAgent, loadSession, openPanel]);
 
   /** 从通知点进来：聚焦由 hook 负责，这里只管把「需要你」打开并拉最新待办 */
   const openApprovalsFromNotification = useCallback(() => {
@@ -2132,6 +2164,26 @@ export function App(): React.JSX.Element {
                       onRetry={sessionId === null ? undefined : retryLoadSession}
                       testId="chat-load-error"
                       retryTestId="chat-load-retry"
+                    />
+                  ) : agentsError !== null ? (
+                    /*
+                     * 左栏已经在说"没能读到你的同事"，正文这里再说一遍被 HIB-052 刻意避过：
+                     * 两块红字只会让人不知道该点哪儿。但什么都不说更糟——正文会写
+                     * 「跟「HiBot」说点什么」，而 HiBot 可能根本没被读出来。
+                     *
+                     * 所以这里用**空态**而不是错误态（不铺红底、不写异常串），
+                     * 一句话 + 一个重试；异常细节留在左栏那一条里。
+                     */
+                    <EmptyState
+                      title="没能读到你的同事"
+                      hint="不是它们被删了，是这次没读出来。点重试再拉一次。"
+                      action={{
+                        label: "重试",
+                        onClick: () => void loadAgents(currentAgentId),
+                        testId: "chat-agents-retry",
+                      }}
+                      testId="chat-agents-error"
+                      titleClassName="empty__title"
                     />
                   ) : noBot ? (
                     <EmptyState
