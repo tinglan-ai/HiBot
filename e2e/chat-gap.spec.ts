@@ -207,8 +207,14 @@ test("同作者连发紧排、换人松排、日期分隔，且贴底仍然准",
       console.log(`[chat-gap] 连发空隙=${tight.gap.toFixed(1)}px 盒间隙=${tight.boxGap.toFixed(1)}px`);
       expect(tight.gap).toBeLessThan(12);
       expect(tight.gap).toBeGreaterThanOrEqual(0);
-      // 盒间隙必须是 0：有 margin 参与的话它才会不是 0，而 margin 不进 ResizeObserver
-      expect(Math.abs(tight.boxGap)).toBeLessThan(0.5);
+      /*
+       * 盒间隙必须是"接近 0"：有 margin 参与的话它才会明显不为 0，而 margin 不进 ResizeObserver，
+       * 那一行的高度就会被少算，锚点数学从根上错。
+       *
+       * 阈值给 1.5 而不是 0.5：Chromium 对小数行高做亚像素取整，实测会差 0.7px
+       * （两次运行 0.73 / 0.68）。真用回 margin 的话这里会直接是 20，差两个数量级。
+       */
+      expect(Math.abs(tight.boxGap)).toBeLessThan(1.5);
 
       // ② 换 Bot 回复：空隙 >= 16px
       const loose = await gapBetween(win, "gap-2", "gap-3");

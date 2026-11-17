@@ -185,6 +185,19 @@
   gap: var(--space-2);
 }
 
+/*
+ * 勾选行右侧那一段：标签在上、说明在下。
+ *
+ * 两个 span 都是行内元素，不给这一层设列布局，它们会挤成一行——
+ * 「减少动效」和它那句说明就并排糊在一起（外观设置里肉眼可见）。
+ */
+.settings__field--check > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .settings__checkbox {
   flex: 0 0 auto;
   width: 16px;
@@ -216,6 +229,27 @@
 
 .settings__status--ok { color: var(--color-ok-fg); }
 .settings__status--bad { color: var(--color-bad-fg); }
+
+/*
+ * "内容 + 一颗关闭按钮"的面板，动作条不做 sticky。
+ *
+ * sticky 的语义是贴在**滚动视口**底边：内容会从它下面滚过去。对"保存"这种
+ * 改完必须找得到的按钮是对的（Bot 表单就是），但对只有一个「关闭」的面板是白亏——
+ * 它把滚动区最后一行的下半截盖住，看起来像内容被截断（任务面板的「已完成」、
+ * 改键面板最后一条说明都中过），而 Esc 本来就能关。
+ *
+ * 用白名单而不是 :has() 之类的推断：这里的分歧是**产品意图**（这颗按钮该不该一直看得见），
+ * 不是容器结构。谁新做一个面板，要么按默认（sticky），要么想清楚后加进这张表。
+ */
+.settings__panel--jobs > .settings__actions,
+.settings__panel--keymap > .settings__actions,
+.settings__panel--sessions > .settings__actions,
+.settings__panel--archived > .settings__actions,
+.settings__panel--approvals > .settings__actions {
+  position: static;
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
 
 .settings__actions {
   display: flex;

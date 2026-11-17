@@ -7,8 +7,14 @@
  * 而不用起一个 Electron 去看像素。
  */
 
-/** 未测量过的行先用这个值估：与设计稿里"一行正文 + 一行署名"的量级相当 */
-export const DEFAULT_ROW_HEIGHT = 96;
+/**
+ * 未测量过的行先用这个值估：与设计稿里"一行正文 + 一行署名"的量级相当。
+ *
+ * 这个数要跟着行盒一起改：间距从"行外 margin"搬进"行内 padding"之后，
+ * 每行盒子高了 20px（见 styles/30-chat.css 的 .msg），估值不跟着加就会让
+ * 没测过的行按 96 累加——滚动条长度与"跳到末尾"的位置都会偏，偏多少取决于跳过了多少行。
+ */
+export const DEFAULT_ROW_HEIGHT = 116;
 
 export interface WindowInput {
   /** 列表总条数 */

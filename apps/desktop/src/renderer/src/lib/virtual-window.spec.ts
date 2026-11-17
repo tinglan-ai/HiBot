@@ -138,6 +138,7 @@ describe("computeWindow", () => {
   });
 
   test("默认估算高度与 CSS 的 contain-intrinsic-size 对齐（防止两边漂移）", () => {
-    expect(DEFAULT_ROW_HEIGHT).toBe(96);
+    // 行盒里含 20px 行间距（间距从 margin 搬进 padding 之后），估值跟着走
+    expect(DEFAULT_ROW_HEIGHT).toBe(116);
   });
 });

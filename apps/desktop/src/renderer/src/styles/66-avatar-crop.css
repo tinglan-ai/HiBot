@@ -148,7 +148,15 @@
   outline-offset: 2px;
 }
 
-.bot-tier__option--active {
+/*
+ * 选中态必须盖过 hover。
+ *
+ * 单写 .bot-tier__option--active（一个类）打不过 .bot-tier__option:hover（类 + 伪类），
+ * 结果是鼠标停在已选中那一档上时底色变回 hover 的暖灰、只剩一圈品牌细边——
+ * 用户会以为自己把它取消选中了。把 hover 显式并进来，而不是提高整条规则的特异性。
+ */
+.bot-tier__option--active,
+.bot-tier__option--active:hover {
   border-color: var(--color-brand-solid);
   background: color-mix(in srgb, var(--brand-500) 14%, transparent);
 }

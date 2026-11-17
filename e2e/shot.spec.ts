@@ -617,6 +617,11 @@ test("截图：命令面板与外观设置 @shot", async () => {
     await win.waitForTimeout(200);
     await win.screenshot({ path: resolve(__dirname, "../.tmp/settings-appearance.png") });
 
+    // 「系统」区（托盘 / 自启 / 窗口记忆）：滚到底才看得到，浅色先拍一张
+    await win.locator("[data-testid=settings-close-tray]").scrollIntoViewIfNeeded();
+    await win.waitForTimeout(200);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/settings-system.png") });
+
     // 换主题色 + 换深色，看一眼"同一块界面在另一套色下的分量"
     await win.locator("[data-testid=accent-teal]").click();
     await win.locator("[data-testid=theme-mode-dark]").click();
@@ -625,6 +630,57 @@ test("截图：命令面板与外观设置 @shot", async () => {
 
     // 收尾用 Esc：设置面板的关闭按钮不是这一支的重点，别为截图给按钮加 testid
     await win.keyboard.press("Escape");
+  } finally {
+    await app.close();
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* 交给系统清理 */
+    }
+  }
+});
+
+/**
+ * 改键面板与档位上限的截图。
+ *
+ * 这两处都是"说了实话"的界面：改键面板要让人相信冲突提示真的会拦，
+ * 档位上限要让人一眼看出"选了也不会生效"。这类"以文字承担全部信息"的界面，
+ * 断不出来"难看成什么样"，只能人眼看。
+ */
+test("截图：改键面板与档位上限 @shot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-shot-keymap-"));
+  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+  const app = await electron.launch({
+    args: electronArgs(home),
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+
+    await win.keyboard.press("Control+/");
+    await expect(win.locator("[data-testid=keymap-overlay]")).toBeVisible({ timeout: 10_000 });
+    await win.locator("[data-testid=keymap-customize]").click();
+    await expect(win.locator("[data-testid=keymap-settings]")).toBeVisible({ timeout: 10_000 });
+    await win.waitForTimeout(200);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/keymap-settings.png") });
+
+    // Esc 先从改键界面退回速查表（两层，各自一个弹层），再按一次才真的关掉
+    await win.keyboard.press("Escape");
+    await expect(win.locator("[data-testid=keymap-settings]")).toHaveCount(0);
+    await win.keyboard.press("Escape");
+    await expect(win.locator("[data-testid=keymap-overlay]")).toHaveCount(0);
+
+    // Bot 设置里的档位上限：选「完全」当场说明它不会生效
+    await win.locator("[data-testid=bot-edit]").click();
+    await expect(win.locator("[data-testid=bot-form]")).toBeVisible({ timeout: 10_000 });
+    await win.locator("[data-testid=bot-tier-full]").click();
+    await win.locator("[data-testid=bot-tier]").scrollIntoViewIfNeeded();
+    await win.waitForTimeout(200);
+    await win.screenshot({ path: resolve(__dirname, "../.tmp/bot-tier-cap.png") });
   } finally {
     await app.close();
     try {

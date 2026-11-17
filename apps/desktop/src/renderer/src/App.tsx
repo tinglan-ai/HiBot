@@ -96,6 +96,19 @@ type PendingScroll =
   | { kind: "restore"; scrollTop: number; atBottom: boolean }
   | { kind: "prepend"; prevHeight: number; prevScrollTop: number; anchor: VirtualAnchor | null };
 
+/**
+ * 发完把焦点还给输入框——但只在"用户没去点别处"的时候。
+ *
+ * 发送是异步的（等宿主返回），等待期间用户完全可能已经在点某条消息的「复制」、
+ * 或者 Tab 到了别处。无条件 focus() 会把他刚点的东西顶掉：复制按钮的 :focus-within
+ * 一没，按钮就消失，人以为没点上。E2E 里这条是随机红的（点了复制、焦点被抢回输入框）。
+ */
+function refocusComposer(input: HTMLTextAreaElement | null): void {
+  if (input === null) return;
+  const active = document.activeElement;
+  if (active === null || active === document.body || active === input) input.focus();
+}
+
 /** 错误条 + 它对应的动作。error 一起存：避免旧动作挂到一条新错误上 */
 interface RetryPlan {
   error: string;
@@ -1321,7 +1334,7 @@ export function App(): React.JSX.Element {
         // POST 返回就代表这一回合结束了（成功或异常）。error 事件不带 sessionId 时
         // message.completed 可能永远不来，不主动清就会留下一条永远指向旧消息的记录
         streamingRef.current.delete(sid);
-        inputRef.current?.focus();
+        refocusComposer(inputRef.current);
       }
     },
     [client],
@@ -1523,7 +1536,7 @@ export function App(): React.JSX.Element {
         if (sendingForRef.current === sid) sendingForRef.current = null;
         setSendingFor((cur) => (cur === sid ? null : cur));
         streamingRef.current.delete(sid);
-        inputRef.current?.focus();
+        refocusComposer(inputRef.current);
       }
     } finally {
       setRetrying(false);
