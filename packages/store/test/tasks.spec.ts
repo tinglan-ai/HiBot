@@ -98,6 +98,77 @@ describe("任务台账", () => {
     db.close();
   });
 
+  it("续跑落一条新行并指回老行；老行只加计数，不被改写", () => {
+    const { db, session, tasks } = setup();
+    const first = tasks.insert({ sessionId: session.id, agentId: "agent-1", jobId: "j-1", command: "npm run build" });
+    tasks.interruptRunning();
+
+    const second = tasks.markResumed(first.id, {
+      sessionId: session.id,
+      agentId: "agent-1",
+      jobId: "j-2",
+      command: "npm run build",
+    });
+
+    // 新行是 running 的另一条任务：输出、退出码、耗时都要重新记
+    expect(second.id).not.toBe(first.id);
+    expect(second.status).toBe("running");
+    expect(second.command).toBe("npm run build");
+    expect(second.resumedFrom).toBe(first.id);
+    expect(second.resumeCount).toBe(1);
+    expect(second.finishedAt).toBeNull();
+
+    // 老行仍然是 interrupted：它当时确实是被打断的，不能因为有人续跑就改成"跑完了"
+    const old = tasks.get(first.id);
+    expect(old?.status).toBe("interrupted");
+    expect(old?.resumeCount).toBe(1);
+    expect(old?.resumedFrom).toBeNull();
+
+    // 同一个 job 不能被记两次：续跑一定换了新 job id
+    expect(() =>
+      tasks.markResumed(first.id, { sessionId: session.id, agentId: "agent-1", jobId: "j-2", command: "x" }),
+    ).toThrow(/UNIQUE/);
+    db.close();
+  });
+
+  it("续跑次数沿链累加：第三次之后链手就是 3", () => {
+    const { db, session, tasks } = setup();
+    let row = tasks.insert({ sessionId: session.id, agentId: null, jobId: "j-1", command: "build" });
+    for (let i = 2; i <= 4; i += 1) {
+      tasks.interruptRunning();
+      row = tasks.markResumed(row.id, {
+        sessionId: session.id,
+        agentId: null,
+        jobId: `j-${i}`,
+        command: "build",
+      });
+    }
+    expect(row.resumeCount).toBe(3);
+    // 计数只往上加：老行的历史次数不会被下一次续跑抹掉
+    expect(tasks.get(row.resumedFrom ?? "")?.resumeCount).toBe(3);
+    db.close();
+  });
+
+  it("resumeChain 从链中间查也给出整条链，按时间正序", () => {
+    const { db, session, tasks } = setup();
+    const first = tasks.insert({ sessionId: session.id, agentId: null, jobId: "j-1", command: "build" });
+    age(db, first.id, 1_000);
+    tasks.interruptRunning();
+    const second = tasks.markResumed(first.id, { sessionId: session.id, agentId: null, jobId: "j-2", command: "build" });
+    age(db, second.id, 2_000);
+    tasks.interruptRunning();
+    const third = tasks.markResumed(second.id, { sessionId: session.id, agentId: null, jobId: "j-3", command: "build" });
+    age(db, third.id, 3_000);
+
+    expect(tasks.resumeChain(second.id).map((r) => r.jobId)).toEqual(["j-1", "j-2", "j-3"]);
+    expect(tasks.resumeChain(first.id).map((r) => r.jobId)).toEqual(["j-1", "j-2", "j-3"]);
+    expect(tasks.resumeChain(third.id).map((r) => r.jobId)).toEqual(["j-1", "j-2", "j-3"]);
+    // 首跑的任务自成一条链；不存在的 id 给空数组而不是抛错
+    expect(tasks.resumeChain(first.id)[0]?.resumedFrom).toBeNull();
+    expect(tasks.resumeChain("nope")).toEqual([]);
+    db.close();
+  });
+
   it("同一个 job 只能落一条任务：UNIQUE 直接报错", () => {
     const { db, session, tasks } = setup();
     tasks.insert({ sessionId: session.id, agentId: null, jobId: "j-dup", command: "a" });

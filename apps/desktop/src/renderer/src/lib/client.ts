@@ -84,6 +84,14 @@ export interface HibotClient {
   /** 停止任务。幂等：已结束或找不到对应进程返回 false */
   stopTask(taskId: string): Promise<boolean>;
   /**
+   * 续跑一条被宿主重启打断的任务（M3 断点续跑）。
+   *
+   * confirm 是"用户已经看过后果"的证据：不可自动续跑的任务（今天是全部命令任务）
+   * 宿主会要求它，否则回 409——重跑会把上次已经做过的改动再做一遍。
+   * 返回的是**新起来的那条**任务，不是被续的那条（输出、退出码、耗时都是新的）。
+   */
+  resumeTask(taskId: string, options?: { confirm?: boolean }): Promise<TaskSummary>;
+  /**
    * 用量汇总：token 数与**估算**花费。
    *
    * 设置里的三个口径（今天 / 近 7 天 / 全部）与任务详情共用这一个接口：
@@ -419,6 +427,17 @@ export function createClient(origin: string, token: string): HibotClient {
         method: "POST",
       });
       return body.stopped;
+    },
+
+    async resumeTask(taskId, options) {
+      const body = await json<{ task: TaskSummary }>(
+        `/v1/tasks/${encodeURIComponent(taskId)}/resume`,
+        {
+          method: "POST",
+          body: JSON.stringify({ confirm: options?.confirm === true }),
+        },
+      );
+      return body.task;
     },
 
     async getUsage(query) {

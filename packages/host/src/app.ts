@@ -43,6 +43,7 @@ import type {
 } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import { createBudgetRoutes } from "./routes/budget.js";
+import { createResumeRoutes, TASK_RESUMABLE } from "./routes/resume.js";
 import { createTransferRoutes } from "./routes/transfer.js";
 import { AvatarValidationError, type AvatarStore } from "./avatars.js";
 import type { EventBus } from "./events.js";
@@ -462,7 +463,7 @@ function noRespondersProblem(): ReturnType<typeof makeProblem> {
  * agentName 从 agents 表现查：任务表只存 id，Bot 改名后任务列表应该显示新名字。
  * 用 getAny 而不是 get：归档的 Bot 也要显示名字，历史任务不能突然变成"未知 Bot"。
  */
-function toTaskDto(row: TaskRunRow, agentName: string | null, liveOutputBytes?: number): TaskSummary {
+export function toTaskDto(row: TaskRunRow, agentName: string | null, liveOutputBytes?: number): TaskSummary {
   return TaskSummary.parse({
     id: row.id,
     sessionId: row.sessionId,
@@ -478,6 +479,11 @@ function toTaskDto(row: TaskRunRow, agentName: string | null, liveOutputBytes?: 
     // 进行中的任务 output_bytes 只在结束时落库；列表要显示"已经产生了多少"时，
     // 从还活着的 JobService 快照补，避免一直显示 0。
     outputBytes: liveOutputBytes ?? row.outputBytes,
+    // 续跑分档与链信息（M3 断点续跑）：界面据此决定按钮文案、以及"第几次重跑"。
+    // 分档的判据只在 routes/resume.ts 定义一处，这里引用它，别让两处慢慢说岔。
+    resumable: TASK_RESUMABLE,
+    resumedFrom: row.resumedFrom,
+    resumeCount: row.resumeCount,
   });
 }
 
@@ -1899,6 +1905,24 @@ export function buildApp(options: BuildAppOptions): Hono {
     }
     return c.json(StopTaskResult.parse({ stopped: jobs.kill(row.jobId) }));
   });
+
+  /**
+   * 续跑一条被宿主重启打断的任务（M3）。
+   *
+   * 挂在这里而不是文件顶部的"新批次"挂载点：那几处在鉴权中间件之前，
+   * 挂上去等于把这个会起进程的接口放成免鉴权。
+   */
+  app.route(
+    "/",
+    createResumeRoutes({
+      tasks,
+      jobs,
+      agents,
+      workspaceRoot: options.workspaceRoot,
+      toTaskDto,
+      logger,
+    }),
+  );
 
   /**
    * 重新生成一条用户消息的回复（HIB-060 的内联「重新生成」）。

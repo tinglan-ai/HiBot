@@ -119,6 +119,45 @@
   50% { opacity: 0.9; }
 }
 
+/* ---------- 被中断任务的续跑 ---------- */
+/*
+ * 一条被中断的任务要同时说三件事：能不能直接继续、点下去会发生什么、已经第几次。
+ * 排成一行（提示 → 后果 → 按钮靠右），窗口窄了自动换行——别把按钮挤出可视区。
+ */
+.job__resume {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 2px 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.job__resume-hint {
+  white-space: nowrap;
+}
+
+/*
+ * 后果用警告色而不是普通灰：这不是补充说明，是"点了可能出事"。
+ * 颜色不是唯一的信息载体——文字本身已经把话说完了。
+ */
+.job__resume-warning {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--color-warn-fg);
+}
+
+/* 按钮贴右，和上面的"停止"同一列：眼睛不用在两行之间来回找 */
+.job__resume > .btn {
+  margin-left: auto;
+}
+
+/* 到上限后没有按钮了，这一行只剩一句话 */
+.job__resume--limit {
+  color: var(--color-text-tertiary);
+}
+
 .job__group {
   margin-top: var(--space-3);
 }
