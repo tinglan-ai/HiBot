@@ -30,19 +30,27 @@ export function budgetSettingsPath(dataDir: string): string {
  * 坏 JSON / 坏字段一律退回默认值（不限）：读不出来时"不拦"比"拦错"好——
  * 一个损坏的配置文件不该让用户的对话直接失败。
  */
+/**
+ * 只接受正数：0 与负数都当"没设"。
+ *
+ * 提到模块级而不是放在 readBudgetSettings 里：它不捕获任何外层变量，
+ * 每次读配置重建一个函数只是噪音。
+ */
+function positiveOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
 export function readBudgetSettings(dataDir: string): BudgetSettings {
   try {
     const raw: unknown = JSON.parse(readFileSync(budgetSettingsPath(dataDir), "utf8"));
     if (typeof raw !== "object" || raw === null) return DEFAULT_BUDGET_SETTINGS;
     const record = raw as Record<string, unknown>;
     const limits = (record["limits"] ?? {}) as Record<string, unknown>;
-    const num = (value: unknown): number | null =>
-      typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
     return {
       limits: {
-        dailyTokens: num(limits["dailyTokens"]),
-        dailyUsd: num(limits["dailyUsd"]),
-        taskTokens: num(limits["taskTokens"]),
+        dailyTokens: positiveOrNull(limits["dailyTokens"]),
+        dailyUsd: positiveOrNull(limits["dailyUsd"]),
+        taskTokens: positiveOrNull(limits["taskTokens"]),
       },
       action: record["action"] === "warn" ? "warn" : "block",
     };

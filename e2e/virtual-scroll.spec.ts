@@ -278,7 +278,7 @@ test("滚动 20 次不是全量重排；加载更早后首条仍可见", async (
           el.scrollTop = i % 2 === 0 ? Math.min(max, (i + 1) * 250) : 0;
           void el.offsetHeight;
         }
-        const sorted = [...perStep].sort((a, b) => a - b);
+        const sorted = perStep.toSorted((a, b) => a - b);
         return {
           elapsedMs: performance.now() - started,
           layoutMs: performance.now() - layoutStart,

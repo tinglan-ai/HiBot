@@ -23,11 +23,6 @@ import { electronArgs } from "./launch.js";
  *    "点了没反应"比"慢"更糟，所以占位绝不能为了快被拿掉）。
  */
 
-/** 保留一位小数：这些数字是给人看的毫秒值，多两位只会让日志更难扫 */
-function roundMs(value: number): number {
-  return Math.round(value * 10) / 10;
-}
-
 function cleanup(home: string): void {
   try {
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
@@ -122,8 +117,19 @@ async function openAndMeasure(win: Page, target: Target): Promise<OpenSample> {
         tick();
       });
       observer.disconnect();
-      // 保留一位小数就够了：这些数字是给人看的毫秒值，多两位只会让日志更难扫
-      return { fallback: roundMs(fallback), loaded: roundMs(loadedMark()), panel: roundMs(panel) };
+      /*
+       * 保留一位小数就够了：这些数字是给人看的毫秒值，多两位只会让日志更难扫。
+       *
+       * 取整写成内联表达式而不是一个小函数：这段代码是**在页面里跑的**
+       * （evaluate 的函数体被序列化后注入渲染进程），模块作用域里的东西一概不可见——
+       * 调外部函数会直接 ReferenceError（踩过）；而在里面定义又会撞
+       * unicorn/consistent-function-scoping（它不捕获任何外部变量）。
+       */
+      return {
+        fallback: Math.round(fallback * 10) / 10,
+        loaded: Math.round(loadedMark() * 10) / 10,
+        panel: Math.round(panel * 10) / 10,
+      };
     },
     { openId: target.open, panelId: target.panel, key: target.key },
   );
