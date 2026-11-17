@@ -8,3 +8,26 @@
   max-width: 520px;
 }
 
+/* ---------- 档位上限 ---------- */
+/*
+ * 这两行是"界面不再撒谎"的地方：档位只能收紧，选高于宿主上限的那档不会生效。
+ * 上限用三级文字（说明性信息），警告用 bad 配色 + 一句完整的话——
+ * 颜色不是唯一的信息载体：就算看不见红色，「选它不会生效」这七个字也在。
+ */
+.bot-tier__ceiling {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 18px;
+  color: var(--color-text-tertiary);
+}
+
+.bot-tier__cap {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+

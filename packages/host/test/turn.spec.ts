@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { describeToolCall } from "@hibot/protocol";
 import { describe, expect, it } from "vitest";
 import {
   auth,
@@ -333,7 +334,8 @@ describe("工具调用", () => {
       body: JSON.stringify({ text: "删掉 build 目录", clientMessageId: "t-del-desc" }),
     });
     const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
-    expect(all).toContain('"description":"递归删除：build"');
+    // 「动作 · 目标」：和聊天里工具卡的标题是同一句话（词表在 @hibot/protocol）
+    expect(all).toContain('"description":"递归删除 · build"');
 
     const approvalId = approvalIdOf(all);
     await app.request(`/v1/approvals/${approvalId}/decide`, {
@@ -344,6 +346,53 @@ describe("工具调用", () => {
     await pending;
     expect(approvals.get(approvalId)?.status).toBe("denied");
     db.close();
+  });
+
+  /**
+   * 普通命令的审批卡不该带红标。
+   *
+   * 注意这个用例为什么要在完全档下造：默认（工作区）档里 `echo hi` 根本不会弹审批
+   * ——decide() 只在路径越界（且完全档）、递归删除、破坏性命令、密钥/系统目录时才 ask。
+   * 所以"普通命令的审批卡长什么样"这件事，只有完全档访问工作区外路径时才看得见；
+   * 默认档下所有能弹出来的审批都确实该标红。
+   */
+  it("普通命令的审批卡：描述是「动作 · 目标」，且不标高风险", async () => {
+    const outsideDir = mkdtempSync(join(tmpdir(), "hibot-host-outside-"));
+    try {
+      const provider = scriptedProvider([
+        toolCallEvents("call-echo", "run_command", { command: "echo hi", cwd: outsideDir }),
+        textEvents("没跑"),
+      ]);
+      const { app, bus, agents, approvals, db } = makeHost({ provider, tier: "full" });
+      // 全局档位是上限，Bot 自己是 workspace 时有效档位会被收紧
+      agents.update("default", { tier: "full" });
+      const events: string[] = [];
+      bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+      const sessionId = await createSession(app);
+      const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ text: "在工作区外跑个 echo", clientMessageId: "t-echo" }),
+      });
+      const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+
+      expect(all).toContain('"description":"运行命令 · echo hi"');
+      // 红标只在真该看一眼时出现：echo hi 不该出现
+      expect(all).toContain('"highRisk":false');
+
+      const approvalId = approvalIdOf(all);
+      await app.request(`/v1/approvals/${approvalId}/decide`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ decision: "deny" }),
+      });
+      await pending;
+      expect(approvals.get(approvalId)?.status).toBe("denied");
+      db.close();
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 
   it("未知工具返回可用工具清单，而不是崩掉", async () => {
@@ -690,5 +739,62 @@ describe("审批接口", () => {
     });
     expect(res.status).toBe(404);
     db.close();
+  });
+});
+
+/**
+ * 宿主侧只说"上一次的档位"，界面得知道"上限在哪"。
+ *
+ * 这里守的是不再撒谎的那句话：Bot 选了「完全」，但宿主全局是「工作区」时它不会生效，
+ * 界面必须能从接口里读到这个上限（GET /v1/agents 故意不动：那是 Bot 自己的字段）。
+ */
+describe("权限档位现状", () => {
+  it("默认工作区档：全局与上限都是工作区", async () => {
+    const { app, db } = makeHost();
+    const res = await app.request("/v1/settings/permission", { headers: auth });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ global: "workspace", ceiling: "workspace" });
+    db.close();
+  });
+
+  it("宿主以完全档启动时，上限跟着变", async () => {
+    const { app, db } = makeHost({ tier: "full" });
+    const body = (await (await app.request("/v1/settings/permission", { headers: auth })).json()) as {
+      global: string;
+      ceiling: string;
+    };
+    expect(body).toEqual({ global: "full", ceiling: "full" });
+    db.close();
+  });
+});
+
+/**
+ * 工具标题词表住在 @hibot/protocol（宿主与渲染器共用）。
+ *
+ * protocol 包自己没有测试目录可以动，而这份词表的使用方正是宿主（审批卡标题），
+ * 所以验证放在这里：它一旦漂回「delete_path：keep.txt」，这条用例先红。
+ */
+describe("工具标题词表", () => {
+  it("「动作 · 目标」，删除按是否递归分开说", () => {
+    expect(describeToolCall("delete_path", { path: "keep.txt" })).toBe("删除 · keep.txt");
+    // 递归与单文件删除的后果差一个数量级，标题里必须看得出来
+    expect(describeToolCall("delete_path", { path: "build", recursive: true })).toBe("递归删除 · build");
+    expect(describeToolCall("run_command", { command: "npm test" })).toBe("运行命令 · npm test");
+    expect(describeToolCall("write_file", { path: "notes.md" })).toBe("写文件 · notes.md");
+    expect(describeToolCall("edit_file", { path: "notes.md" })).toBe("改文件 · notes.md");
+  });
+
+  it("没有目标时只给动作；陌生工具不猜它在干什么", () => {
+    expect(describeToolCall("list_dir", {})).toBe("看目录");
+    expect(describeToolCall("mystery_tool", { path: "a.txt" })).toBe("调用工具 · a.txt");
+    expect(describeToolCall("mystery_tool", null)).toBe("调用工具");
+    expect(describeToolCall("run_command", "[不是对象]")).toBe("运行命令");
+  });
+
+  it("超长命令截断，不把按钮顶出屏幕", () => {
+    const long = "x".repeat(600);
+    const text = describeToolCall("run_command", { command: long });
+    expect(text.length).toBe(400);
+    expect(text.startsWith("运行命令 · ")).toBe(true);
   });
 });

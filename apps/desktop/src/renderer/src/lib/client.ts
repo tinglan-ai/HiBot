@@ -11,6 +11,7 @@ import {
   type HealthResponse,
   type ModelSettings,
   type ModelTestResult,
+  type PermissionSettings,
   type PersonaVersion,
   type ProviderModels,
   type ProviderList,
@@ -125,6 +126,13 @@ export interface HibotClient {
   listGrants(): Promise<GrantSummary[]>;
   /** 撤销一条授权；返回 false 表示宿主那边本来就没有这条 */
   revokeGrant(fingerprint: string): Promise<boolean>;
+  /**
+   * 权限档位现状：宿主全局档位与它决定的「上限」。
+   *
+   * Bot 表单靠它说真话：生效档位取全局与 Bot 中更严的那个，选了高于上限的档不会生效，
+   * 界面必须当场说明，而不是等用户点了保存、发现什么都没变。
+   */
+  getPermissionSettings(): Promise<PermissionSettings>;
   /** 模型接入配置；密钥只回流尾号，明文永远不出宿主进程 */
   getModelSettings(): Promise<ModelSettings>;
   /** 保存后返回最新配置；apiKey 省略 = 沿用已存的密钥 */
@@ -529,6 +537,8 @@ export function createClient(origin: string, token: string): HibotClient {
       });
       return body.revoked;
     },
+
+    getPermissionSettings: () => json<PermissionSettings>("/v1/settings/permission"),
 
     getModelSettings: () => json<ModelSettings>("/v1/settings/model"),
 

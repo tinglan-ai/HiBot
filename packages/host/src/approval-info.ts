@@ -1,5 +1,12 @@
 import { resolve } from "node:path";
-import { isSystemDir, looksLikeSecret } from "@hibot/tools";
+import {
+  DESTRUCTIVE,
+  ELEVATION,
+  FORBIDDEN,
+  isSystemDir,
+  looksLikeSecret,
+  RECURSIVE_DELETE,
+} from "@hibot/tools";
 
 /**
  * 审批卡上的"影响面"。
@@ -15,11 +22,38 @@ export interface ApprovalInfo {
   targetPath: string | null;
   /** 一句话说清后果 */
   impact: string;
-  /** 删除、命令、密钥文件、系统目录：界面上要标红 */
+  /**
+   * 删除、危险的命令（递归删除/破坏性/提权/管道执行/系统目录）、密钥文件：界面上要标红。
+   *
+   * 普通命令（git status、ls、npm test）不算——红标只在真该看一眼时出现才有意义。
+   */
   highRisk: boolean;
 }
 
 const GENERIC_IMPACT = "将通过该工具操作你的电脑，请确认参数符合预期";
+
+/**
+ * 命令的高危信号：递归删除 / 破坏性操作 / 提权 / 已被直接禁止的写法（含管道执行下载内容）。
+ *
+ * 规则直接取自 decide.ts 导出的那几套正则，不在这里重写一份：屏幕上标红的东西
+ * 和真正被拦下的东西一旦分成两份规则，迟早会漂成"标红但不拦"或"拦了却不标红"。
+ */
+const RISKY_COMMAND_RULES: readonly RegExp[] = [
+  ...RECURSIVE_DELETE,
+  ...DESTRUCTIVE,
+  ...ELEVATION,
+  ...FORBIDDEN.map(([pattern]) => pattern),
+];
+
+/**
+ * 这条命令本身危不危险（只决定**显示**，不决定要不要问——那是 decide() 的事）。
+ *
+ * 曾经所有 run_command 一律标红，于是 `git status` 和 `rm -rf build` 在卡上一模一样，
+ * 「高风险」退化成"这是一张审批卡"的同义词，红标变成噪声，真正该看一眼的那次反而被漏掉。
+ */
+function commandIsRisky(command: string): boolean {
+  return RISKY_COMMAND_RULES.some((pattern) => pattern.test(command));
+}
 
 /**
  * 参数解析失败不能把审批卡变成空白：坏 JSON 恰恰是更该让用户看见的情况。
@@ -88,11 +122,14 @@ export function describeApproval(
       impact = GENERIC_IMPACT;
   }
 
-  // 删除和命令天然高风险；路径命中了密钥文件或系统目录同样要标红，
+  // 删除路径天然高风险；路径命中了密钥文件或系统目录同样要标红，
   // 哪怕工具本身只是 read_file——"把 .env 发给模型"不比删文件轻。
+  // 命令则看它自己写了什么：只读的 git status 与 rm -rf build 不该长成同一张红卡。
+  const command = typeof args["command"] === "string" ? args["command"] : null;
   const highRisk =
     toolName === "delete_path" ||
-    toolName === "run_command" ||
+    // 读不出命令文本时按危险处理：说不出它安全，就不能替它担保
+    (toolName === "run_command" && (command === null || commandIsRisky(command))) ||
     (targetPath !== null && (looksLikeSecret(targetPath) || isSystemDir(targetPath)));
 
   // 命令类一律给出工作目录：没有 cwd 参数时退回 baseDir，界面上才有可复制的路径

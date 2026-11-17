@@ -11,6 +11,7 @@ import {
   DecideApprovalInput,
   HealthResponse,
   PROTOCOL_VERSION,
+  type PermissionSettings,
   ProviderModels,
   RenameSessionInput,
   RewritePersonaInput,
@@ -1997,6 +1998,22 @@ export function buildApp(options: BuildAppOptions): Hono {
    * "停止"按钮被点两下、或者任务恰好在点击前自己退出了，都是常态。
    */
   app.post(`${API_PREFIX}/jobs/:id/kill`, (c) => c.json({ killed: jobs.kill(c.req.param("id")) }));
+
+  /**
+   * 权限档位现状：宿主的全局档位，以及因此得到的「上限」。
+   *
+   * 为什么单独给这个接口：Bot 设置里能选「完全」，但生效档位取「全局」与「Bot」中更严的那个
+   * （effectiveTier），默认全局就是「工作区」——用户选了「完全」照样被拦，而界面一个字都不提。
+   * 表单要能说出"选它不会生效，上限是工作区"，就得先能问到这里。
+   *
+   * 不塞进 GET /v1/agents：那是 Bot 自己的字段，而这是宿主的策略，两者混在一起以后
+   * "这只 Bot 能干什么"就没法在一处读出来了。
+   */
+  app.get(`${API_PREFIX}/settings/permission`, (c) =>
+    // global 与 ceiling 今天恒等（全局档位就是硬上限）；分开返回是因为语义不同：
+    // 前者是"宿主配的档"，后者是"Bot 实际能到哪"，界面只该读后者
+    c.json({ global: options.tier, ceiling: options.tier } satisfies PermissionSettings),
+  );
 
   // ── 模型设置 ────────────────────────────────────────────────
   // 三个接口都不返回明文密钥：界面只能看到"配没配"和尾号（《05》§3）。

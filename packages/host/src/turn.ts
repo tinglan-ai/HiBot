@@ -1,4 +1,5 @@
 import type { ChatMessage, LlmProvider, ToolCallPayload } from "@hibot/llm";
+import { describeToolCall } from "@hibot/protocol";
 import {
   REQUEST_TOOLS_NAME,
   decide,
@@ -888,7 +889,9 @@ async function runOneTool(
   let granted: { approval: ApprovalRow; decision: ApprovalDecision } | null = options.decided ?? null;
 
   if (granted === null && decision.verdict === "ask") {
-    const description = describeCall(tool.name, parsed.data);
+    // 标题用 protocol 里那份共享词表：「删除 · keep.txt」而不是「delete_path：keep.txt」。
+    // 工具卡标题与审批卡标题从此是同一句话（渲染器下一轮接过去），不用用户学两套黑话。
+    const description = describeToolCall(tool.name, parsed.data);
     // 影响面在"请求审批"这一刻算好，和参数一起发给卡片：
     // 界面上不能只有一个工具名，用户得先知道这一下会动到什么。
     const info = describeApproval(tool.name, call.arguments, deps.workspaceRoot);
@@ -1188,17 +1191,6 @@ function recordBackgroundTask(
 function previewArgs(raw: string): string {
   const text = raw.trim();
   return text.length > 300 ? `${text.slice(0, 300)}…` : text;
-}
-
-function describeCall(toolName: string, args: unknown): string {
-  const a = args as Record<string, unknown>;
-  if (toolName === "run_command") return `运行命令：${String(a["command"] ?? "")}`.slice(0, 400);
-  if (toolName === "delete_path" && typeof a["path"] === "string") {
-    // 递归删除必须在审批卡上直说：用户看到的不能只是"delete_path：."，那等于没提醒
-    return a["recursive"] === true ? `递归删除：${a["path"]}`.slice(0, 400) : `delete_path：${a["path"]}`.slice(0, 400);
-  }
-  if (typeof a["path"] === "string") return `${toolName}：${a["path"]}`.slice(0, 400);
-  return toolName;
 }
 
 function summarize(result: ToolResult): string {
