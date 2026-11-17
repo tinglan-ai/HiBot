@@ -12,6 +12,7 @@ import {
   createPersonaRepo,
   createSessionsRepo,
   createTaskRunsRepo,
+  createTransferRepo,
   createTurnPlansRepo,
   createUsageRepo,
   defaultMigrationsDir,
@@ -73,6 +74,7 @@ export function makeHost(options: HostOptions = {}) {
   // 与真实宿主一致：复用同一个库文件模拟重启时，上一个进程的 running 任务必须转中断
   tasks.interruptRunning();
   const usage = createUsageRepo(db);
+  const transfer = createTransferRepo(db);
   const bus = createEventBus({ heartbeatMs: 60_000 });
   const workspaceRoot = options.workspaceRoot ?? mkdtempSync(join(tmpdir(), "hibot-ws-"));
   const dataDir = options.dataDir ?? workspaceRoot;
@@ -109,6 +111,7 @@ export function makeHost(options: HostOptions = {}) {
     turnPlans,
     tasks,
     usage,
+    transfer,
     ...(options.provider === null ? {} : { provider: options.provider ?? createMockProvider() }),
     defaultModel: "mock-model",
     dbVersion: schemaVersion(db),
@@ -136,6 +139,7 @@ export function makeHost(options: HostOptions = {}) {
     turnPlans,
     tasks,
     usage,
+    transfer,
     model,
     modelCatalog,
     secrets,

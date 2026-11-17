@@ -34,6 +34,7 @@ import type { LlmProvider } from "@hibot/llm";
 import type {
   AgentRow,
   ApprovalRow,
+  createTransferRepo,
   JournalRow,
   MessageRow,
   PartRow,
@@ -140,6 +141,14 @@ export interface BuildAppOptions {
    * 那正是最不该静默的一类失效。
    */
   dataDir: string;
+  /**
+   * 导出/导入的落库侧。
+   *
+   * 和 usage 一样必填：导入必须是**一个事务**（半套数据比没导进来更难收拾），
+   * 而各仓储自己的 insert 会开 BEGIN，拼不成一个事务。漏传的话导出会静默少一半数据，
+   * 那种失效在界面上看不出来，必填至少让接线错误在类型检查这一关炸出来。
+   */
+  transfer: ReturnType<typeof createTransferRepo>;
 }
 
 /** 审批等不到决定时的兜底（与 turn.ts 的 TTL 一致） */
@@ -592,7 +601,15 @@ export function buildApp(options: BuildAppOptions): Hono {
    * 挂载点先立好，实现由各自支线补在自己的文件里——这样并行时不会互相冲突。
    */
   app.route("/", createBudgetRoutes({ dataDir: options.dataDir, todayUsage: () => todayUsageTotals() }));
-  app.route("/", createTransferRoutes({ dataDir: options.dataDir, version }));
+  app.route(
+    "/",
+    createTransferRoutes({
+      dataDir: options.dataDir,
+      version,
+      transfer: options.transfer,
+      usage: options.usage,
+    }),
+  );
 
   /**
    * 正在等用户决定的审批：id → 唤醒函数。

@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import type { ImportResult } from "@hibot/protocol";
+import { currentClient, type HibotClient } from "../../../lib/client.js";
 import { errorText } from "../../../lib/error.js";
 import {
   currentBridge,
@@ -7,6 +9,7 @@ import {
   type UiPrefs,
   type UiPrefsState,
 } from "../../../lib/prefs.js";
+import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 
 /**
  * 「系统」区（HIB-144/145）：关闭窗口的行为、开机自启、窗口记忆。
@@ -161,6 +164,300 @@ export function SystemSection(): React.JSX.Element {
       >
         {state === null && status === null ? "正在读取系统设置…" : (status?.text ?? "")}
       </p>
+
+      {/*
+        「数据」（M3：数据是我的，能拿走）。
+        跟着「系统」而不是单开一个面板：导出/导入同样是"这台机器上的东西怎么活着"，
+        而且这样不用动 SettingsPanel 的挂载顺序（那是别人支线的文件）。
+      */}
+      <DataSection />
     </section>
+  );
+}
+
+/** 导出/导入通道。preload 里新加的两条 IPC，env.d.ts 的 Window 声明不归这条支线，这里按需收窄一次 */
+interface DataBridge {
+  saveExportFile(input: { defaultName: string; content: string }): Promise<{ saved: boolean }>;
+  openTextFile(input: { extensions: string[] }): Promise<{ name: string; content: string } | null>;
+}
+
+/**
+ * 取数据桥。取不到就返回 null：这条支线要能在"外壳还没接上"的情况下继续渲染设置面板，
+ * 而不是整片白屏（和 lib/prefs.ts 的 currentBridge 一个取向）。
+ */
+function dataBridge(): DataBridge | null {
+  if (typeof window === "undefined") return null;
+  const hibot = window.hibot as unknown as Partial<DataBridge> | undefined;
+  if (typeof hibot?.saveExportFile !== "function" || typeof hibot.openTextFile !== "function") return null;
+  return hibot as DataBridge;
+}
+
+/** 两位补零。模块级：每次点导出新建一个闭包没有意义 */
+const pad2 = (value: number): string => String(value).padStart(2, "0");
+
+/** 文件名带本地日期：导两三次之后用户要能分清哪份是哪份（同一天重复导出会由保存框自己加序号） */
+function exportFileName(extension: string, now = new Date()): string {
+  const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}`;
+  return `hibot-export-${stamp}.${extension}`;
+}
+
+/**
+ * 导入前的那一句"这一包有什么"。
+ *
+ * 直接读 meta.counts：让用户在点确认之前就知道自己要把多少东西倒进来，
+ * 而不是点完才发现是一份三天前的备份。
+ */
+function describeBundle(raw: unknown): { summary: string; error: string | null } {
+  if (typeof raw !== "object" || raw === null) return { summary: "", error: "这个文件不是 HiBot 的导出包。" };
+  const meta = (raw as { meta?: unknown }).meta;
+  if (typeof meta !== "object" || meta === null) return { summary: "", error: "这个文件不是 HiBot 的导出包（没有 meta）。" };
+  const counts = (meta as { counts?: unknown }).counts;
+  if (typeof counts !== "object" || counts === null) return { summary: "", error: null };
+  const pick = (key: string): number => {
+    const value = (counts as Record<string, unknown>)[key];
+    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  };
+  return {
+    summary: `${pick("bots")} 个 Bot、${pick("sessions")} 个会话、${pick("messages")} 条消息`,
+    error: null,
+  };
+}
+
+/** 导入结果的人话。宿主已经按表给了数字与原因，这里只负责拼成一句能读的话 */
+function importSummary(result: ImportResult): string {
+  const imported = result.imported;
+  const bots = imported["bots"] ?? 0;
+  const sessions = imported["sessions"] ?? 0;
+  const messages = imported["messages"] ?? 0;
+  const skippedTotal = result.skipped.reduce((sum, row) => sum + row.count, 0);
+  const head = `已导入 ${bots} 个 Bot、${sessions} 个会话、${messages} 条消息`;
+  if (skippedTotal === 0) return `${head}，没有跳过任何东西。`;
+  const reasons = result.skipped.map((row) => `${row.table} ${row.count} 项（${row.reason}）`).join("；");
+  return `${head}；跳过 ${skippedTotal} 项：${reasons}`;
+}
+
+interface PendingImport {
+  name: string;
+  content: string;
+  summary: string;
+}
+
+/**
+ * 「数据」小节：导出全部 / 只导出配置 / 导出审计 CSV / 导入。
+ *
+ * 状态自己管，不抬给父组件：整个应用只有这一处做导出导入，
+ * 抬上去只会让网关表单多背几个无关字段。
+ */
+function DataSection(): React.JSX.Element {
+  const [client] = useState<HibotClient | null>(currentClient);
+  const [bridge] = useState(dataBridge);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [status, setStatus] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
+  const [pending, setPending] = useState<PendingImport | null>(null);
+
+  const disabled = busy !== null || client === null || bridge === null;
+
+  async function exportTo(scope: "full" | "config"): Promise<void> {
+    if (client === null || bridge === null) return;
+    setBusy(scope);
+    setStatus({ text: scope === "full" ? "正在导出全部数据…" : "正在导出配置…", tone: "ok" });
+    try {
+      const json = await client.exportBundle(scope);
+      const saved = await bridge.saveExportFile({ defaultName: exportFileName("json"), content: json });
+      // 取消保存不是失败：用户自己关掉了保存框，这时候报红字会让人以为导出坏了
+      setStatus(saved.saved ? { text: "已导出。包里没有密钥，换台电脑导入后要重填 API Key。", tone: "ok" } : { text: "没有保存（保存框被取消了）。", tone: "ok" });
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function exportAudit(): Promise<void> {
+    if (client === null || bridge === null) return;
+    setBusy("audit");
+    setStatus({ text: "正在导出审计…", tone: "ok" });
+    try {
+      const csv = await client.exportAuditCsv();
+      const saved = await bridge.saveExportFile({ defaultName: exportFileName("csv"), content: csv });
+      setStatus(saved.saved ? { text: "审计已导出（CSV 只含脱敏后的参数预览）。", tone: "ok" } : { text: "没有保存（保存框被取消了）。", tone: "ok" });
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function pickFile(): Promise<void> {
+    if (bridge === null) return;
+    setBusy("pick");
+    try {
+      const picked = await bridge.openTextFile({ extensions: ["json"] });
+      if (picked === null) {
+        setBusy(null);
+        return;
+      }
+      let raw: unknown;
+      try {
+        raw = JSON.parse(picked.content);
+      } catch {
+        setStatus({ text: "这个文件不是合法的 JSON，可能选错了文件或者拷坏了。", tone: "bad" });
+        return;
+      }
+      const described = describeBundle(raw);
+      if (described.error !== null) {
+        setStatus({ text: described.error, tone: "bad" });
+        return;
+      }
+      // 先确认再导：这是一次会往库里写东西的操作，不该点一下按钮就发生
+      setPending({ name: picked.name, content: picked.content, summary: described.summary });
+      setStatus(null);
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function confirmImport(): Promise<void> {
+    if (client === null || pending === null) return;
+    setBusy("import");
+    setStatus({ text: "正在导入…", tone: "ok" });
+    try {
+      const result = await client.importBundle(pending.content);
+      setStatus({ text: importSummary(result), tone: "ok" });
+      setPending(null);
+    } catch (error) {
+      // 宿主已经整体回滚了：这句话必须说，否则用户会担心留下半套数据
+      setStatus({ text: errorText(error), tone: "bad" });
+      setPending(null);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="system__data">
+      <span className="settings__label" id="system-data-label">
+        数据
+      </span>
+      <p className="settings__hint">
+        导出包是 JSON（Markdown 单会话导出在会话菜单里），别的工具也读得懂。包里<strong>没有任何密钥</strong>，换台电脑导入后要去「网关」重新填 API Key。
+      </p>
+      <div className="system__data-actions" role="group" aria-labelledby="system-data-label">
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm"
+          disabled={disabled}
+          onClick={() => void exportTo("full")}
+          data-testid="settings-export-full"
+        >
+          导出全部
+        </button>
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm"
+          disabled={disabled}
+          onClick={() => void exportTo("config")}
+          data-testid="settings-export-config"
+        >
+          只导出配置
+        </button>
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm"
+          disabled={disabled}
+          onClick={() => void exportAudit()}
+          data-testid="settings-export-audit"
+        >
+          导出审计 CSV
+        </button>
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm"
+          disabled={disabled}
+          onClick={() => void pickFile()}
+          data-testid="settings-import"
+        >
+          导入…
+        </button>
+      </div>
+      <p
+        className={`settings__status ${status === null ? "" : `settings__status--${status.tone}`}`}
+        role="status"
+        data-testid="settings-data-status"
+      >
+        {status?.text ?? ""}
+      </p>
+
+      {pending === null ? null : (
+        <ImportConfirm
+          tag={pending}
+          busy={busy === "import"}
+          onCancel={() => setPending(null)}
+          onConfirm={() => void confirmImport()}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * 导入确认层。
+ *
+ * 三句话必须写清：会合并、不会删、同名 Bot 会跳过。用户点「导入」时最怕的是
+ * "它会不会把我现在的东西换掉"，答不上来这个问题的确认框等于没有。
+ */
+function ImportConfirm({
+  tag,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  tag: PendingImport;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}): React.JSX.Element {
+  const dialogRef = useDialogFocus<HTMLDivElement>(onCancel);
+
+  return (
+    <div className="settings" data-testid="import-backdrop" onClick={busy ? undefined : onCancel}>
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="settings__panel settings__panel--confirm"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="import-title"
+        data-testid="import-confirm"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={keepFocusInside}
+      >
+        <h2 className="settings__title" id="import-title">
+          导入「{tag.name}」？
+        </h2>
+        <p className="settings__intro">
+          这里是<strong>合并</strong>：现有数据一条都不会被删，也不会被覆盖。同名 Bot 会跳过（你原来的人格不变），会话 id 撞上时会新建一份而不是改写原来那段。
+        </p>
+        <p className="settings__hint">
+          {tag.summary === "" ? "包里有多少东西要等导入完才知道。" : `包里：${tag.summary}。`} 包里没有密钥，导入后要去「网关」重填 API Key 才能对话。
+        </p>
+        <div className="settings__actions">
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={onCancel}
+            disabled={busy}
+            data-testid="import-confirm-cancel"
+          >
+            取消
+          </button>
+          <button type="button" className="btn" onClick={onConfirm} disabled={busy} data-testid="import-confirm-ok">
+            {busy ? "导入中…" : "导入"}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

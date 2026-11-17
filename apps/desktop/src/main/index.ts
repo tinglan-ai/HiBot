@@ -1,5 +1,5 @@
-import { writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, stat, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { BrowserWindow, app, dialog, ipcMain, safeStorage, screen, shell } from "electron";
 import { startHost, type HostHandle, type SecretBox } from "@hibot/host";
 import {
@@ -295,6 +295,73 @@ ipcMain.handle("hibot:save-text", async (_event, input: unknown) => {
   if (canceled || filePath === undefined || filePath === "") return { saved: false };
   await writeFile(filePath, record.content, "utf8");
   return { saved: true };
+});
+
+/**
+ * 导出包 / 审计 CSV 的大小上限。
+ *
+ * 宿主那边导出上限是 50MB，这里留一点余量：JSON 带了缩进，字节数会比紧凑版多一些。
+ * 超了直接拒，而不是让 writeFile 去写一个几百 MB 的文件把磁盘占满。
+ */
+const MAX_EXPORT_FILE_BYTES = 60 * 1024 * 1024;
+
+/**
+ * 把导出包 / 审计 CSV 存到用户选的位置。
+ *
+ * 与 hibot:save-text 只差筛选器与标题——那条是固定的 Markdown「导出对话」。
+ * 同样只接受纯文本、路径由系统保存框决定：这个通道不是通用的文件写入口。
+ */
+ipcMain.handle("hibot:save-export", async (_event, input: unknown) => {
+  if (typeof input !== "object" || input === null) return { saved: false };
+  const record = input as { defaultName?: unknown; content?: unknown };
+  if (typeof record.content !== "string" || record.content.length > MAX_EXPORT_FILE_BYTES) {
+    return { saved: false };
+  }
+  const raw =
+    typeof record.defaultName === "string" && record.defaultName.trim() !== ""
+      ? record.defaultName
+      : "hibot-export.json";
+  // 默认文件名里不能带路径分隔符与 Windows 保留字符，否则保存框可能从别处打开
+  const defaultName = raw.replace(/[\\/:*?"<>|]/g, "-");
+  const csv = defaultName.toLowerCase().endsWith(".csv");
+  const { canceled, filePath } = await dialog.showSaveDialog({
+    title: csv ? "导出审计" : "导出数据",
+    defaultPath: defaultName,
+    filters: csv ? [{ name: "CSV", extensions: ["csv"] }] : [{ name: "JSON", extensions: ["json"] }],
+  });
+  if (canceled || filePath === undefined || filePath === "") return { saved: false };
+  await writeFile(filePath, record.content, "utf8");
+  return { saved: true };
+});
+
+/**
+ * 让用户挑一个导入文件，读回文本。
+ *
+ * 只回文本、不回路径：渲染器拿不到"任意路径可读"的能力，也不需要。
+ * 扩展名只认 json，别的文件选中了也解析不出包。
+ */
+ipcMain.handle("hibot:open-text", async (_event, input: unknown) => {
+  const extensions = (() => {
+    const raw = (input as { extensions?: unknown } | null)?.extensions;
+    if (!Array.isArray(raw)) return ["json"];
+    // 只放行字母数字：不解释通配、不解释路径，任何奇怪的输入都退回 json
+    const clean = raw
+      .filter((item): item is string => typeof item === "string" && /^[a-z0-9]{1,10}$/iu.test(item))
+      .slice(0, 4);
+    return clean.length > 0 ? clean : ["json"];
+  })();
+  const { canceled, filePaths } = await dialog.showOpenDialog({
+    title: "导入数据",
+    properties: ["openFile"],
+    filters: [{ name: "HiBot 导出包", extensions }],
+  });
+  const filePath = filePaths[0];
+  if (canceled || filePath === undefined) return null;
+
+  // 先看大小再读：几十 MB 的文件读进内存之后才发现太大，白占一次内存
+  const info = await stat(filePath);
+  if (info.size > MAX_EXPORT_FILE_BYTES) throw new Error("这个文件超过 50MB，不是 HiBot 的导出包能有的体积。");
+  return { name: basename(filePath), content: await readFile(filePath, "utf8") };
 });
 
 /** 设置面板要的完整状态：偏好 + 系统的自启实际状态（两者可能不一致，见 autostart.ts） */

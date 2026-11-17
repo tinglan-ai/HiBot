@@ -40,6 +40,13 @@ export {
   type UsageEventInput,
   type UsageEventRow,
 } from "./usage.js";
+export {
+  createTransferRepo,
+  type AuditRowWithBot,
+  type ImportInput,
+  type ImportOutcome,
+  type TransferSnapshot,
+} from "./transfer.js";
 export { newId } from "./ids.js";
 export { createSessionsRepo, type SessionRow } from "./sessions.js";
 export { createTurnPlansRepo, type TurnPlanRow, type TurnPlanStatus } from "./turn-plans.js";
