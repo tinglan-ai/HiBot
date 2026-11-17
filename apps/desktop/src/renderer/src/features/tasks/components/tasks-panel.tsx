@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { TaskStatus, TaskSummary } from "@hibot/protocol";
+import { formatUsageCost, formatUsageTokens, type TaskStatus, type TaskSummary, type UsageResponse } from "@hibot/protocol";
 import { type HibotClient } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
 import { errorText } from "../../../lib/error.js";
@@ -55,6 +55,8 @@ export function TasksPanel({
   const [outputError, setOutputError] = useState<string | null>(null);
   const [outputNote, setOutputNote] = useState<string | null>(null);
   const [outputTruncated, setOutputTruncated] = useState(false);
+  /** 这条任务名下的用量（"本任务花了多少"）。null = 还没读到 / 没有归属记录 */
+  const [taskUsage, setTaskUsage] = useState<UsageResponse | null>(null);
   /** 刚复制的是哪一块：命令和输出各有一个按钮，反馈必须对得上 */
   const [copied, setCopied] = useState<"command" | "output" | null>(null);
   // 面板每次被列表轮询重新渲染都会重算"已经跑了多久"，不需要额外定时器
@@ -104,6 +106,32 @@ export function TasksPanel({
     return () => {
       cancelled = true;
       stopPolling();
+    };
+  }, [client, openId]);
+
+  /**
+   * 这条任务花了多少。
+   *
+   * 单独一条 effect、只在展开时读一次：用量是回合结束那一刻定死的，不像输出还会长。
+   * 读不到就静默留空——账没记上是账的问题，不该让任务详情整块报错、连命令都看不到。
+   */
+  useEffect(() => {
+    if (openId === null) {
+      setTaskUsage(null);
+      return;
+    }
+    let cancelled = false;
+    setTaskUsage(null);
+    void (async () => {
+      try {
+        const result = await client.getUsage({ taskId: openId });
+        if (!cancelled) setTaskUsage(result);
+      } catch {
+        if (!cancelled) setTaskUsage(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
     };
   }, [client, openId]);
 
@@ -189,6 +217,18 @@ export function TasksPanel({
                 </li>
               ))}
             </ol>
+
+            {taskUsage !== null && taskUsage.total.totalTokens > 0 ? (
+              /*
+               * 只在这一轮**刚好只起了这一个**任务时才有数（见 host 的 TurnState.taskIds）：
+               * 一轮起两条命令时分不清谁花了多少，平摊出来的数字是编的，不如不显示。
+               * 带 ≈ 是因为钱是折算的，不是账单。
+               */
+              <div className="usage__task" data-testid="task-usage">
+                本任务 ≈ {formatUsageTokens(taskUsage.total.totalTokens)} tokens · ≈{" "}
+                {formatUsageCost(taskUsage.total.costUsd)}
+              </div>
+            ) : null}
 
             <div className="job__section-title">
               命令

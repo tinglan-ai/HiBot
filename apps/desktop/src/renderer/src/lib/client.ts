@@ -24,6 +24,7 @@ import {
   type TaskOutput,
   type TaskSummary,
   type UpdateAgentInput,
+  type UsageResponse,
 } from "@hibot/protocol";
 
 /**
@@ -82,6 +83,19 @@ export interface HibotClient {
   readTaskOutput(taskId: string, offset?: number): Promise<TaskOutput>;
   /** 停止任务。幂等：已结束或找不到对应进程返回 false */
   stopTask(taskId: string): Promise<boolean>;
+  /**
+   * 用量汇总：token 数与**估算**花费。
+   *
+   * 设置里的三个口径（今天 / 近 7 天 / 全部）与任务详情共用这一个接口：
+   * from/to 是 epoch ms（缺省不限），groupBy 缺省按天，taskId 给了就只看那个任务。
+   * 没有数据时 total 全 0、groups 是空数组——不是错误。
+   */
+  getUsage(query?: {
+    from?: number;
+    to?: number;
+    groupBy?: "day" | "agent";
+    taskId?: string;
+  }): Promise<UsageResponse>;
   createSession(agentId: string, title?: string, participantIds?: string[]): Promise<SessionSummary>;
   /** 群聊加人；返回更新后的会话（参与者已变）。已在群里时幂等 */
   addParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
@@ -405,6 +419,16 @@ export function createClient(origin: string, token: string): HibotClient {
         method: "POST",
       });
       return body.stopped;
+    },
+
+    async getUsage(query) {
+      const params = new URLSearchParams();
+      if (query?.from !== undefined) params.set("from", String(query.from));
+      if (query?.to !== undefined) params.set("to", String(query.to));
+      if (query?.groupBy !== undefined) params.set("groupBy", query.groupBy);
+      if (query?.taskId !== undefined) params.set("taskId", query.taskId);
+      const suffix = params.size > 0 ? `?${params.toString()}` : "";
+      return await json<UsageResponse>(`/v1/usage${suffix}`);
     },
 
     async listSessions(agentId) {

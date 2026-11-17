@@ -12,6 +12,7 @@ import {
   createSessionsRepo,
   createTaskRunsRepo,
   createTurnPlansRepo,
+  createUsageRepo,
   defaultMigrationsDir,
   migrate,
   openDb,
@@ -118,6 +119,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const journal = createJournalRepo(db);
   // 群聊回合计划：重启后补齐没轮到的参与者，已回完的人不重跑
   const turnPlans = createTurnPlansRepo(db);
+  // 用量台账：每轮回一条，用量页与任务详情都从这里读
+  const usage = createUsageRepo(db);
   // 任务中心：上一个宿主的进程已经没了，它留下的 running 任务只能标 interrupted。
   // 不能保留 running：JobService 是内存的，新进程里根本没有那条命令。
   const tasks = createTaskRunsRepo(db);
@@ -181,6 +184,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     logger,
     jobs,
     tasks,
+    usage,
     ...(injected ? { provider: injected } : {}),
     defaultModel: options.defaultModel ?? "mock-model",
     dbVersion: schemaVersion(db),
