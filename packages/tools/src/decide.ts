@@ -43,7 +43,7 @@ const deny = (reason: string, ruleId: string): Decision => ({ verdict: "deny", r
  * 真正的边界靠后续沙箱和系统权限。这里的目标是让常见写法至少弹一次审批，
  * 不做完整 shell 解析器（那东西永远写不完，还会给人虚假的安全感）。
  */
-const RECURSIVE_DELETE = [
+export const RECURSIVE_DELETE: readonly RegExp[] = [
   // rm 的递归开关：-r / -R / -rf / -fr / --recursive
   /\brm\b[^|;&\n]*\s(?:-[a-z]*r[a-z]*|--recursive)\b/i,
   /\brmdir\s+[^|]*\/s/i,
@@ -58,7 +58,7 @@ const RECURSIVE_DELETE = [
 ];
 
 /** 破坏性但合法（可能确实要清理构建产物）——问，不拒。 */
-const DESTRUCTIVE = [
+export const DESTRUCTIVE: readonly RegExp[] = [
   /\bgit\s+push\b[^|]*--force/i,
   /\bgit\s+reset\s+--hard/i,
   /\bgit\s+clean\s+-[a-z]*f/i,
@@ -67,8 +67,16 @@ const DESTRUCTIVE = [
   /\bmv\s+[^|]*\s+\/dev\/null/i,
 ];
 
+/**
+ * 提权：借别人的权限执行（sudo / runas / doas / gsudo）。
+ *
+ * decide() 不看它——提权本身不越界，真正的边界是档位与系统权限，重复判一遍只会多一套会过期的规则。
+ * 它只用来给审批卡分级：一条 sudo 命令即使内容平常，也应该比 `ls` 更值得看一眼。
+ */
+export const ELEVATION: readonly RegExp[] = [/\b(?:sudo|runas|doas|gsudo)\b/i];
+
 /** 明确禁止：直接拒，不给审批机会（《10-架构/04》§3.5）。 */
-const FORBIDDEN: Array<[RegExp, string]> = [
+export const FORBIDDEN: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bformat\s+[a-z]:/i, "格式化磁盘"],
   [/\bmkfs\b/i, "格式化分区"],
   [/\bdiskpart\b/i, "磁盘分区操作"],

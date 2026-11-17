@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   AgentSummary,
+  PermissionSettings,
   PersonaVersion,
   ProviderList,
 } from "@hibot/protocol";
@@ -8,6 +9,7 @@ import {
   BOT_EMOJIS,
   BOT_TIER_OPTIONS,
   type BotFormValues,
+  type BotTier,
   DEFAULT_BOT_TIER,
   PERSONA_TEMPLATES,
   personaSummary,
@@ -28,6 +30,21 @@ import { PersonaEditor } from "./persona-editor.js";
  * 但提交的接口和标题不同，混成一个可空 Agent 会让每处调用点自己猜现在是什么模式。
  */
 export type BotFormTarget = { mode: "create" } | { mode: "edit"; agent: AgentSummary };
+
+/**
+ * 档位强弱直接按 BOT_TIER_OPTIONS 的顺序（只读 → 工作区 → 完全）。
+ *
+ * 不另写一张 rank 表：那张表一旦和按钮列表的顺序不一致，"高于上限"的判断就会指错人，
+ * 而这种错只在用户选了最严/最宽那档时才露出来。
+ */
+function tierRank(tier: BotTier): number {
+  return BOT_TIER_OPTIONS.findIndex((option) => option.value === tier);
+}
+
+/** 档位中文名从同一份选项里取，不在文案里手写"工作区"三个字——改名时两处不能只改一处。 */
+function tierLabel(tier: BotTier): string {
+  return BOT_TIER_OPTIONS.find((option) => option.value === tier)?.label ?? tier;
+}
 
 /**
  * 新建 / 编辑 Bot。
@@ -89,6 +106,13 @@ export function BotFormModal({
   const [providerId, setProviderId] = useState<string | null>(editing?.providerId ?? null);
   // 覆盖网关的模型名；空 = 用网关自己的默认模型
   const [modelOverride, setModelOverride] = useState(editing?.model ?? "");
+  /**
+   * 宿主的档位上限（全局档位）。null = 还没拉到或拉不到。
+   *
+   * 拉不到就不显示这一行：猜一个上限比不说更糟——用户会照着猜的那个值改档，
+   * 然后发现还是不生效。
+   */
+  const [permission, setPermission] = useState<PermissionSettings | null>(null);
   const isDirty =
     form.name !== initialForm.name ||
     form.emoji !== initialForm.emoji ||
@@ -133,6 +157,28 @@ export function BotFormModal({
   useEffect(() => {
     void loadVersions();
   }, [loadVersions]);
+
+  /*
+   * 打开就拉一次档位上限。
+   *
+   * 生效档位取「全局」与「Bot」中更严的那个（宿主 effectiveTier），所以 Bot 侧选了「完全」
+   * 也可能一行都不生效。以前界面不说这件事，等于让用户以为档位是自己的开关——
+   * 每次打开都重拉，是因为宿主重启后全局档位可能已经变了。
+   */
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const settings = await client.getPermissionSettings();
+        if (!cancelled) setPermission(settings);
+      } catch {
+        // 拉不到只是少一句提示：档位照常能选能存，不打断用户
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
 
   // 网关列表同样打开就拉：选网关是"这个同事用谁付钱"，不该先点开设置再回来
   useEffect(() => {
@@ -227,6 +273,15 @@ export function BotFormModal({
     }
   }
 
+  /*
+   * 选中的档高于宿主上限 = 保存了也不会生效。
+   *
+   * 不禁用按钮：用户仍要能表达"我想要完全档"这个意图（也便于以后全局档位放开后直接生效），
+   * 但代价必须当场说清楚——这行字就是"不撒谎"这件事实体化的地方。
+   */
+  const ceiling = permission?.ceiling ?? null;
+  const overCeiling = ceiling !== null && tierRank(form.tier) > tierRank(ceiling);
+
   // 历史时间走左栏同一套口径：用户刚在左栏见过「3 分钟前」，这里换成「14:03」他得换算一遍
   const now = Date.now();
   const submitLabel = editing === null ? "创建" : "保存";
@@ -318,6 +373,19 @@ export function BotFormModal({
               );
             })}
           </div>
+          {ceiling === null ? null : (
+            <>
+              {/* 上限写在选项正下方：用户刚读完三档的代价，正好接上"再多也没用"这一句 */}
+              <p className="bot-tier__ceiling" data-testid="bot-tier-ceiling">
+                当前上限：{tierLabel(ceiling)}（由宿主的全局档位决定）
+              </p>
+              {overCeiling ? (
+                <p className="bot-tier__cap" role="status" data-testid="bot-tier-cap">
+                  选它不会生效：宿主上限是「{tierLabel(ceiling)}」。要真的放开，得先改宿主的全局档位。
+                </p>
+              ) : null}
+            </>
+          )}
         </div>
 
         {/* 网关：多网关之后"这个同事用谁的钱"是它身份的一部分，和档位一样该在这儿选 */}
