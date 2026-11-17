@@ -106,9 +106,18 @@ function cleanup(home: string): void {
   }
 }
 
+/**
+ * 说一句话。
+ *
+ * **先等输入框可用**：会话载入中它是 disabled 的，那时 fill 能填进去、回车却什么都不做——
+ * 整跑（机器更忙、载入更慢）里就会变成"发了但没发出去"，而失败信息看起来像产品没报错。
+ * 这类"测试替产品背锅"的红必须从工具函数这一层消掉。
+ */
 async function say(win: Page, text: string): Promise<void> {
-  await win.locator("[data-testid=composer]").fill(text);
-  await win.locator("[data-testid=composer]").press("Enter");
+  const composer = win.locator("[data-testid=composer]");
+  await expect(composer).toBeEnabled({ timeout: 30_000 });
+  await composer.fill(text);
+  await composer.press("Enter");
 }
 
 /**
@@ -541,6 +550,28 @@ test("库写不进去：错误必须看得见，重启后历史还在", async ()
         }).observe(document.body, { childList: true, subtree: true, characterData: true });
       });
 
+      /*
+       * 记下这一次发消息的 HTTP 结果。
+       *
+       * 这条用例要区分两种"没看到错误条"：宿主压根没收到请求（测试没发出去），
+       * 还是宿主报了 500 而界面没说（那才是产品缺陷）。没有这个记录，
+       * 两者在失败信息里长得一模一样。
+       */
+      const posts: number[] = [];
+      win.on("response", (res) => {
+        if (res.request().method() === "POST" && res.url().includes("/messages")) posts.push(res.status());
+      });
+
+      /*
+       * 发之前必须确认"现在是在线"。
+       *
+       * 机器被压满时（整跑 30 多分钟）SSE 心跳可能漏一拍，界面切到 offline——
+       * 这时 send() 会把消息**排进待发队列**，一个请求都不发，自然也不会报错。
+       * 那会让这条用例红成"失败被静默了"，而真相是"它压根没发"。
+       * 这一条不是替产品开脱：离线排队是上一轮特意做的正确行为。
+       */
+      await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 30_000 });
+
       await say(win, "第二句话：这时候写不进去");
 
       // 等到"出现过"为止（不是"现在还在"）
@@ -548,9 +579,22 @@ test("库写不进去：错误必须看得见，重启后历史还在", async ()
         .poll(
           async () =>
             win.evaluate(() => (window as unknown as { __errLog?: { text: string }[] }).__errLog?.length ?? 0),
-          { timeout: 40_000, message: "错误条一次都没出现过：失败被静默了" },
+          {
+            timeout: 40_000,
+            message: "错误条一次都没出现过：失败被静默了",
+          },
         )
-        .toBeGreaterThan(0);
+        .toBeGreaterThan(0)
+        .catch(async (error: unknown) => {
+          // 失败时把"到底发出去没有"打出来，省得下次还要再猜一轮
+          console.log("[crash] 本次 POST /messages 的响应状态：", JSON.stringify(posts));
+          const rows = sql<{ role: string; n: number }>(
+            home,
+            "SELECT role, COUNT(*) AS n FROM messages GROUP BY role",
+          );
+          console.log("[crash] 库里消息行数：", JSON.stringify(rows));
+          throw error;
+        });
 
       const log = await win.evaluate(
         () => (window as unknown as { __errLog?: { text: string; at: number; gone: number | null }[] }).__errLog ?? [],
