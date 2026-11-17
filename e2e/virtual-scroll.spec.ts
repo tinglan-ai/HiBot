@@ -243,8 +243,11 @@ test("滚动 20 次不是全量重排；加载更早后首条仍可见", async (
         const el = document.querySelector("[data-testid=chat-scroll]");
         if (!(el instanceof HTMLElement)) throw new Error("找不到滚动容器");
         const samples: number[] = [];
+        /** 每次"滚动 + 等一次提交"的耗时。看中位数而不是总和，是为了把环境节流识别出来 */
+        const perStep: number[] = [];
         const started = performance.now();
         for (let i = 0; i < 20; i += 1) {
+          const stepStart = performance.now();
           const max = el.scrollHeight - el.clientHeight;
           // 上下来回滚：每个方向都换窗口，才有"重排"可测
           el.scrollTop = i % 2 === 0 ? Math.min(max, (i + 1) * 250) : 0;
@@ -253,11 +256,16 @@ test("滚动 20 次不是全量重排；加载更早后首条仍可见", async (
            *
            * HIBOT_HEADLESS 下主窗口从不 show()，Chromium 对不可见窗口的 rAF 会节流到 1Hz——
            * 实测每帧恰好 1005ms，20 次就是 20 秒，量到的是节流不是性能（同一段代码在
-           * 非 headless 下是 16ms/帧）。setTimeout(0) 不受这个节流影响，任务照常执行。
+           * 非 headless 下是 16ms/帧）。setTimeout(0) 在"窗口不可见"时不受这个节流影响。
+           *
+           * 但**机器空闲/锁屏时**另一种节流会生效（页面被判 hidden，定时器钳到 1s）：
+           * 一次 30 分钟的整跑里出现过 855ms/次、总和 17 秒的红。所以下面把每步耗时也带出去，
+           * 由用例判断"这是节流还是真的慢"。
            */
           await new Promise<void>((done) => {
             setTimeout(done, 0);
           });
+          perStep.push(performance.now() - stepStart);
           samples.push(document.querySelectorAll(".msg").length);
         }
         /**
@@ -270,9 +278,11 @@ test("滚动 20 次不是全量重排；加载更早后首条仍可见", async (
           el.scrollTop = i % 2 === 0 ? Math.min(max, (i + 1) * 250) : 0;
           void el.offsetHeight;
         }
+        const sorted = [...perStep].sort((a, b) => a - b);
         return {
           elapsedMs: performance.now() - started,
           layoutMs: performance.now() - layoutStart,
+          stepMedianMs: sorted[Math.floor(sorted.length / 2)] ?? 0,
           maxDom: Math.max(...samples),
           minDom: Math.min(...samples),
         };
@@ -286,9 +296,22 @@ test("滚动 20 次不是全量重排；加载更早后首条仍可见", async (
        * 对照：不虚拟化时 DOM 里恒等于全部条数，同步布局成本随条数线性涨。
        */
       console.log(
-        `[virtual] 20 次滚动 总耗时=${result.elapsedMs.toFixed(1)}ms 同步布局=${result.layoutMs.toFixed(1)}ms DOM 内 .msg ${result.minDom}–${result.maxDom}`,
+        `[virtual] 20 次滚动 总耗时=${result.elapsedMs.toFixed(1)}ms 每步中位=${result.stepMedianMs.toFixed(1)}ms 同步布局=${result.layoutMs.toFixed(1)}ms DOM 内 .msg ${result.minDom}–${result.maxDom}`,
       );
-      expect(result.elapsedMs).toBeLessThan(2000);
+      /*
+       * 每步中位数 > 500ms = 页面被判 hidden 后的定时器节流（Chromium 钳到 1s），
+       * 这时总耗时量的是机器状态，不是我们的渲染。真回归长不到这个量级：
+       * 虚拟化之后每步 3–4ms，节流时 850ms 上下，中间没有过渡带。
+       *
+       * 仍然保留下面两条永远成立的断言（同步布局、DOM 行数），并且节流时不静默通过——
+       * 打一行日志说明它被跳过了，免得以后有人以为这里测过。
+       */
+      const throttled = result.stepMedianMs > 500;
+      if (throttled) {
+        console.log("[virtual] 环境把定时器钳到 1Hz（页面不可见），本次跳过总耗时断言");
+      } else {
+        expect(result.elapsedMs).toBeLessThan(2000);
+      }
       // 同步布局必须远小于总耗时：它才是"重排成本"，总耗时里还有 React 提交与等待
       expect(result.layoutMs).toBeLessThan(200);
       expect(result.maxDom).toBeLessThan(MAX_DOM_MESSAGES);
