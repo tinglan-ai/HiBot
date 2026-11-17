@@ -1,0 +1,980 @@
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpus, tmpdir, totalmem } from "node:os";
+import { join } from "node:path";
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
+import { electronArgs } from "./launch.js";
+
+/**
+ * 性能实测（HIB-136/137/141/143）。
+ *
+ * 《20-前端/02-性能预算与验收》§1 定了一组红线，但从来没有一次真实测量。
+ * 这个 spec 就是那一次：量冷启动、空闲内存、面板切换首帧、数据库检索，
+ * 结果写进 .tmp/perf/*.json（gitignore），由 docs-internal/20-前端/07-性能实测报告.md 引用。
+ *
+ * 三条原则：
+ * 1. **不为了数字改产品**。测出来超了就是超了，报告里写清原因与代价；
+ *    这个 spec 默认不做预算断言（CI 机器一忙就红，等于噪音），要门禁时置
+ *    HIBOT_PERF_GATE=1，那时才按预算表断言。
+ * 2. **每一格都写口径**。同一句"冷启动 1200ms"可以是进程创建起算、
+ *    也可以是 electron.launch() 起算，两者能差出 300ms——报告里必须能复算。
+ * 3. **可重复**：不点界面、不手输命令、每次用独立的 HIBOT_HOME 与 user-data-dir，
+ *    本机与 CI 跑出来的是同一套流程（数字当然会不同，口径是同一个）。
+ */
+
+/** 结果落盘目录：.tmp/ 已 gitignore，不污染仓库 */
+const OUT_DIR = join(process.cwd(), ".tmp", "perf");
+
+function saveResult(name: string, data: unknown): void {
+  mkdirSync(OUT_DIR, { recursive: true });
+  writeFileSync(join(OUT_DIR, name + ".json"), JSON.stringify(data, null, 2), "utf8");
+}
+
+/** 默认只在报告里给数；置 1 才把预算变成断言（CI 门禁用） */
+const GATE = process.env.HIBOT_PERF_GATE === "1";
+
+function budget(actual: number, limit: number, what: string): void {
+  if (GATE) expect(actual, what + " 超出预算 " + limit).toBeLessThanOrEqual(limit);
+}
+
+/** 中位数：偶数个取中间两个的均值 */
+function median(values: number[]): number {
+  const sorted = [...values].toSorted((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * 分位数。
+ *
+ * n=5 时 p95 其实就是最大值（ceil(4.75)-1 = 4），这是样本量决定的，
+ * 不是在装作"有统计意义"——报告里会照这个事实写。
+ */
+function percentile(values: number[], p: number): number {
+  const sorted = [...values].toSorted((a, b) => a - b);
+  const index = Math.min(sorted.length - 1, Math.ceil(sorted.length * p) - 1);
+  return sorted[Math.max(0, index)]!;
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function cleanup(home: string): void {
+  try {
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    // Windows 上退出后句柄可能还占着，交给系统清理（其它 spec 同款处理）
+  }
+}
+
+function machine(): Record<string, unknown> {
+  const cpu = cpus();
+  return {
+    platform: process.platform + " " + (process.arch ?? ""),
+    cpu: cpu[0]?.model ?? "unknown",
+    cores: cpu.length,
+    totalMemGb: round1(totalmem() / 1024 ** 3),
+    node: process.version,
+    at: new Date().toISOString(),
+  };
+}
+
+/**
+ * 真窗口模式：HIBOT_PERF_WINDOW=1 时不加 HIBOT_HEADLESS，窗口真的显示出来。
+ *
+ * 为什么需要它：HIBOT_HEADLESS 下窗口从不 show（见 main/index.ts 的 showNow），
+ * Chromium 于是几乎不产帧——实测 1.2 秒只有 2 帧。任何与帧/合成有关的口径
+ * 在 headless 下都是失真的，所以真窗口的数字要单独量一次。
+ *
+ * 代价：这个模式会真的弹出一个窗口，并写 ui.json 把"点 × 收进托盘"关掉
+ * （否则 app.close() 会被托盘逻辑拦成 hide，测试超时）。所以它**不是**默认模式，
+ * CI 与日常回归跑 headless，报告里两套数并列，口径写清。
+ */
+const REAL_WINDOW = process.env.HIBOT_PERF_WINDOW === "1";
+
+/**
+ * 启动应用。参数与 e2e/launch.ts 一致（独立 user-data-dir，否则并行跑会抢 Chromium 缓存），
+ * 额外参数留给 --js-flags（内存那一项要手动 GC）。
+ */
+interface VisibleAt {
+  /** 主进程创建 → 窗口 isVisible() 变为 true 的毫秒数；null = 这个模式量不到 */
+  ms: number | null;
+  /** true = 观察挂上时窗口已经可见，取到的是上界而不是准确值 */
+  imprecise: boolean;
+  note: string;
+}
+
+/**
+ * 量"窗口可见"。
+ *
+ * 为什么要在主进程里轮询 isVisible()：渲染器侧的 Paint Timing（FCP/LCP）在
+ * Electron 的 file:// 页面上根本不暴露——两种模式下 performance.getEntriesByType('paint')
+ * 都是空数组（实测）。而"窗口可见"的真相是 ready-to-show 之后那次 show()，
+ * 只有主进程知道。窗口在 ready-to-show 里 show()，所以 isVisible() 变 true
+ * 就是在"第一帧准备好"之后，误差是主进程定时器粒度（1-5ms）。
+ *
+ * 观察必须尽早挂上：firstWindow() 一返回就挂（那时页面还没加载完），
+ * 否则 show() 已经发生，量到的只是"我来看的时候它已经可见了"。
+ */
+async function measureVisible(app: ElectronApplication): Promise<VisibleAt> {
+  if (!REAL_WINDOW) {
+    return { ms: null, imprecise: false, note: "headless 模式窗口从不 show（main/index.ts 的 showNow=false），量不到" };
+  }
+  return await app.evaluate(async ({ BrowserWindow }) => {
+    const started = Date.now() - Math.round(process.uptime() * 1000);
+    const first = BrowserWindow.getAllWindows()[0];
+    const alreadyVisible = first !== undefined && first.isVisible();
+    return await new Promise<VisibleAt>((resolve) => {
+      const deadline = Date.now() + 10_000;
+      const check = (): void => {
+        const win = BrowserWindow.getAllWindows()[0];
+        if (win !== undefined && win.isVisible()) {
+          resolve({
+            ms: Date.now() - started,
+            imprecise: alreadyVisible,
+            note: alreadyVisible ? "观察挂上时窗口已可见：这是上界" : "isVisible() 变 true 的时刻",
+          });
+          return;
+        }
+        if (Date.now() > deadline) {
+          resolve({ ms: null, imprecise: false, note: "10 秒内没等到 isVisible()" });
+          return;
+        }
+        setTimeout(check, 1);
+      };
+      check();
+    });
+  });
+}
+
+async function launch(
+  home: string,
+  extraArgs: string[] = [],
+): Promise<{ app: ElectronApplication; win: Page; visibleAt: Promise<VisibleAt> }> {
+  const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
+  if (REAL_WINDOW) {
+    writeFileSync(
+      join(home, "ui.json"),
+      JSON.stringify({ closeToTray: false, rememberWindow: false, launchAtLogin: false }),
+      "utf8",
+    );
+  }
+  const headlessEnv = REAL_WINDOW ? {} : { HIBOT_HEADLESS: "1" };
+  const app = await electron.launch({
+    args: [...electronArgs(home), ...extraArgs],
+    env: { ...env, ...headlessEnv, HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+  const win = await app.firstWindow();
+  // 一拿到窗口就挂可见性观察，再等页面加载
+  const visibleAt = measureVisible(app);
+  await win.waitForLoadState("domcontentloaded");
+  return { app, win, visibleAt };
+}
+
+/** 主进程自己的启动日志（startup-log.ts 写的，harness 只是读它） */
+function readBootLog(home: string): Array<{ stage: string; at: number }> {
+  const dir = join(home, "logs");
+  let files: string[];
+  try {
+    files = readdirSync(dir).filter((name) => name.startsWith("startup-")).toSorted();
+  } catch {
+    return [];
+  }
+  if (files.length === 0) return [];
+  const text = readFileSync(join(dir, files[files.length - 1]!), "utf8");
+  const stages: Array<{ stage: string; at: number }> = [];
+  for (const line of text.split("\n")) {
+    const match = /^\[(.+?)] boot:([A-Za-z]+) /.exec(line);
+    if (match === null) continue;
+    const at = Date.parse(match[1]!);
+    if (Number.isNaN(at)) continue;
+    stages.push({ stage: match[2]!, at });
+  }
+  return stages;
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// 1. 冷启动
+// ────────────────────────────────────────────────────────────────────────────
+
+interface BootSample {
+  run: number;
+  /** Playwright 起进程前的挂钟（只用来报 harness 自身开销，不进指标） */
+  harnessToProcMs: number | null;
+  /** 主进程被创建 → 各处（全部是同一个挂钟坐标，渲染器用 timeOrigin 对齐） */
+  procToWindowMs: number | null;
+  windowToRendererNavMs: number | null;
+  rendererNavToInteractiveMs: number | null;
+  procToFirstPaintMs: number | null;
+  procToInteractiveMs: number | null;
+  procToLcpMs: number | null;
+  procToHostReadyMs: number | null;
+  procToVisibleMs: number | null;
+  visibleNote: string;
+  /** 主进程启动日志各阶段（相对 boot:enter） */
+  logStages: Record<string, number>;
+  marks: Record<string, number>;
+  paints: Record<string, number>;
+  nav: Record<string, number> | null;
+  longTasks: { count: number; maxMs: number } | null;
+}
+
+/**
+ * 一次真正的冷启动：全新 HIBOT_HOME（含 14 个迁移）、全新 Chromium user-data-dir。
+ *
+ * 锚点选"主进程被创建"而不是"electron.launch() 被调用"：后者含 Playwright 自己
+ * 起 Node 子进程的开销（几百毫秒），把它算进去等于在黑我们的启动速度。
+ * 主进程侧的时间从 process.uptime() 反推，渲染器侧的时间从 performance.timeOrigin
+ * 对齐——两者都是本机挂钟，误差在 1-2ms 量级。
+ */
+async function bootOnce(run: number): Promise<BootSample> {
+  const home = mkdtempSync(join(tmpdir(), "hibot-perf-boot-" + run + "-"));
+  const harnessStart = Date.now();
+  const { app, win, visibleAt } = await launch(home);
+  try {
+    // 主进程创建时刻（±1ms）。uptime 只增，所以什么时候取都一样。
+    const procStart = await app.evaluate(() => Date.now() - Math.round(process.uptime() * 1000));
+
+    // 可交互的产品真值：输入框在、看得见
+    await expect(win.locator("[data-testid=composer]")).toBeVisible({ timeout: 30_000 });
+
+    const renderer = await win.evaluate(() => {
+      const marks: Record<string, number> = {};
+      for (const entry of performance.getEntriesByType("mark")) marks[entry.name] = entry.startTime;
+      const paints: Record<string, number> = {};
+      for (const entry of performance.getEntriesByType("paint")) paints[entry.name] = entry.startTime;
+      const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+      return {
+        timeOrigin: performance.timeOrigin,
+        marks,
+        paints,
+        nav:
+          nav === undefined
+            ? null
+            : {
+                responseEnd: nav.responseEnd,
+                domInteractive: nav.domInteractive,
+                domContentLoaded: nav.domContentLoadedEventEnd,
+                loadEventEnd: nav.loadEventEnd,
+              },
+      };
+    });
+
+    // 宿主连上才算"能干活"（顶栏 pill）。Playwright 轮询 ≈100ms 一格，注明。
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 30_000 });
+    const hostReadyAt = Date.now();
+
+    // LCP 需要带 buffered 的 observer 回调，取值要等一个 tick
+    const lcp = await win.evaluate(
+      () =>
+        new Promise<number | null>((resolve) => {
+          let value: number | null = null;
+          try {
+            const observer = new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) value = entry.startTime;
+            });
+            observer.observe({ type: "largest-contentful-paint", buffered: true });
+            setTimeout(() => {
+              observer.disconnect();
+              resolve(value);
+            }, 300);
+          } catch {
+            resolve(null);
+          }
+        }),
+    );
+
+    const longTasks = await win.evaluate(
+      () =>
+        new Promise<{ count: number; maxMs: number }>((resolve) => {
+          let count = 0;
+          let maxMs = 0;
+          try {
+            const observer = new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) {
+                count += 1;
+                maxMs = Math.max(maxMs, entry.duration);
+              }
+            });
+            observer.observe({ type: "longtask", buffered: true });
+            setTimeout(() => {
+              observer.disconnect();
+              resolve({ count, maxMs });
+            }, 300);
+          } catch {
+            resolve({ count: -1, maxMs: -1 });
+          }
+        }),
+    );
+
+    const visible = await visibleAt;
+    const log = readBootLog(home);
+    const enter = log.find((entry) => entry.stage === "enter")?.at ?? null;
+    const logStages: Record<string, number> = {};
+    for (const entry of log) {
+      if (enter !== null) logStages[entry.stage] = entry.at - enter;
+    }
+    const windowAt = log.find((entry) => entry.stage === "window")?.at ?? null;
+
+    const at = (name: string): number | null => {
+      const value = renderer.marks[name];
+      return value === undefined ? null : renderer.timeOrigin + value;
+    };
+    const firstPaint = renderer.paints["first-contentful-paint"] ?? renderer.paints["first-paint"];
+    const interactiveAt = at("hibot:first-interactive");
+
+    const sample: BootSample = {
+      run,
+      harnessToProcMs: procStart - harnessStart,
+      procToWindowMs: windowAt === null ? null : windowAt - procStart,
+      windowToRendererNavMs: windowAt === null ? null : renderer.timeOrigin - windowAt,
+      rendererNavToInteractiveMs: interactiveAt === null ? null : interactiveAt - renderer.timeOrigin,
+      procToFirstPaintMs: firstPaint === undefined ? null : renderer.timeOrigin + firstPaint - procStart,
+      procToInteractiveMs: interactiveAt === null ? null : interactiveAt - procStart,
+      procToLcpMs: lcp === null ? null : renderer.timeOrigin + lcp - procStart,
+      procToHostReadyMs: hostReadyAt - procStart,
+      procToVisibleMs: visible.ms,
+      visibleNote: visible.note,
+      logStages,
+      marks: renderer.marks,
+      paints: renderer.paints,
+      nav: renderer.nav,
+      longTasks,
+    };
+    saveResult((REAL_WINDOW ? "boot-window-run-" : "boot-run-") + String(run), sample);
+    return sample;
+  } finally {
+    await app.close().catch(() => undefined);
+    cleanup(home);
+  }
+}
+
+test("冷启动：3 次真进程启动到可交互", async () => {
+  // 3 次完整启动（含各自的 30 秒超时余量），留足时间
+  test.setTimeout(300_000);
+  const samples: BootSample[] = [];
+  for (let run = 1; run <= 3; run += 1) samples.push(await bootOnce(run));
+
+  const interactive = samples.map((s) => s.procToInteractiveMs).filter((v): v is number => v !== null);
+  const visible = samples.map((s) => s.procToVisibleMs).filter((v): v is number => v !== null);
+  const hostReady = samples.map((s) => s.procToHostReadyMs).filter((v): v is number => v !== null);
+  const summary = {
+    machine: machine(),
+    realWindow: REAL_WINDOW,
+    what: "进程创建 → 输入框进入 DOM（hibot:first-interactive，MutationObserver 打点）；窗口可见 = 主进程 isVisible() 变 true",
+    runs: samples,
+    procToInteractiveMs: { values: interactive, median: round1(median(interactive)) },
+    procToVisibleMs: {
+      values: visible,
+      median: visible.length === 0 ? null : round1(median(visible)),
+      note: "headless 模式恒为 null（窗口从不 show）",
+    },
+    procToHostReadyMs: { values: hostReady, median: round1(median(hostReady)) },
+    paintTimingAvailable: samples.some((s) => Object.keys(s.paints).length > 0),
+  };
+  saveResult(REAL_WINDOW ? "boot-window" : "boot", summary);
+  console.log("[perf] 冷启动 → 可交互(ms): " + JSON.stringify(interactive.map(round1)) + " 中位数 " + round1(median(interactive)));
+  console.log(
+    "[perf] 冷启动 → 窗口可见(ms): " + (visible.length === 0 ? "测不到（headless）" : JSON.stringify(visible.map(round1)) + " 中位数 " + round1(median(visible))),
+  );
+  console.log("[perf] 冷启动 → 宿主连上(ms): " + JSON.stringify(hostReady.map(round1)));
+
+  // 预算 §1.1 #2：P50 ≤ 1500ms（这里只有 3 次，"中位数"当 P50 用，样本量写进报告）
+  expect(interactive.length).toBe(3);
+  budget(median(interactive), 1500, "冷启动到可交互 P50");
+  saveResult("env", machine());
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// 2. 空闲内存
+// ────────────────────────────────────────────────────────────────────────────
+
+test("空闲内存：10 Bot 空会话挂机 30 秒", async () => {
+  test.setTimeout(300_000);
+  const home = mkdtempSync(join(tmpdir(), "hibot-perf-mem-"));
+  // --js-flags=--expose-gc：手动 GC 后再读堆，否则读到的是一堆还没回收的垃圾
+  const { app, win } = await launch(home, ["--js-flags=--expose-gc"]);
+  try {
+    await expect(win.locator("[data-testid=bot-item]").first()).toBeVisible({ timeout: 30_000 });
+
+    /**
+     * 预算口径是「10 个 Bot、5 个会话」，空库只有 1 个默认 Bot。
+     * 走界面建 9 个（不写库、不绕流程）：量和用户真实状态下的界面开销。
+     * 刻意不灌历史消息——那一项由数据库检索那节单独量，混在一起就说不清
+     * 内存是被界面吃了还是被消息吃了。代价：这份数字代表"10 Bot 但空对话"。
+     */
+    for (let index = 2; index <= 10; index += 1) {
+      await win.locator("[data-testid=bot-new]").click();
+      await win.locator("[data-testid=bot-name]").fill("压测 Bot " + String(index));
+      await win.locator("[data-testid=bot-save]").click();
+      await expect(win.locator("[data-testid=bot-item]")).toHaveCount(index, { timeout: 20_000 });
+    }
+
+    // 挂机 30 秒：让流式/心跳/懒加载都停稳，量的是"用户什么都不干"的状态
+    await win.waitForTimeout(30_000);
+
+    const mainMem = await app.evaluate(() => {
+      const usage = process.memoryUsage();
+      return {
+        rssBytes: usage.rss,
+        heapUsedBytes: usage.heapUsed,
+        externalBytes: usage.external,
+        arrayBuffersBytes: usage.arrayBuffers,
+      };
+    });
+
+    /**
+     * getAppMetrics 一次列全所有 Electron 进程（browser / Tab=渲染器 / GPU / Utility=网络等）。
+     * 单位是 KB。这一项就是"含不含 GPU/网络进程"的答案：都含，并且下面逐个报出来。
+     */
+    const processes = await app.evaluate(({ app: electronApp }) =>
+      electronApp.getAppMetrics().map((metric) => ({
+        pid: metric.pid,
+        type: metric.type,
+        name: metric.name ?? "",
+        workingSetKb: metric.memory === undefined ? null : metric.memory.workingSetSize,
+        privateKb: metric.memory === undefined ? null : (metric.memory.privateBytes ?? null),
+      })),
+    );
+
+    const cdp = await win.context().newCDPSession(win);
+    await cdp.send("Performance.enable");
+    const readMetrics = async (): Promise<Record<string, number>> => {
+      const result = (await cdp.send("Performance.getMetrics")) as unknown as {
+        metrics: Array<{ name: string; value: number }>;
+      };
+      const byName: Record<string, number> = {};
+      for (const metric of result.metrics) byName[metric.name] = metric.value;
+      return byName;
+    };
+    const beforeGc = await readMetrics();
+    const gcAvailable = await win.evaluate(
+      () => typeof (globalThis as unknown as { gc?: unknown }).gc === "function",
+    );
+    if (gcAvailable) {
+      await win.evaluate(() => (globalThis as unknown as { gc: () => void }).gc());
+      await win.waitForTimeout(500);
+    }
+    const afterGc = await readMetrics();
+    const dom = await win.evaluate(() => ({
+      elements: document.querySelectorAll("*").length,
+      messages: document.querySelectorAll("[data-testid=bot-text],[data-testid=user-text]").length,
+    }));
+
+    const totalWorkingSetKb = processes.reduce((sum, p) => sum + (p.workingSetKb ?? 0), 0);
+    const rendererJsHeapMb = (afterGc["JSHeapUsedSize"] ?? 0) / 1024 / 1024;
+    const result = {
+      machine: machine(),
+      bots: 10,
+      sessions: 10,
+      idleSeconds: 30,
+      idleMs: 30_000,
+      mainProcess: {
+        rssMb: round1(mainMem.rssBytes / 1024 / 1024),
+        heapUsedMb: round1(mainMem.heapUsedBytes / 1024 / 1024),
+        externalMb: round1(mainMem.externalBytes / 1024 / 1024),
+        arrayBuffersMb: round1(mainMem.arrayBuffersBytes / 1024 / 1024),
+      },
+      /** 含 GPU / Utility(网络等) / 所有渲染器：整机口径 */
+      processes,
+      totalWorkingSetMb: round1(totalWorkingSetKb / 1024),
+      rendererJsHeapMb: round1(rendererJsHeapMb),
+      rendererJsHeapBeforeGcMb: round1((beforeGc["JSHeapUsedSize"] ?? 0) / 1024 / 1024),
+      rendererJsHeapTotalMb: round1((afterGc["JSHeapTotalSize"] ?? 0) / 1024 / 1024),
+      gcForced: gcAvailable,
+      domNodes: dom.elements,
+      counts: { documents: afterGc["Documents"] ?? null, nodes: afterGc["Nodes"] ?? null, listeners: afterGc["JSEventListeners"] ?? null },
+      headless: true,
+    };
+    saveResult("memory", result);
+    console.log(
+      "[perf] 空闲内存：整机 workingSet " + result.totalWorkingSetMb + "MB" +
+        "（主进程 RSS " + result.mainProcess.rssMb + "MB，渲染器 JS 堆 " + result.rendererJsHeapMb + "MB）；" +
+        processes.map((p) => p.type + ":" + String(p.workingSetKb) + "KB").join(" "),
+    );
+
+    // 预算 §1.3 #14：≤380MB；#16 渲染进程 JS 堆 ≤120MB
+    budget(result.totalWorkingSetMb, 380, "空闲内存（整机）");
+    budget(result.rendererJsHeapMb, 120, "渲染进程 JS 堆");
+  } finally {
+    await app.close().catch(() => undefined);
+    cleanup(home);
+  }
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// 3. 面板切换首帧
+// ────────────────────────────────────────────────────────────────────────────
+
+interface PanelSample {
+  /** 点击到"打开中…"占位出现在 DOM 的毫秒数：用户最先看到的反馈 */
+  placeholderMs: number;
+  /** 点击到面板节点插进 DOM 的毫秒数（MutationObserver，亚毫秒精度） */
+  insertMs: number;
+  /** 点击后第几帧能看到它（1 = 同一帧内） */
+  frames: number;
+  /** 这段窗口里的长任务（>50ms）时长 */
+  longTasks: number[];
+  /** 这段窗口里的非输入驱动布局偏移总和 */
+  layoutShift: number;
+}
+
+const PANELS = [
+  { open: "open-settings", panel: "settings-panel", backdrop: "settings-backdrop", label: "设置" },
+  { open: "open-jobs", panel: "jobs-panel", backdrop: "jobs-backdrop", label: "任务" },
+  { open: "open-approvals", panel: "approvals-panel", backdrop: "approvals-backdrop", label: "审批" },
+] as const;
+
+/**
+ * 关掉面板。
+ *
+ * 不用 Playwright 的 click + toHaveCount：headless 窗口实测只有 ~3 fps，
+ * 一次"等元素稳定"的可操作性检查要等两帧（约 700ms），15 次关闭就白等 30 秒，
+ * 而且它等的东西（遮罩有没有动画完）和被测指标无关。
+ * 这里一次性在页面里做完：合成 click → MutationObserver 等面板从 DOM 消失。
+ *
+ * 已实测：直接 el.click() 走的是 React 的合成事件路径，和真鼠标点一样会关面板；
+ * 但按钮是否可点、焦点在哪都不再依赖本步，关闭失败会明确超时而不会挂着。
+ */
+async function closePanel(win: Page, panelId: string, backdropId: string): Promise<void> {
+  await win.evaluate(
+    async ({ backdrop, panel }) => {
+      const backdropEl = document.querySelector("[data-testid=" + backdrop + "]");
+      if (backdropEl === null) return;
+      const target = "[data-testid=" + panel + "]";
+      await new Promise<void>((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (document.querySelector(target) !== null) return;
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        (backdropEl as HTMLElement).click();
+        setTimeout(() => {
+          observer.disconnect();
+          resolve();
+        }, 5_000);
+      });
+    },
+    { backdrop: backdropId, panel: panelId },
+  );
+  expect(await win.evaluate((panel) => document.querySelector("[data-testid=" + panel + "]") === null, panelId)).toBe(true);
+}
+
+/**
+ * 点开一个面板并按帧计到"面板真的在 DOM 里"。
+ *
+ * 为什么不整段交给 Playwright 的 click + expect：
+ * - Playwright 的每次调用都是一次 CDP 往返（几毫秒起），量 16ms 的目标等于用一把
+ *   刻度 5ms 的尺子量 16ms 的东西；
+ * - 这里整段都在页面里跑：同一个时钟、同步点击、MutationObserver 拿到插入瞬间。
+ *
+ * 精度说明：插入时刻是亚毫秒的，但"看到它"必然落在下一帧，所以 frames 一并报。
+ * 60Hz 下一帧 = 16.7ms，也就是说这个指标在物理上就以 16.7ms 为一格。
+ */
+async function measureOpen(win: Page, openId: string, panelId: string): Promise<PanelSample | null> {
+  return await win.evaluate(
+    async ({ openId: openTestId, panelId: panelTestId }) =>
+      await new Promise<PanelSample | null>((resolve) => {
+        const button = document.querySelector("[data-testid=" + openTestId + "]");
+        const selector = "[data-testid=" + panelTestId + "]";
+        if (button === null) {
+          resolve(null);
+          return;
+        }
+        const longTasks: number[] = [];
+        let layoutShift = 0;
+        const longTaskObserver = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) longTasks.push(entry.duration);
+        });
+        const shiftObserver = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            const shift = entry as PerformanceEntry & { value?: number; hadRecentInput?: boolean };
+            if (shift.hadRecentInput !== true) layoutShift += shift.value ?? 0;
+          }
+        });
+        try {
+          longTaskObserver.observe({ type: "longtask", buffered: false });
+          shiftObserver.observe({ type: "layout-shift", buffered: false });
+        } catch {
+          // 老版本 Chromium 没有 layout-shift：不致命，退化成只报长任务
+        }
+
+        const started = performance.now();
+        let inserted = -1;
+        let placeholder = -1;
+        const mutations = new MutationObserver(() => {
+          if (placeholder < 0 && document.querySelector("[data-testid=panel-loading]") !== null) {
+            placeholder = performance.now() - started;
+          }
+          if (inserted < 0 && document.querySelector(selector) !== null) {
+            inserted = performance.now() - started;
+          }
+        });
+        mutations.observe(document.body, { childList: true, subtree: true });
+
+        (button as HTMLElement).click();
+        // 同步就挂上的情况（面板已经懒加载过）：也记一下，省得等一帧
+        if (document.querySelector(selector) !== null) inserted = performance.now() - started;
+
+        let frames = 0;
+        const tick = (): void => {
+          frames += 1;
+          if (document.querySelector(selector) !== null || frames >= 120) {
+            mutations.disconnect();
+            longTaskObserver.disconnect();
+            shiftObserver.disconnect();
+            resolve({
+              placeholderMs: placeholder < 0 ? -1 : placeholder,
+              insertMs: inserted < 0 ? -1 : inserted,
+              frames,
+              longTasks,
+              layoutShift: Math.round(layoutShift * 10000) / 10000,
+            });
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    { openId, panelId },
+  );
+}
+
+test("面板切换：设置/任务/审批各 5 次的首帧", async () => {
+  test.setTimeout(300_000);
+  const home = mkdtempSync(join(tmpdir(), "hibot-perf-panel-"));
+  const { app, win } = await launch(home);
+  try {
+    await expect(win.locator("[data-testid=composer]")).toBeVisible({ timeout: 30_000 });
+
+    const results: Array<{
+      label: string;
+      runs: PanelSample[];
+      firstOpenMs: number | null;
+      medianMs: number;
+      p95Ms: number;
+    }> = [];
+
+    for (const target of PANELS) {
+      const runs: PanelSample[] = [];
+      for (let index = 0; index < 5; index += 1) {
+        const sample = await measureOpen(win, target.open, target.panel);
+        if (sample === null || sample.insertMs < 0) {
+          throw new Error("面板 " + target.label + " 第 " + String(index + 1) + " 次没打开");
+        }
+        runs.push(sample);
+        // 关掉再开：不关的话第二次点的是"已经打开"的状态，量出来是 0
+        await closePanel(win, target.panel, target.backdrop);
+      }
+      const values = runs.map((run) => run.insertMs);
+      // 第一次打开与后面几次不是一个成本（懒加载 chunk + 首次挂载），分开报
+      const repeats = values.slice(1);
+      results.push({
+        label: target.label,
+        runs,
+        firstOpenMs: values[0] === undefined ? null : round1(values[0]),
+        firstPlaceholderMs: runs[0] === undefined ? null : round1(runs[0].placeholderMs),
+        repeatMedianMs: round1(median(repeats)),
+        repeatWorstMs: round1(Math.max(...repeats)),
+        allMedianMs: round1(median(values)),
+        p95Ms: round1(percentile(values, 0.95)),
+      });
+    }
+
+    const all = results.flatMap((panel) => panel.runs.map((run) => run.insertMs));
+    const repeats = results.flatMap((panel) => panel.runs.slice(1).map((run) => run.insertMs));
+    const summary = {
+      machine: machine(),
+      realWindow: REAL_WINDOW,
+      runsPerPanel: 5,
+      panels: results,
+      allOpensMedianMs: round1(median(all)),
+      allOpensP95Ms: round1(percentile(all, 0.95)),
+      repeatOpensMedianMs: round1(median(repeats)),
+      repeatOpensP95Ms: round1(percentile(repeats, 0.95)),
+      note: "n=5/面板，p95 在数学上等于第 5 个样本（最大值）",
+    };
+    saveResult(REAL_WINDOW ? "panels-window" : "panels", summary);
+    for (const panel of results) {
+      console.log(
+        "[perf] 面板 " + panel.label + "：占位 " + panel.firstPlaceholderMs + "ms 首次 " + panel.firstOpenMs +
+          "ms 重复中位数 " + panel.repeatMedianMs + "ms 全部 " + JSON.stringify(panel.runs.map((r) => round1(r.insertMs))),
+      );
+    }
+
+    /**
+     * 预算 §1.2 #6。
+     *
+     * 两组都断言，不挑对自己有利的那一组：
+     * - 重复打开（切换）用目标值 16ms —— 这一组现在稳定达标；
+     * - **首次打开用阻塞阈值 50ms** —— 这一组现在不达标（实测 300ms 档），
+     *   置 HIBOT_PERF_GATE=1 时它就应该红。测量脚本不负责让红变绿，
+     *   要绿得先把那 300ms 查清（报告 §4.2 / §9 建议 1）。
+     */
+    for (const panel of results) {
+      budget(panel.repeatWorstMs, 16, "面板 " + panel.label + " 重复打开最坏值");
+      if (panel.firstOpenMs !== null) {
+        budget(panel.firstOpenMs, 50, "面板 " + panel.label + " 首次打开（阻塞阈值）");
+      }
+    }
+  } finally {
+    await app.close().catch(() => undefined);
+    cleanup(home);
+  }
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// 4. 数据库检索（不跑 Electron）
+// ────────────────────────────────────────────────────────────────────────────
+
+/** 只描述本 spec 用到的那部分 store 接口；不引 @hibot/store 的类型是为了不把 e2e 绑进包编译 */
+interface StoreModule {
+  openDb(path: string): BenchDb;
+  migrate(db: BenchDb, dir: string): { to: number };
+  defaultMigrationsDir(): string;
+  createMessagesRepo(db: BenchDb): {
+    search(input: { agentId: string; query: string; limit: number }): unknown[];
+    listBySessionPage(
+      sessionId: string,
+      options: { beforeSeq?: number; limit: number },
+    ): { messages: unknown[]; hasMore: boolean };
+    listBySession(sessionId: string, limit?: number, beforeSeq?: number): unknown[];
+    get(id: string): unknown;
+  };
+}
+interface BenchDb {
+  exec(sql: string): void;
+  prepare(sql: string): { run(...params: Array<string | number | null>): unknown };
+  close(): void;
+}
+
+/**
+ * 10 万条消息的种子数据。
+ *
+ * 形状按真实使用：1 个 Bot、20 个会话、每个会话 5000 条、每条 1 个 text 片段，
+ * 正文 100-160 个汉字（两条短句拼起来）。每 1000 条埋一处命中词，
+ * 所以"能搜到"的查询命中约 100 条、"搜不到"的查询要扫完 10 万行（最坏情况）。
+ *
+ * 灌数据直接写 SQL、包在一个事务里：走 repo.append 是每条一个事务 + 一次
+ * UPDATE sessions，灌 10 万条要几分钟，而那不是被测对象（被测的是读）。
+ * 这条捷径在报告里写明。
+ */
+function seed(db: BenchDb): { agentId: string; sessionIds: string[]; messageIds: string[] } {
+  const agentId = "agent-perf";
+  const now = Date.now();
+  const sessionIds: string[] = [];
+  const messageIds: string[] = [];
+  const bodies = [
+    "把迁移拆成两个文件更稳，先加列再加约束，回滚时只掉一版。",
+    "这条链路里最容易出错的是大小写，Windows 路径和 URL 编码都要过一遍。",
+    "如果宿主先挂，窗口会连不上，用户看到的是离线条而不是崩掉。",
+    "流式输出时不要把整个列表重渲染，settled 的消息要冻住。",
+    "审批卡片的默认焦点不能落在危险按钮上，否则回车就批了。",
+    "数据库迁移失败要整体回滚，带着半套 schema 启动比启动失败更糟。",
+    "索引覆盖不到 LIKE 前缀通配，这条路只能扫表，后面要上 FTS5。",
+    "托盘常驻之后，关窗口不再等于退出应用，这一点要在设置里说清。",
+  ];
+
+  db.exec("BEGIN");
+  try {
+    for (let sessionIndex = 0; sessionIndex < 20; sessionIndex += 1) {
+      const sessionId = "sess-perf-" + String(sessionIndex);
+      sessionIds.push(sessionId);
+      db.prepare(
+        "INSERT INTO sessions (id, agent_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      ).run(sessionId, agentId, "压测会话 " + String(sessionIndex), now, now);
+      db.prepare(
+        "INSERT INTO session_participants (session_id, agent_id, joined_at) VALUES (?, ?, ?)",
+      ).run(sessionId, agentId, now);
+    }
+
+    const insertMessage = db.prepare(
+      "INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, created_at, completed_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)",
+    );
+    const insertPart = db.prepare(
+      "INSERT INTO message_parts (id, message_id, kind, ordinal, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+
+    let counter = 0;
+    for (const sessionId of sessionIds) {
+      for (let seq = 1; seq <= 5_000; seq += 1) {
+        const messageId = "msg-perf-" + String(counter);
+        messageIds.push(messageId);
+        const role = seq % 2 === 0 ? "assistant" : "user";
+        const at = now + counter;
+        insertMessage.run(
+          messageId,
+          sessionId,
+          role,
+          seq,
+          role === "assistant" ? agentId : null,
+          at,
+          role === "assistant" ? at : null,
+        );
+        const first = bodies[counter % bodies.length]!;
+        const second = bodies[(counter + 3) % bodies.length]!;
+        // 每 1000 条埋一处命中词：查询要能"搜到"才像真的在搜，全命中或全不中都不真实
+        const marker = counter % 1000 === 7 ? "数据库迁移失败的那次，日志里有完整堆栈。" : "";
+        insertPart.run(
+          "part-" + messageId,
+          messageId,
+          "text",
+          1,
+          first + second + marker,
+          at,
+        );
+        counter += 1;
+      }
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return { agentId, sessionIds, messageIds };
+}
+
+function timeRuns(fn: () => void, runs: number): number[] {
+  const times: number[] = [];
+  for (let index = 0; index < runs; index += 1) {
+    const started = performance.now();
+    fn();
+    times.push(performance.now() - started);
+  }
+  return times;
+}
+
+test("数据库检索：10 万消息下的搜索与分页（不跑 Electron）", async () => {
+  test.setTimeout(600_000);
+  const store = (await import("../packages/store/dist/index.mjs")) as unknown as StoreModule;
+  const home = mkdtempSync(join(tmpdir(), "hibot-perf-db-"));
+  const dbPath = join(home, "perf.db");
+  const db = store.openDb(dbPath);
+  try {
+    const migrated = store.migrate(db, store.defaultMigrationsDir());
+    const seeded = seed(db);
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const seedResult = { messages: 100_000, parts: 100_000, sessions: 20, migratedTo: migrated.to };
+
+    const messages = store.createMessagesRepo(db);
+    /**
+     * 三个查询各有各的用途，不能只报一个数：
+     * - hitQuery 会命中约 1.26 万条（正文语料里本来就有"数据库迁移"这个词），
+     *   而 search 是 GROUP BY 后再 ORDER BY，LIMIT 20 并不能让它少分组；
+     * - narrowQuery 只命中埋点那 100 条，用来区分"扫表成本"与"分组成本"；
+     * - missQuery 一条都不命中，是最坏情况（一定要扫完 10 万行）。
+     */
+    const hitQuery = "数据库迁移";
+    const narrowQuery = "日志里有完整堆栈";
+    const missQuery = "这句话在库里根本不存在";
+
+    const searchHit = timeRuns(() => messages.search({ agentId: seeded.agentId, query: hitQuery, limit: 20 }), 6);
+    const searchNarrow = timeRuns(() => messages.search({ agentId: seeded.agentId, query: narrowQuery, limit: 20 }), 6);
+    const searchMiss = timeRuns(() => messages.search({ agentId: seeded.agentId, query: missQuery, limit: 20 }), 6);
+    const firstPage = timeRuns(
+      () => messages.listBySessionPage(seeded.sessionIds[10]!, { limit: 50 }),
+      20,
+    );
+    const deepPage = timeRuns(
+      () => messages.listBySessionPage(seeded.sessionIds[10]!, { beforeSeq: 2_500, limit: 50 }),
+      20,
+    );
+    const contextPage = timeRuns(() => messages.listBySession(seeded.sessionIds[10]!, 100), 20);
+    const byId = timeRuns(() => messages.get(seeded.messageIds[55_555]!), 20);
+    const hits = messages.search({ agentId: seeded.agentId, query: hitQuery, limit: 20 }) as unknown[];
+    const sizeMb = round1(statSync(dbPath).size / 1024 / 1024);
+    // 命中面到底多大：把 limit 顶到上限 50 只能看到 50 条，这里用 limit 1 的耗时差反推不准，
+    // 所以直接数一遍（只用于写报告，不进计时）
+    const matchCount = (db.prepare("SELECT COUNT(*) AS n FROM message_parts WHERE kind = 'text' AND content LIKE ?").get("%数据库迁移%") as { n: number }).n;
+
+    const result = {
+      machine: machine(),
+      seed: seedResult,
+      dbSizeMb: sizeMb,
+      what: "服务端 repo 的直接调用（不跑 Electron、不过 HTTP）",
+      search: {
+        hitQuery,
+        hitRows: hits.length,
+        hitMs: searchHit.map(round1),
+        hitMedianMs: round1(median(searchHit.slice(1))),
+        hitWorstMs: round1(Math.max(...searchHit)),
+        matchCountForHitQuery: matchCount,
+        narrowQuery,
+        narrowMs: searchNarrow.map(round1),
+        narrowMedianMs: round1(median(searchNarrow.slice(1))),
+        narrowWorstMs: round1(Math.max(...searchNarrow)),
+        missQuery,
+        missMs: searchMiss.map(round1),
+        missMedianMs: round1(median(searchMiss.slice(1))),
+        missWorstMs: round1(Math.max(...searchMiss)),
+      },
+      page: {
+        firstPageMs: firstPage.map(round1),
+        firstPageMedianMs: round1(median(firstPage)),
+        deepPageMedianMs: round1(median(deepPage)),
+        contextPageMedianMs: round1(median(contextPage)),
+        byIdMedianMs: round1(median(byId)),
+        worstPageMs: round1(Math.max(...firstPage, ...deepPage)),
+      },
+    };
+    saveResult("db", result);
+    console.log(
+      "[perf] 数据库：宽命中(" + String(matchCount) + "条) 中位数 " + result.search.hitMedianMs +
+        "ms／窄命中 中位数 " + result.search.narrowMedianMs +
+        "ms／不命中 中位数 " + result.search.missMedianMs + "ms（最坏 " + result.search.missWorstMs +
+        "ms）／按 seq 取一页 中位数 " + result.page.firstPageMedianMs + "ms／库 " + sizeMb + "MB",
+    );
+
+    // 预算：搜索 < 300ms、按 seq 取一页 < 5ms
+    budget(result.search.hitWorstMs, 300, "10 万消息搜索（宽命中）");
+    budget(result.search.narrowWorstMs, 300, "10 万消息搜索（窄命中）");
+    budget(result.search.missWorstMs, 300, "10 万消息搜索（不命中）");
+    budget(result.page.worstPageMs, 5, "按 seq 取一页");
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // 关不掉也让清理照常进行
+    }
+    cleanup(home);
+  }
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// 5. 纯函数：虚拟窗口在 10k 行上的每帧成本
+// ────────────────────────────────────────────────────────────────────────────
+
+test("纯函数：虚拟窗口 10k 行的每帧计算成本", async () => {
+  test.setTimeout(120_000);
+  const virtualWindow = (await import("../apps/desktop/src/renderer/src/lib/virtual-window.ts")) as {
+    computeWindow(input: {
+      total: number;
+      heights: readonly number[];
+      scrollTop: number;
+      viewportHeight: number;
+      overscan: number;
+    }): { start: number; end: number; paddingTop: number; paddingBottom: number };
+    prefixHeights(heights: readonly number[], total: number): number[];
+    DEFAULT_ROW_HEIGHT: number;
+  };
+  const total = 10_000;
+  const heights = Array.from({ length: total }, (_, index) => 100 + (index % 7) * 12);
+  const times = timeRuns(
+    () => virtualWindow.computeWindow({ total, heights, scrollTop: 400_000, viewportHeight: 800, overscan: 6 }),
+    300,
+  );
+  const result = {
+    machine: machine(),
+    total,
+    overscan: 6,
+    runs: times.length,
+    medianMs: round1(median(times) * 1000) / 1000,
+    p95Ms: round1(percentile(times, 0.95) * 1000) / 1000,
+    worstMs: round1(Math.max(...times) * 1000) / 1000,
+  };
+  saveResult("virtual-window", result);
+  console.log("[perf] computeWindow 10k 行：中位数 " + result.medianMs + "ms，p95 " + result.p95Ms + "ms，最坏 " + result.worstMs + "ms");
+  // 一帧预算 16.7ms 的一大块：这里只占很小一部分才谈得上"滚动不卡"
+  budget(result.p95Ms, 2, "computeWindow 10k 行 p95");
+});
