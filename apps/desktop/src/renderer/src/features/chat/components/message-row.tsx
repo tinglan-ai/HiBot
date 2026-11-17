@@ -21,6 +21,62 @@ function clockOf(ts: number): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+
+/**
+ * 连发判定的时间窗。
+ *
+ * 5 分钟是"一次对话"的直觉长度：发完一句话想补一句，通常都在几分钟内；
+ * 隔了半小时的两句话，用户在时间线上期待看到新的一段（所以要把名字和头像放回来）。
+ */
+const GROUP_WINDOW_MS = 5 * MINUTE;
+
+/** 本地零点：日期分隔按日历日划，不是按 24 小时（23:50 与次日 00:10 是两天） */
+function startOfLocalDay(ts: number): number {
+  const date = new Date(ts);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
+/**
+ * 日期分隔的文案：今天 / 昨天 / 2026-11-16。
+ *
+ * 两天以外直接给绝对日期，不用"3 天前"：翻历史时用户找的是"16 号那天聊了什么"，
+ * 相对时间越久越没法在时间线上定位。补零成 ISO 形式是为了竖着扫一列时不长短不一。
+ */
+function dayLabelOf(ts: number, now: number): string {
+  // 两个本地零点相减再四舍五入：夏令时地区某些日子是 23 或 25 小时，整除会算错一天
+  const days = Math.round((startOfLocalDay(now) - startOfLocalDay(ts)) / DAY);
+  if (days === 0) return "今天";
+  if (days === 1) return "昨天";
+  const date = new Date(ts);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * 这一条是不是上一条的"续说"。
+ *
+ * 三个条件缺一不可：
+ * - 同角色：用户与 Bot 两侧的排版本来就是反的，混在一组里会让对齐跳来跳去；
+ * - 同作者：群聊里两个 Bot 接连发言必须显式分开——这是分组存在的核心价值，
+ *   否则整屏都是没有署名的正文，用户只能靠语气猜谁在说；
+ * - 时间挨得近：隔了半小时还说"同一个人连发"就是骗人。
+ *
+ * 时间差为负（时钟回拨、历史数据乱序）也算连发：它们是相邻的两条，
+ * 与"谁先说的"无关，紧排总比凭空多一段间隔更像那件事。
+ */
+function isContinuation(prev: MessageView | null | undefined, message: MessageView): boolean {
+  if (prev === null || prev === undefined) return false;
+  return (
+    prev.role === message.role &&
+    prev.authorAgentId === message.authorAgentId &&
+    message.createdAt - prev.createdAt < GROUP_WINDOW_MS
+  );
+}
+
 /** 按码点数，不按 UTF-16 长度：emoji 与生僻字占两个 code unit，按 length 算会凭空多一倍 */
 function codePointCount(text: string): number {
   return Array.from(text).length;
@@ -46,6 +102,7 @@ export function MessageRow({
   author,
   posInSet,
   setSize,
+  prev = null,
 }: {
   message: MessageView;
   streaming: boolean;
@@ -106,10 +163,27 @@ export function MessageRow({
     setCopyFeedback({ ok: await copyText(text) });
   };
 
+  /** 紧排：同一作者紧接着又说话，头像与名字都不重复出现 */
+  const continues = isContinuation(prev, message);
+  /**
+   * 日期分隔挂在**这一行的盒子里**，不是独立的一行。
+   *
+   * 虚拟滚动按"测到的一行高度"推进，凭空多一个 li 就要在模型里多认一种行，
+   * 而它只属于紧跟着的那条消息——放进行盒子，高度被一起量到，滚动模型一个字都不用改。
+   */
+  const newDay = prev === null || prev === undefined || startOfLocalDay(prev.createdAt) !== startOfLocalDay(message.createdAt);
+  const divider =
+    newDay === false ? null : (
+      <div className="msg__day" data-testid="day-divider">
+        <span className="msg__day-text">{dayLabelOf(message.createdAt, Date.now())}</span>
+      </div>
+    );
+
   // 系统提示不是谁说的话：居中的浅色一行，不能显示"你/角色"标签
   if (message.role === "system") {
     return (
       <li className="msg msg--system" {...vrow}>
+        {divider}
         <div className="msg__system" data-testid="system-notice">
           {text}
         </div>
@@ -159,20 +233,32 @@ export function MessageRow({
   }
 
   return (
-    <li className={`msg msg--${isUser ? "user" : "bot"}`} {...vrow}>
+    <li className={`msg msg--${isUser ? "user" : "bot"}${continues ? " msg--cont" : ""}`} {...vrow}>
+      {divider}
       {isUser ? null : (
         <div className="msg__avatar">
-          {/* 旧历史没有 authorAgentId：留空这一列保持对齐，不摆一个假头像 */}
-          {author === null ? null : <BotAvatar agent={author} size={28} />}
+          {/*
+            旧历史没有 authorAgentId：留空这一列保持对齐，不摆一个假头像。
+            连发的后续行也不重复头像——同一张脸连着出现三次，只会让消息流更吵。
+            这一列本身留着（grid 的第一列宽度是它撑的），否则正文会蹿到头像下面去。
+          */}
+          {author === null || continues ? null : <BotAvatar agent={author} size={28} />}
         </div>
       )}
       <div className="msg__content">
         <div className="msg__head">
           {/*
-            署名每条都可见，不藏进悬停：群聊里"这句是谁说的"是分开两条回复的唯一依据，
-            藏起来等于让用户靠语气猜（group.spec 也断言 .msg__role 里有名字）。
+            署名的出现规则：它属于"一段"的第一条，不是每一条。
+
+            在一段的开头，署名必须可见、不藏进悬停——群聊里"这句是谁说的"是分开两条回复的
+            唯一依据，藏起来等于让用户靠语气猜（group.spec 也断言 .msg__role 里有名字）。
+            连发的后续行则整块省掉：重复的名字占着同一列却说不出新信息。
+            时间反过来：同一段里只在悬停时出现（见 message-row.css 的 .msg--cont .msg__time），
+            它还在 DOM 里、读屏仍然念得到，只是不占视觉。
           */}
-          <span className="msg__role">{isUser ? "你" : author === null ? botName : author.name}</span>
+          {continues ? null : (
+            <span className="msg__role">{isUser ? "你" : author === null ? botName : author.name}</span>
+          )}
           <time className="msg__time" dateTime={new Date(message.createdAt).toISOString()}>
             {clockOf(message.createdAt)}
           </time>
@@ -197,7 +283,7 @@ export function MessageRow({
             data-testid="msg-fold"
             // 读屏要知道这团文字现在是展开还是收起的，不能只靠按钮文案里的动词
             aria-expanded={expanded}
-            onClick={() => setExpanded((prev) => !prev)}
+            onClick={() => setExpanded((open) => !open)}
           >
             {expanded ? "收起" : `展开全文（共 ${totalChars} 字）`}
           </button>
