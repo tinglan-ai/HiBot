@@ -60,3 +60,29 @@
 .system .settings__status {
   margin: var(--space-2) 0 0;
 }
+
+/* ---------- 数据（导出 / 导入） ---------- */
+/*
+ * 单独一段并拉一条分隔线：上面是"应用怎么活着"，这里是"我的东西怎么拿走"。
+ * 四个按钮横排会挤（中文标签都不短），所以允许换行而不是压缩字号。
+ */
+.system__data {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+
+.system__data-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* 说明里那句"包里没有任何密钥"要能被一眼看到：它决定用户敢不敢把包发给别人 */
+.system__data strong {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}

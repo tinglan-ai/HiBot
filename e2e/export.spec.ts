@@ -1,0 +1,312 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
+import { electronArgs } from "./launch.js";
+
+/**
+ * 导出 / 导入的真机验收（M3「可靠」：数据是我的，能拿走）。
+ *
+ * 这里验的不是"按钮能点"，而是三件只能靠真进程说清的事：
+ * 1. 配了网关之后导出的 JSON 里**没有密钥**（连尾号都没有）——包会被拷走、发出去；
+ * 2. 导入是合并不是覆盖——同名 Bot 被跳过，用户原来的人格一个字都不变；
+ * 3. 坏包被拒之后库里行数一条都没变（用两次导出的 counts 对比）。
+ *
+ * 保存框 / 打开框在主进程里被替换成固定路径：无头环境里没人去点系统对话框，
+ * 而我们要验的是"点完按钮这件事真的发生了"，不是对话框长什么样。
+ */
+
+function cleanup(home: string): void {
+  try {
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    // Windows 上退出后可能还被占用，交给系统清理
+  }
+}
+
+async function launch(home: string): Promise<{ app: ElectronApplication; win: Page }> {
+  const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
+  const app = await electron.launch({
+    args: electronArgs(home),
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+  const win = await app.firstWindow();
+  await win.waitForLoadState("domcontentloaded");
+  await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+  return { app, win };
+}
+
+/** 打开设置并等「数据」小节出现（它是 SystemSection 的一部分） */
+async function openSettings(win: Page): Promise<void> {
+  await win.locator("[data-testid=open-settings]").click();
+  await expect(win.locator("[data-testid=settings-panel]")).toBeVisible({ timeout: 15_000 });
+  await expect(win.locator("[data-testid=settings-export-full]")).toBeVisible({ timeout: 10_000 });
+}
+
+/**
+ * 把主进程的保存框/打开框换掉。
+ *
+ * Playwright 的 app.evaluate 拿到的是主进程里的 electron 模块本身，
+ * 改它的方法就是改真实调用点——比在任何地方塞测试开关干净。
+ */
+async function stubSaveDialog(app: ElectronApplication, filePath: string): Promise<void> {
+  await app.evaluate(async ({ dialog }, target) => {
+    dialog.showSaveDialog = (async () => ({ canceled: false, filePath: target })) as typeof dialog.showSaveDialog;
+  }, filePath);
+}
+
+async function stubOpenDialog(app: ElectronApplication, filePath: string): Promise<void> {
+  await app.evaluate(async ({ dialog }, target) => {
+    dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [target] })) as typeof dialog.showOpenDialog;
+  }, filePath);
+}
+
+/** 手工构造一个导出包：导入侧只依赖格式，不依赖它是不是我们导出来的 */
+function handcraftedBundle(): unknown {
+  return {
+    meta: {
+      formatVersion: 1,
+      scope: "full",
+      exportedAt: 1_700_000_000_000,
+      appVersion: "0.1.0",
+      counts: { bots: 2, sessions: 1, messages: 2 },
+    },
+    // 包里可以有网关地址，但没有密钥：导入端不写配置
+    providers: [{ name: "默认网关", baseURL: "https://gw.example.com/v1", model: "test-model", isDefault: true }],
+    bots: [
+      // 与现有默认 Bot 同名：导入必须跳过它，不许改它的人格
+      {
+        name: "HiBot",
+        emoji: "🤖",
+        avatar: null,
+        persona: "被篡改的人格（不该出现在库里）",
+        model: null,
+        providerName: null,
+        tier: "full",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        name: "小周",
+        emoji: "🛠",
+        avatar: null,
+        persona: "你是后端工程师。",
+        model: null,
+        providerName: "默认网关",
+        tier: "readonly",
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    ],
+    ui: null,
+    sessions: [
+      {
+        id: "s-from-bundle",
+        botName: "HiBot",
+        title: "包里的旧对话",
+        createdAt: 3,
+        updatedAt: 3,
+        participants: ["HiBot"],
+      },
+    ],
+    messages: [
+      {
+        id: "m-from-bundle-1",
+        sessionId: "s-from-bundle",
+        role: "user",
+        seq: 1,
+        authorBotName: null,
+        createdAt: 4,
+        completedAt: null,
+        parts: [{ kind: "text", ordinal: 1, content: "这条来自导出包", createdAt: 4 }],
+      },
+      {
+        id: "m-from-bundle-2",
+        sessionId: "s-from-bundle",
+        role: "assistant",
+        seq: 2,
+        authorBotName: "HiBot",
+        createdAt: 5,
+        completedAt: 5,
+        parts: [{ kind: "text", ordinal: 1, content: "包里的回复", createdAt: 5 }],
+      },
+    ],
+    taskRuns: [],
+    approvals: [],
+    audit: [],
+    usage: [],
+  };
+}
+
+test("导出全部：JSON 里没有任何密钥，格式版本是 1", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-export-secret-"));
+  const target = join(home, "export.json");
+  let app: ElectronApplication | null = null;
+  try {
+    const launched = await launch(home);
+    app = launched.app;
+    const { win } = launched;
+
+    // 配一个网关：导出包里只要出现密钥（哪怕尾号），这条用例就该红
+    const saved = await win.evaluate(
+      async (input) => {
+        const res = await fetch(`${window.hibot.origin}/v1/settings/model`, {
+          method: "PUT",
+          headers: { authorization: `Bearer ${window.hibot.token}`, "content-type": "application/json" },
+          body: JSON.stringify(input),
+        });
+        return res.status;
+      },
+      { baseURL: "https://gw.example.com/v1", model: "test-model", apiKey: "sk-e2e-should-not-leak-9876" },
+    );
+    expect(saved).toBe(200);
+
+    // 说一句话，让导出包里有会话与消息（空库的包证明不了什么）
+    await win.locator("[data-testid=composer]").fill("导出的第一条");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await expect(win.locator("[data-testid=bot-text]").first()).toContainText("导出的第一条", { timeout: 20_000 });
+
+    await openSettings(win);
+    // 界面上必须自己把"没有密钥"说出来：不说的话用户不敢把包发给别人
+    await expect(win.locator("[data-testid=settings-system]")).toContainText("没有任何密钥");
+
+    await stubSaveDialog(app, target);
+    await win.locator("[data-testid=settings-export-full]").click();
+    await expect.poll(() => existsSync(target), { timeout: 20_000 }).toBe(true);
+
+    const text = readFileSync(target, "utf8");
+    for (const needle of ["apiKey", "keyId", "keyTail", "sk-", "9876"]) {
+      expect(text, `导出包里不该出现 ${needle}`).not.toContain(needle);
+    }
+    const bundle = JSON.parse(text) as {
+      meta: { formatVersion: number; scope: string; counts: Record<string, number> };
+      providers: Array<Record<string, unknown>>;
+      bots: Array<{ name: string }>;
+      sessions: unknown[];
+      messages: unknown[];
+    };
+    expect(bundle.meta.formatVersion).toBe(1);
+    expect(bundle.meta.scope).toBe("full");
+    // 网关地址与模型名要在（换台电脑照着它重配），但只有这三样
+    expect(bundle.providers[0]).toEqual({
+      name: "默认网关",
+      baseURL: "https://gw.example.com/v1",
+      model: "test-model",
+      isDefault: true,
+    });
+    expect(bundle.bots.some((bot) => bot.name === "HiBot")).toBe(true);
+    expect(bundle.messages.length).toBeGreaterThan(0);
+    expect(bundle.meta.counts["messages"]).toBe(bundle.messages.length);
+
+    // 审计 CSV 也走同一条通道：只有表头也算导出了（这张库这次没调过工具）
+    const csvTarget = join(home, "audit.csv");
+    await stubSaveDialog(app, csvTarget);
+    await win.locator("[data-testid=settings-export-audit]").click();
+    await expect.poll(() => existsSync(csvTarget), { timeout: 20_000 }).toBe(true);
+    const csv = readFileSync(csvTarget, "utf8");
+    expect(csv.replace(/^\uFEFF/u, "").split("\r\n")[0]).toBe("时间,Bot,工具,判定,结论,规则,耗时(ms),参数预览");
+    expect(csv).not.toContain("args_raw");
+  } finally {
+    await app?.close().catch(() => {});
+    cleanup(home);
+  }
+});
+
+test("导入：同名 Bot 跳过且人格不变，包里的对话照样进来", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-export-import-"));
+  const bundlePath = join(home, "incoming.json");
+  writeFileSync(bundlePath, JSON.stringify(handcraftedBundle()), "utf8");
+  let app: ElectronApplication | null = null;
+  try {
+    const launched = await launch(home);
+    app = launched.app;
+    const { win } = launched;
+
+    await openSettings(win);
+    await stubOpenDialog(app, bundlePath);
+    await win.locator("[data-testid=settings-import]").click();
+
+    // 确认层必须先说清"合并、不删、同名跳过"，再让用户点
+    await expect(win.locator("[data-testid=import-confirm]")).toBeVisible({ timeout: 10_000 });
+    await expect(win.locator("[data-testid=import-confirm]")).toContainText("合并");
+    await expect(win.locator("[data-testid=import-confirm]")).toContainText("同名 Bot 会跳过");
+    await expect(win.locator("[data-testid=import-confirm]")).toContainText("2 个 Bot");
+
+    await win.locator("[data-testid=import-confirm-ok]").click();
+    await expect(win.locator("[data-testid=import-confirm]")).toHaveCount(0, { timeout: 20_000 });
+    await expect(win.locator("[data-testid=settings-data-status]")).toContainText("同名 Bot", { timeout: 20_000 });
+    await expect(win.locator("[data-testid=settings-data-status]")).toContainText("1 个 Bot");
+
+    // 现有默认 Bot 的人格一个字都没改（这是硬约束：导入永远不覆盖）
+    const agents = await win.evaluate(async () => {
+      const res = await fetch(`${window.hibot.origin}/v1/agents`, {
+        headers: { authorization: `Bearer ${window.hibot.token}` },
+      });
+      return (await res.json()) as { agents: Array<{ name: string; persona: string; tier: string }> };
+    });
+    const hibot = agents.agents.find((agent) => agent.name === "HiBot");
+    expect(hibot?.persona ?? "").not.toContain("被篡改");
+    expect(hibot?.tier).toBe("workspace");
+    // 包里那只新 Bot 进来了，档位与人格照包里的写
+    const zhou = agents.agents.find((agent) => agent.name === "小周");
+    expect(zhou?.persona).toBe("你是后端工程师。");
+    expect(zhou?.tier).toBe("readonly");
+
+    // 同名 Bot 的会话照样导进来了：迁移数据时不该丢对话
+    const titles = await win.evaluate(async () => {
+      const res = await fetch(`${window.hibot.origin}/v1/sessions`, {
+        headers: { authorization: `Bearer ${window.hibot.token}` },
+      });
+      const body = (await res.json()) as { sessions: Array<{ title: string | null }> };
+      return body.sessions.map((session) => session.title);
+    });
+    expect(titles).toContain("包里的旧对话");
+  } finally {
+    await app?.close().catch(() => {});
+    cleanup(home);
+  }
+});
+
+test("导入坏 JSON：400 且库里的行数一条都没变", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-export-broken-"));
+  let app: ElectronApplication | null = null;
+  try {
+    const launched = await launch(home);
+    app = launched.app;
+    const { win } = launched;
+
+    await win.locator("[data-testid=composer]").fill("先留一条消息");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await expect(win.locator("[data-testid=bot-text]").first()).toContainText("先留一条消息", { timeout: 20_000 });
+
+    const countsOf = async (): Promise<Record<string, number>> =>
+      await win.evaluate(async () => {
+        const res = await fetch(`${window.hibot.origin}/v1/export?scope=full`, {
+          headers: { authorization: `${window.hibot.token}` },
+        });
+        const body = (await res.json()) as { meta: { counts: Record<string, number> } };
+        return body.meta.counts;
+      });
+
+    const before = await countsOf();
+    expect(before["messages"]).toBeGreaterThan(0);
+
+    const rejected = await win.evaluate(async () => {
+      const res = await fetch(`${window.hibot.origin}/v1/import`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${window.hibot.token}`, "content-type": "application/json" },
+        body: "{ 这不是 json",
+      });
+      const body = (await res.json()) as { detail: string };
+      return { status: res.status, detail: body.detail };
+    });
+    expect(rejected.status).toBe(400);
+    expect(rejected.detail).toContain("JSON");
+
+    // 两份导出的 counts 完全一致：坏包没有在库里留下任何东西
+    expect(await countsOf()).toEqual(before);
+  } finally {
+    await app?.close().catch(() => {});
+    cleanup(home);
+  }
+});

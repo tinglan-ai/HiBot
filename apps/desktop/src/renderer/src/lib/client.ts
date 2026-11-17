@@ -9,6 +9,7 @@ import {
   type DomainEvent,
   type GrantSummary,
   type HealthResponse,
+  type ImportResult,
   type ModelSettings,
   type ModelTestResult,
   type PermissionSettings,
@@ -75,6 +76,22 @@ export interface HibotClient {
   searchMessages(query: string, agentId: string, limit?: number): Promise<SearchHit[]>;
   /** 导出为 Markdown 文本。不直接落盘：落哪由外壳弹保存框决定 */
   exportSession(sessionId: string): Promise<string>;
+  /**
+   * 导出整台机器（full）或只有配置（config），返回 JSON 文本。
+   *
+   * 不落盘：和单会话导出一样，路径由外壳的保存框决定。
+   * 包里没有任何密钥——这不是为了"轻"，是因为它会被拷到别的机器、发给别人。
+   */
+  exportBundle(scope: "full" | "config"): Promise<string>;
+  /**
+   * 导入一个导出包（原样的 JSON 文本，不在这里再 stringify 一遍）。
+   *
+   * 合并、不覆盖：同名 Bot 跳过，会话/消息 id 冲突时新建 id，一条现有数据都不删。
+   * 宿主那边整段在一个事务里，失败就整体回滚——返回 400 时库里什么都没变。
+   */
+  importBundle(json: string): Promise<ImportResult>;
+  /** 审计 CSV 文本。只含脱敏后的参数预览，不带完整参数 */
+  exportAuditCsv(): Promise<string>;
   /** 任务中心：按状态取任务（active/done/all），面板与徽标共用 */
   listTasks(status?: "active" | "done" | "all", limit?: number): Promise<TaskSummary[]>;
   /** 单条任务详情；列表轮询之外的点开刷新用 */
@@ -271,6 +288,21 @@ function safeJson(text: string): unknown {
 }
 
 /**
+ * 渲染器里默认的客户端。
+ *
+ * 为什么要这么一个函数：设置面板里「数据」那一块拿不到 App 里那个 client
+ * （面板的 props 不归这条支线改），而 window.hibot 上已经有 origin/token。
+ * 组件测试是直接调用组件函数（Node 里没有 window），这时返回 null，
+ * 「数据」整块退化成禁用加一句说明，而不是让整个设置面板渲染失败。
+ */
+export function currentClient(): HibotClient | null {
+  if (typeof window === "undefined") return null;
+  const hibot = window.hibot;
+  if (typeof hibot?.origin !== "string" || typeof hibot.token !== "string") return null;
+  return createClient(hibot.origin, hibot.token);
+}
+
+/**
  * 头像图片地址。
  *
  * 不把 origin 当参数传：渲染器里到处都是组件，多传一层就多一个传错的机会；
@@ -296,24 +328,37 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 宿主回的错误说明。
+ *
+ * 导出/导入这类接口会回 RFC 9457 的 detail（"这个文件不是合法的 JSON"这种能直接给用户看的话），
+ * 直接甩 HTTP 500 等于什么都没说。
+ */
+async function failureDetail(res: Response): Promise<string> {
+  const body = await res.text();
+  try {
+    // as: 只读一个可选字段，读不到就退回原文；不属于形状检查逃逸
+    return (JSON.parse(body) as { detail?: string }).detail ?? body;
+  } catch {
+    return body;
+  }
+}
+
 export function createClient(origin: string, token: string): HibotClient {
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
 
   async function json<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(`${origin}${path}`, { ...init, headers: { ...headers, ...init?.headers } });
-    if (!res.ok) {
-      const body = await res.text();
-      let detail = body;
-      try {
-        // as: 只读一个可选字段，读不到就退回原文；不属于形状检查逃逸
-        detail = (JSON.parse(body) as { detail?: string }).detail ?? body;
-      } catch {
-        /* keep raw */
-      }
-      throw new ApiError(detail || `HTTP ${res.status}`, res.status);
-    }
+    if (!res.ok) throw new ApiError((await failureDetail(res)) || `HTTP ${res.status}`, res.status);
     // as: 响应形状由 @hibot/protocol 的 schema 定义，这里的 T 是调用方按契约给的
     return (await res.json()) as T;
+  }
+
+  /** 纯文本应答（导出包 JSON / 审计 CSV）。错误仍然走同一条 detail 读取 */
+  async function plainText(path: string): Promise<string> {
+    const res = await fetch(`${origin}${path}`, { headers });
+    if (!res.ok) throw new ApiError((await failureDetail(res)) || `HTTP ${res.status}`, res.status);
+    return await res.text();
   }
 
   return {
@@ -471,6 +516,15 @@ export function createClient(origin: string, token: string): HibotClient {
       if (!res.ok) throw new Error(`导出失败：HTTP ${res.status}`);
       return await res.text();
     },
+
+    exportBundle: (scope) => plainText(`/v1/export?scope=${scope}`),
+
+    async importBundle(payload) {
+      // body 直接给原文件文本：宿主按"外部文件"解析它，多一次 stringify 只会多一处会猜的地方
+      return await json<ImportResult>("/v1/import", { method: "POST", body: payload });
+    },
+
+    exportAuditCsv: () => plainText("/v1/audit.csv"),
 
     async createSession(agentId, title, participantIds) {
       const r = await json<{ session: SessionSummary }>("/v1/sessions", {

@@ -1,0 +1,388 @@
+import type { ExportBot, ExportMessage, ExportSession } from "@hibot/protocol";
+import { allRows, type Db } from "./db.js";
+import { newId } from "./ids.js";
+
+/**
+ * 导出 / 导入的落库侧（M3「可靠」：数据是我的，能拿走）。
+ *
+ * 为什么单独一个模块，而不是给每个 repo 加一个 import 方法：
+ * **导入必须是一个事务**——半套数据（有 Bot 没会话、有会话没消息）比一条都没导进来更糟，
+ * 用户看到的是一堆空对话，还以为原来的东西被换掉了。而各 repo 的 insert 方法自己
+ * 开 BEGIN/COMMIT（见 messages.append 的注释：调用方不能在事务里调它），
+ * 拼起来就没法整体回滚。所以这里直接用一条连接、一段事务，把需要的列写清楚。
+ *
+ * 只 INSERT，永远不 UPDATE/DELETE：导入是"合并"，不是"恢复出厂"。
+ */
+
+/**
+ * 导出用的原始快照。
+ *
+ * 列名在 SQL 里直接起成驼峰：这些行马上要变成导出包的 JSON，
+ * 再过一层 mapper 只是多一处可以写错列名的地方。
+ */
+export interface TransferSnapshot {
+  /** 含已归档的 Bot：归档不等于没发生过，用户搬走数据时它们也该在 */
+  agents: Array<{
+    id: string;
+    name: string;
+    emoji: string;
+    avatar: string | null;
+    persona: string;
+    model: string | null;
+    providerId: string | null;
+    tier: "readonly" | "workspace" | "full";
+    createdAt: number;
+    updatedAt: number;
+    archivedAt: number | null;
+  }>;
+  /** 含已删除的会话：用户说"我的数据能拿走"，删掉的那些也算他的 */
+  sessions: Array<{
+    id: string;
+    agentId: string;
+    title: string | null;
+    createdAt: number;
+    updatedAt: number;
+    archivedAt: number | null;
+  }>;
+  participants: Array<{ sessionId: string; agentId: string; joinedAt: number }>;
+  messages: Array<{
+    id: string;
+    sessionId: string;
+    role: "user" | "assistant" | "system";
+    seq: number;
+    authorAgentId: string | null;
+    createdAt: number;
+    completedAt: number | null;
+    parts: Array<{
+      kind: "text" | "reasoning" | "tool_call" | "attachment";
+      ordinal: number;
+      content: string;
+      createdAt: number;
+    }>;
+  }>;
+  approvals: Array<{
+    sessionId: string;
+    agentId: string | null;
+    toolName: string;
+    description: string;
+    reason: string;
+    argsPreview: string;
+    status: string;
+    createdAt: number;
+    decidedAt: number | null;
+  }>;
+  taskRuns: Array<{
+    sessionId: string;
+    agentId: string | null;
+    command: string;
+    status: "running" | "done" | "failed" | "killed" | "interrupted";
+    createdAt: number;
+    startedAt: number | null;
+    finishedAt: number | null;
+    exitCode: number | null;
+    outputBytes: number;
+  }>;
+  audit: Array<{
+    sessionId: string | null;
+    messageId: string | null;
+    toolName: string;
+    argsPreview: string;
+    fingerprint: string;
+    verdict: "allow" | "ask" | "deny";
+    outcome: "ok" | "error" | "denied" | "skipped";
+    ruleId: string;
+    durationMs: number | null;
+    createdAt: number;
+  }>;
+}
+
+/** 导入端真正会写的那三张表。别的表只导出不导入，理由在 host 的 transfer 路由里写 */
+export interface ImportInput {
+  /** providerId 已经由宿主按网关名换算成这台机器上的 id（换不到的为 null） */
+  bots: Array<ExportBot & { providerId: string | null }>;
+  sessions: ExportSession[];
+  messages: ExportMessage[];
+}
+
+export interface ImportOutcome {
+  /** 每张表实际写入的行数 */
+  imported: Record<string, number>;
+  skipped: Array<{ table: string; reason: string; count: number }>;
+}
+
+/** 审计行 + 从会话反查出来的 Bot 名（会话之外调用的为 null） */
+export type AuditRowWithBot = TransferSnapshot["audit"][number] & { botName: string | null };
+
+interface NameRow {
+  id: string;
+  name: string;
+}
+
+export function createTransferRepo(db: Db) {
+  return {
+    /** 一次性读出导出需要的全部行。只在用户点「导出」时调用，不做缓存 */
+    snapshot(): TransferSnapshot {
+      const participants = allRows<TransferSnapshot["participants"][number]>(
+        db,
+        `SELECT session_id AS sessionId, agent_id AS agentId, joined_at AS joinedAt
+           FROM session_participants ORDER BY joined_at ASC, agent_id ASC`,
+      );
+
+      const parts = allRows<{
+        messageId: string;
+        kind: "text" | "reasoning" | "tool_call" | "attachment";
+        ordinal: number;
+        content: string;
+        createdAt: number;
+      }>(
+        db,
+        `SELECT message_id AS messageId, kind, ordinal, content, created_at AS createdAt
+           FROM message_parts ORDER BY ordinal ASC`,
+      );
+      const partsByMessage = new Map<string, typeof parts>();
+      for (const part of parts) {
+        const list = partsByMessage.get(part.messageId);
+        if (list === undefined) partsByMessage.set(part.messageId, [part]);
+        else list.push(part);
+      }
+
+      // 消息按 (会话, seq) 排：导出包里读起来就是一段连续的对话，而不是一张乱序表
+      const messages = allRows<{
+        id: string;
+        sessionId: string;
+        role: "user" | "assistant" | "system";
+        seq: number;
+        authorAgentId: string | null;
+        createdAt: number;
+        completedAt: number | null;
+      }>(
+        db,
+        `SELECT id, session_id AS sessionId, role, seq, author_agent_id AS authorAgentId,
+                created_at AS createdAt, completed_at AS completedAt
+           FROM messages ORDER BY session_id ASC, seq ASC`,
+      ).map((message) => ({
+        ...message,
+        parts: (partsByMessage.get(message.id) ?? []).map(({ kind, ordinal, content, createdAt }) => ({
+          kind,
+          ordinal,
+          content,
+          createdAt,
+        })),
+      }));
+
+      return {
+        agents: allRows<TransferSnapshot["agents"][number]>(
+          db,
+          `SELECT id, name, emoji, avatar, persona, model, provider_id AS providerId, tier,
+                  created_at AS createdAt, updated_at AS updatedAt, deleted_at AS archivedAt
+             FROM agents ORDER BY created_at ASC, rowid ASC`,
+        ),
+        sessions: allRows<TransferSnapshot["sessions"][number]>(
+          db,
+          `SELECT id, agent_id AS agentId, title, created_at AS createdAt, updated_at AS updatedAt,
+                  deleted_at AS archivedAt
+             FROM sessions ORDER BY created_at ASC, rowid ASC`,
+        ),
+        participants,
+        messages,
+        approvals: allRows<TransferSnapshot["approvals"][number]>(
+          db,
+          `SELECT session_id AS sessionId, agent_id AS agentId, tool_name AS toolName,
+                  description, reason, args_preview AS argsPreview, status,
+                  created_at AS createdAt, decided_at AS decidedAt
+             FROM approvals ORDER BY created_at ASC, rowid ASC`,
+        ),
+        taskRuns: allRows<TransferSnapshot["taskRuns"][number]>(
+          db,
+          `SELECT session_id AS sessionId, agent_id AS agentId, command, status,
+                  created_at AS createdAt, started_at AS startedAt, finished_at AS finishedAt,
+                  exit_code AS exitCode, output_bytes AS outputBytes
+             FROM task_runs ORDER BY created_at ASC, rowid ASC`,
+        ),
+        audit: allRows<TransferSnapshot["audit"][number]>(
+          db,
+          `SELECT session_id AS sessionId, message_id AS messageId, tool_name AS toolName,
+                  args_preview AS argsPreview, fingerprint, verdict, outcome, rule_id AS ruleId,
+                  duration_ms AS durationMs, created_at AS createdAt
+             FROM tool_audit ORDER BY created_at ASC, rowid ASC`,
+        ),
+      };
+    },
+
+    /**
+     * 审计行 + 发起它的 Bot 名（审计 CSV 用）。
+     *
+     * tool_audit 自己只记 session_id：当时是谁在调工具要从会话的归属 Bot 反查。
+     * 单独一个方法而不是复用 snapshot()：导出 CSV 时没必要把全部消息读进内存。
+     */
+    auditRows(): AuditRowWithBot[] {
+      return allRows<AuditRowWithBot>(
+        db,
+        `SELECT t.session_id AS sessionId, t.message_id AS messageId, t.tool_name AS toolName,
+                t.args_preview AS argsPreview, t.fingerprint, t.verdict, t.outcome,
+                t.rule_id AS ruleId, t.duration_ms AS durationMs, t.created_at AS createdAt,
+                a.name AS botName
+           FROM tool_audit t
+           LEFT JOIN sessions s ON s.id = t.session_id
+           LEFT JOIN agents a ON a.id = s.agent_id
+          ORDER BY t.created_at ASC, t.rowid ASC`,
+      );
+    },
+
+    /**
+     * 合并导入：只加不删，同名 Bot 跳过。
+     *
+     * 全程一个事务：任何一条 INSERT 失败（约束、磁盘满）都整体回滚，
+     * 用户不会留下"一半的对话"。返回值里的每一行 skipped 都带原因，
+     * 界面要能说出"为什么我的某个 Bot 没进来"。
+     */
+    importBundle(input: ImportInput): ImportOutcome {
+      db.exec("BEGIN");
+      try {
+        // 已在用的 Bot 名字 → id。同名就不动用户现有的那只（硬约束：永不覆盖）
+        const liveById = new Map<string, NameRow>();
+        for (const row of allRows<NameRow>(db, "SELECT id, name FROM agents WHERE deleted_at IS NULL")) {
+          liveById.set(row.name, row);
+        }
+        // 已归档的同名 Bot：会话可以挂过去（历史归属比"必须是活的 Bot"更重要），但也不改它
+        const archivedByName = new Map<string, NameRow>();
+        for (const row of allRows<NameRow>(
+          db,
+          "SELECT id, name FROM agents WHERE deleted_at IS NOT NULL ORDER BY created_at ASC",
+        )) {
+          if (!archivedByName.has(row.name)) archivedByName.set(row.name, row);
+        }
+
+        const botIdByName = new Map<string, string>();
+        for (const [name, row] of liveById) botIdByName.set(name, row.id);
+
+        const imported = { bots: 0, sessions: 0, messages: 0, messageParts: 0 };
+        let skippedBots = 0;
+
+        const insertBot = db.prepare(
+          `INSERT INTO agents (id, name, emoji, avatar, persona, model, provider_id, tier, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const bot of input.bots) {
+          if (liveById.has(bot.name)) {
+            skippedBots += 1;
+            continue;
+          }
+          const id = newId();
+          insertBot.run(
+            id,
+            bot.name,
+            bot.emoji,
+            // upload: 的头像图不在包里，导入后只会变成裂图；退回 emoji 至少是完整的
+            bot.avatar !== null && bot.avatar.startsWith("preset:") ? bot.avatar : null,
+            bot.persona,
+            bot.model,
+            bot.providerId,
+            bot.tier,
+            bot.createdAt,
+            bot.updatedAt,
+          );
+          botIdByName.set(bot.name, id);
+          imported.bots += 1;
+        }
+
+        const sessionExists = db.prepare("SELECT 1 AS ok FROM sessions WHERE id = ?");
+        const insertSession = db.prepare(
+          "INSERT INTO sessions (id, agent_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        );
+        const insertParticipant = db.prepare(
+          "INSERT OR IGNORE INTO session_participants (session_id, agent_id, joined_at) VALUES (?, ?, ?)",
+        );
+
+        // 包里的会话 id → 实际写进库的 id；消息靠它找到自己的会话
+        const sessionIdMap = new Map<string, string>();
+        let skippedSessions = 0;
+
+        for (const session of input.sessions) {
+          const botId =
+            botIdByName.get(session.botName) ?? archivedByName.get(session.botName)?.id ?? null;
+          if (botId === null) {
+            // 找不到归属的 Bot 就不导这个会话：挂到别的 Bot 名下等于改写历史
+            skippedSessions += 1;
+            continue;
+          }
+          // id 冲突（同一台机器导第二次、或两台机器导同一份）就换一个新 id：
+          // 直接复用会把两段对话叠进同一个会话，序号还会撞 UNIQUE(session_id, seq)
+          const targetId = sessionExists.get(session.id) === undefined ? session.id : newId();
+          insertSession.run(targetId, botId, session.title, session.createdAt, session.updatedAt);
+          sessionIdMap.set(session.id, targetId);
+
+          const joinedAt = session.createdAt;
+          for (const name of new Set([session.botName, ...session.participants])) {
+            const participantId = botIdByName.get(name) ?? archivedByName.get(name)?.id;
+            if (participantId !== undefined) insertParticipant.run(targetId, participantId, joinedAt);
+          }
+          imported.sessions += 1;
+        }
+
+        const messageExists = db.prepare("SELECT 1 AS ok FROM messages WHERE id = ?");
+        const insertMessage = db.prepare(
+          `INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, created_at, completed_at)
+           VALUES (?, ?, ?, ?, NULL, ?, ?, ?)`,
+        );
+        const insertPart = db.prepare(
+          `INSERT INTO message_parts (id, message_id, kind, ordinal, content, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        );
+        let skippedMessages = 0;
+
+        for (const message of input.messages) {
+          const sessionId = sessionIdMap.get(message.sessionId);
+          if (sessionId === undefined) {
+            // 会话没进来（归属 Bot 找不到），它的消息也不该单独落进来
+            skippedMessages += 1;
+            continue;
+          }
+          const messageId = messageExists.get(message.id) === undefined ? message.id : newId();
+          const authorId =
+            message.authorBotName === null
+              ? null
+              : (botIdByName.get(message.authorBotName) ??
+                archivedByName.get(message.authorBotName)?.id ??
+                null);
+          insertMessage.run(
+            messageId,
+            sessionId,
+            message.role,
+            message.seq,
+            authorId,
+            message.createdAt,
+            message.completedAt,
+          );
+          imported.messages += 1;
+
+          for (const part of message.parts) {
+            insertPart.run(newId(), messageId, part.kind, part.ordinal, part.content, part.createdAt);
+            imported.messageParts += 1;
+          }
+        }
+
+        db.exec("COMMIT");
+
+        const skipped: ImportOutcome["skipped"] = [];
+        if (skippedBots > 0) {
+          skipped.push({
+            table: "bots",
+            reason: "同名 Bot 已存在，保留你原来那只（人格没被改）",
+            count: skippedBots,
+          });
+        }
+        if (skippedSessions > 0) {
+          skipped.push({ table: "sessions", reason: "导出包里没有这个会话对应的 Bot", count: skippedSessions });
+        }
+        if (skippedMessages > 0) {
+          skipped.push({ table: "messages", reason: "所属会话没能导入", count: skippedMessages });
+        }
+        return { imported, skipped };
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+}

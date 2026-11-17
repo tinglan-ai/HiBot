@@ -94,6 +94,20 @@ contextBridge.exposeInMainWorld("hibot", {
   saveTextFile: async (input: HibotSaveTextInput): Promise<{ saved: boolean }> =>
     // as: ipcRenderer.invoke 的静态类型是 any；主进程侧固定回这个形状，见 main/index.ts
     ipcRenderer.invoke("hibot:save-text", input) as Promise<{ saved: boolean }>,
+  /**
+   * 存导出包 / 审计 CSV。
+   *
+   * 和 saveTextFile 的区别只有筛选器与标题（那条固定是 Markdown 的"导出对话"）。
+   * 同样只收文本、路径由系统保存框决定：这个通道不是通用的文件写入口。
+   */
+  saveExportFile: async (input: HibotSaveTextInput): Promise<{ saved: boolean }> =>
+    ipcRenderer.invoke("hibot:save-export", input) as Promise<{ saved: boolean }>,
+  /**
+   * 让用户挑一个文件、读回文本（导入）。只回名字与文本，
+   * 渲染器拿不到任意路径的读写能力——那是绕过审批的后门。
+   */
+  openTextFile: async (input: HibotOpenTextInput): Promise<HibotOpenedText | null> =>
+    ipcRenderer.invoke("hibot:open-text", input) as Promise<HibotOpenedText | null>,
   /*
    * 界面偏好：回的是 unknown 而不是精确类型。
    *
@@ -117,6 +131,17 @@ export interface HibotSaveTextInput {
   content: string;
 }
 
+export interface HibotOpenTextInput {
+  /** 只收简单扩展名：主进程不接受通配，也不接受 "all files" */
+  extensions: string[];
+}
+
+export interface HibotOpenedText {
+  /** 文件名（不含目录），给界面说"你选的是这份" */
+  name: string;
+  content: string;
+}
+
 export interface HibotUiPrefsPatch {
   closeToTray?: boolean;
   launchAtLogin?: boolean;
@@ -129,6 +154,10 @@ export interface HibotBridge {
   readonly token: string;
   readonly platform: string;
   saveTextFile(input: HibotSaveTextInput): Promise<{ saved: boolean }>;
+  /** 导出包与审计 CSV 的落盘：同样是"只收文本、路径由系统选" */
+  saveExportFile(input: HibotSaveTextInput): Promise<{ saved: boolean }>;
+  /** 导入时让用户挑文件，回文本（用户取消时回 null） */
+  openTextFile(input: HibotOpenTextInput): Promise<HibotOpenedText | null>;
   loadUiPrefs(): Promise<unknown>;
   saveUiPrefs(patch: HibotUiPrefsPatch): Promise<unknown>;
   /** 订阅 hibot://open/... 深链，返回退订函数 */
