@@ -53,11 +53,11 @@
   display: flex;
   flex-direction: column;
   /*
-   * 间距用每行自己的 margin，不用 flex 的 gap。
+   * 这里不设 gap，行的间距也不在这里管：它做在每行自己的 padding 里（见下面的 .msg）。
    *
-   * 虚拟滚动要在上下各塞一个占位 li：gap 只出现在相邻元素之间，多两个元素就多两个间距，
-   * 窗口大小一变（滚一行）总高就跟着跳 20px，滚动条会抖。margin 挂在行身上，
-   * "行数 × 间距"恒定，padding 高度才能和真实内容一一对上。
+   * 不用 flex 的 gap：虚拟滚动要在上下各塞一个占位 li，gap 只出现在相邻元素之间，
+   * 多两个元素就多两个间距，窗口大小一变（滚一行）总高就跟着跳，滚动条会抖。
+   * 也不用 margin：见 .msg 的说明——margin 不在 ResizeObserver 的 borderBox 里。
    */
 }
 
@@ -77,11 +77,21 @@
 .msg {
   animation: rise var(--dur-base) var(--ease-out-quint);
   /*
-   * 行间距由行自己带（见 .thread 的说明），数值必须等于 use-virtual-list 的 THREAD_GAP：
-   * 虚拟滚动按"每行内容高 + 20"推算占位块高度，这里改成别的值，
-   * 屏外那一段的高度就和真实内容对不上，长对话滚起来会越滚越偏。
+   * 行间距 = 这一行的 padding-top，写在行盒子里。
+   *
+   * 虚拟滚动的不变量：两行之间的视觉间距 = 上一行 padding-bottom + 下一行 padding-top，
+   * 而"一行的推进量" = ResizeObserver 量到的 borderBox —— padding 在 borderBox 内，
+   * 所以推进量自动含间距，use-virtual-list 的 THREAD_GAP 因此是 0，锚点数学不用动。
+   *
+   * 为什么不能写成 margin-bottom（上一轮的写法）：ResizeObserver 的 borderBoxSize 不含
+   * margin，模型只能假设"每行额外 20px"。那样间距就只能是一个对所有行都相同的定值，
+   * 一旦按"同一个人连发就紧排"改 margin，误差按行数累积（2000 条 × 12px = 24000px），
+   * 贴底与锚点会整体漂掉。padding 进盒子，间距才有资格逐行不同。
+   *
+   * padding-bottom 恒为 0：间距只由"下一行"承担，一行自己说的算的是"它离上一条多远"。
+   * 列表首行和末行的留白交给 .chat 的上下 padding，不在这里各加一份。
    */
-  margin-bottom: var(--space-5);
+  padding-top: var(--space-5);
   /*
    * 这里**不再**用 content-visibility: auto。
    *
@@ -92,6 +102,17 @@
    * 两者的目标重叠（都不想让屏外内容花渲染成本），保留虚拟化、去掉 CSS 那一层是唯一自洽的选择：
    * 屏外的行现在根本不进 DOM，已经没有需要它跳过的东西。
    */
+}
+
+/*
+ * 同一作者连发的后续行：紧排。
+ *
+ * 8px 而不是工整的 6px：间距体系里没有 6px 这一档（--space-1=4 / --space-2=8），
+ * 为它破一次例，下一处排版又会自己造一个没来处的数字。8 与 20 的差已经足够让
+ * "换人"这件事在滚动手感上被看见。
+ */
+.msg--cont {
+  padding-top: var(--space-2);
 }
 
 @keyframes rise {

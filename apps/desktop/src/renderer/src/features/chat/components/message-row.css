@@ -1,6 +1,6 @@
-/* message-row.css —— 单条消息内部：头像列、署名行、正文/气泡、悬停操作、折叠、流式光标
-   行与行之间的间距**不在**这里：它必须与 use-virtual-list 的 THREAD_GAP 严格相等，
-   和 .msg 一起留在 30-chat.css（在这里改会让占位块高度和真实内容对不上）。 */
+/* message-row.css —— 单条消息内部：日期分隔、头像列、署名行、正文/气泡、悬停操作、折叠、流式光标
+   行与行之间的间距（含"紧排/松排"的数值）不在这里：它做在行盒子的 padding 上，
+   和 .msg 一起留在 30-chat.css。"间距做进 borderBox"的理由见那个文件的 .msg 注释。 */
 
 /* ---------- 角色区分 ---------- */
 /* 一行是 grid：左列头像、右列正文。默认单列，Bot 行在下面把左列打开 */
@@ -28,6 +28,36 @@
   line-height: 20px;
   color: var(--color-text-tertiary);
   text-align: center;
+}
+
+/* ---------- 日期分隔 ---------- */
+/*
+ * 挂在一行的盒子里（不是独立的一行）：虚拟滚动按"测到的一行高度"推进，
+ * 独立成行就要在模型里多认一种行；放进行盒子，高度被一起量到，滚动模型不用改。
+ * grid-column: 1 / -1 让它横跨整行——Bot 行的第一列是 28px 头像列，不跨过去会窄一截。
+ */
+.msg__day {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* 两侧细线：用它标记"这是新的一天"，比只给小字换色更清楚（颜色不能是唯一信息载体） */
+.msg__day::before,
+.msg__day::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--color-border);
+}
+
+/* 数字等宽：一串日期竖着扫下来不会左右摇 */
+.msg__day-text {
+  font-variant-numeric: tabular-nums;
 }
 
 .msg__avatar {
@@ -79,6 +109,25 @@
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
   font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 连发（同一作者紧排） ---------- */
+/*
+ * 一条连发行的署名行里只剩时间，所以默认不显形，悬停或聚焦时才出现。
+ *
+ * 用 opacity 而不是 display:none / visibility：
+ * - 时间必须留在无障碍树里（读屏用户靠它知道"这句是几点说的"），display:none 会把它摘掉；
+ * - 更重要的是不能改变布局：这一行的高度是虚拟滚动量出来的，悬停时把它撑高一点都不行，
+ *   否则鼠标一扫过消息列表，行高就变、窗口跟着重算，画面会自己跳。
+ */
+.msg--cont .msg__time {
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out-quint);
+}
+
+.msg--cont:hover .msg__time,
+.msg--cont:focus-within .msg__time {
+  opacity: 1;
 }
 
 /* ---------- 悬停操作 ---------- */

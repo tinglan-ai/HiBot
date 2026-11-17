@@ -18,13 +18,23 @@ import { ROW_HEIGHT_CACHE_LIMIT, RowHeightCache } from "../lib/row-height-cache.
  */
 
 /**
- * 行间距，必须与 styles.css 里 `.msg` 的 margin-bottom 一致。
+ * 行间距。**恒为 0**——间距已经算进每一行自己的盒子里（`.msg` 的 padding-top）。
  *
- * 用 margin 而不是 `.thread` 的 flex gap：gap 只出现在相邻元素之间，而虚拟滚动要在上下各塞
- * 一个占位 li——多两个元素就多两个 gap，窗口大小一变（滚一行）总高就跳 20px，滚动条跟着抖。
- * margin 挂在每一行自己身上，"行数 × 间距"恒定，padding 才能和真实内容一一对上。
+ * 不变量（改这个文件之前先认这条）：
+ *   任意两行之间的视觉间距 = 上一行 padding-bottom + 下一行 padding-top，
+ *   而"一行的推进量" = ResizeObserver 量到的 borderBox 高度。padding 在 borderBox 内，
+ *   所以推进量天然包含间距，模型里**不需要再额外加任何常量**。
+ *
+ * 上一轮正是卡在这里：间距写成 `高度 + THREAD_GAP`，于是它只能是一个对所有行都相同的
+ * 定值。想按"同一个人连发就紧排、换人就松排"改 CSS margin，就会和这个常量对不上：
+ * ResizeObserver 的 borderBoxSize **不含 margin**，每行差 12px，2000 条就是 24 000px 的
+ * 累积误差——贴底与锚点补偿全按行数漂，滚到一半就找不回原来的位置。
+ * 换成 padding 之后间距有了资格随行变化，而锚点数学（前缀和 = 行高之和）一个字不用改。
+ *
+ * 为什么也不回到 `.thread` 的 flex gap：gap 只出现在相邻元素之间，而虚拟滚动要在上下各塞
+ * 一个占位 li——多两个元素就多两个 gap，窗口大小一变（滚一行）总高就跳一下，滚动条跟着抖。
  */
-export const THREAD_GAP = 20;
+export const THREAD_GAP = 0;
 
 /** 一行在视口里的位置：用消息 id + 它到视口顶的距离描述，与总高无关 */
 export interface VirtualAnchor {
@@ -42,7 +52,10 @@ export interface UseVirtualListOptions {
   overscan?: number;
   /** 从未测量过的行先用这个高度估 */
   estimate?: number;
-  /** 行间距；不传用 THREAD_GAP */
+  /**
+   * 额外的行间隔。默认 THREAD_GAP = 0，因为间距已经量在行盒子里（见 THREAD_GAP 的说明）；
+   * 留着这个口子是为了让"模型里的额外间隔"显式可见，而不是藏回某个常量里。
+   */
   gap?: number;
   /** 是否贴着底：测量改变总高后要重新贴住，否则最后一行会被顶出视口 */
   stickToBottomRef?: RefObject<boolean>;
@@ -138,7 +151,7 @@ export function useVirtualList(options: UseVirtualListOptions): VirtualList {
     return map;
   }, [ids]);
 
-  /** 把"含间距"的每项高度铺平：未测量的用估算值 */
+  /** 每项占的推进量：未测量的用估算值，已测量的就是 borderBox（padding 已含在其中） */
   const heights = useMemo(
     () => ids.map((id) => (heightsRef.current.get(id) ?? estimate) + gap),
     // version 是测量表的变更计数：只有它会让 heightsRef 的内容变化
@@ -334,7 +347,10 @@ export function useVirtualList(options: UseVirtualListOptions): VirtualList {
       for (const entry of entries) {
         const id = observed.get(entry.target);
         if (id === undefined) continue;
-        // borderBoxSize 不含 margin，而模型里的高度是"内容 + gap"，见 THREAD_GAP 的说明
+        /**
+         * 取 borderBox 而不是 contentBox：行间距做在 padding 里，只有 borderBox 才把它带上。
+         * （也不能靠 margin：borderBoxSize 不含 margin，那样间距就只能是一个恒定常量。）
+         */
         const box = entry.borderBoxSize[0];
         const height = box === undefined ? entry.target.getBoundingClientRect().height : box.blockSize;
         if (height > 0) updates.set(id, height);
