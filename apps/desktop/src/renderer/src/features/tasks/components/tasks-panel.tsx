@@ -4,7 +4,7 @@ import { type HibotClient } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
-import { EmptyState } from "../../../components/feedback.js";
+import { DelayedSkeleton, EmptyState, ErrorState } from "../../../components/feedback.js";
 import {
   commandHead,
   groupTasks,
@@ -34,6 +34,10 @@ export function TasksPanel({
   client,
   tasks,
   stopping,
+  loading = false,
+  loadError = null,
+  onRetry,
+  offline = false,
   onClose,
   onStop,
   onUseExample,
@@ -42,6 +46,19 @@ export function TasksPanel({
   tasks: TaskSummary[];
   /** 已经点了停止、进程还没退出的任务 id */
   stopping: ReadonlySet<string>;
+  /**
+   * 还没成功拉到过一次列表。
+   *
+   * 传"没拉到过"而不是"此刻在请求"：列表每 5 秒轮询一次，用后者会让面板
+   * 每轮都闪一下骨架——那正是"加载中不能先画空态"要防的另一面。
+   */
+  loading?: boolean;
+  /** 列表拉取失败的原因。有它就不能把空数组画成「还没有任务」 */
+  loadError?: string | null;
+  /** 错误态里的重试：真的重新拉一次列表 */
+  onRetry?: () => Promise<void>;
+  /** 界面认为现在断线了：停止命令送不出去，要说出来 */
+  offline?: boolean;
   onClose: () => void;
   onStop: (taskId: string) => void;
   /** 空态引导：把示例命令填进对话输入框（由 App 实现，面板不直接碰草稿状态） */
@@ -59,6 +76,10 @@ export function TasksPanel({
   const [taskUsage, setTaskUsage] = useState<UsageResponse | null>(null);
   /** 刚复制的是哪一块：命令和输出各有一个按钮，反馈必须对得上 */
   const [copied, setCopied] = useState<"command" | "output" | null>(null);
+  /** 面板级的一句话（现在只有"断线了，停不下来"）：要贴在列表上方，别埋在详情里 */
+  const [actionNote, setActionNote] = useState<string | null>(null);
+  /** 重试按钮的"重试中…"：连点两次会发两个一样的请求 */
+  const [retrying, setRetrying] = useState(false);
   // 面板每次被列表轮询重新渲染都会重算"已经跑了多久"，不需要额外定时器
   const now = Date.now();
 
@@ -149,6 +170,32 @@ export function TasksPanel({
     window.setTimeout(() => setCopied(null), COPIED_FLASH_MS);
   };
 
+  /**
+   * 错误态里的重试。
+   *
+   * 等一次真实的请求再解锁按钮：立刻解锁等于"点了没反应"，
+   * 用户会以为重试没用。
+   */
+  const retry = async (): Promise<void> => {
+    if (onRetry === undefined) return;
+    setRetrying(true);
+    try {
+      await onRetry();
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  /** 停止命令离线时送不出去：说出来，而不是让按钮看着能点却毫无反应 */
+  const stopTask = (taskId: string): void => {
+    if (offline) {
+      setActionNote("现在没连上宿主，停止命令送不出去。等上面的黄条消失后再点一次。");
+      return;
+    }
+    setActionNote(null);
+    onStop(taskId);
+  };
+
   /** 输出是往下长的：想确认"最新一行"时不该让用户自己滚鼠标 */
   const jumpToEnd = (): void => {
     const el = outputRef.current;
@@ -193,7 +240,7 @@ export function TasksPanel({
             <button
               type="button"
               className={`btn btn--sm${isStopping ? " job__stop--busy" : ""}`}
-              onClick={() => onStop(task.id)}
+              onClick={() => stopTask(task.id)}
               disabled={isStopping}
               aria-busy={isStopping}
               data-testid="job-stop"
@@ -306,7 +353,35 @@ export function TasksPanel({
           超过 5 秒的命令会转到这里继续跑。进行中的可以看输出、随时停止；完成的会留在列表里，重启也还在。
         </p>
 
-        {tasks.length === 0 ? (
+        {/*
+          四种状态分开（HIB-153）：拉取中 / 拉取失败 / 真的没有 / 有内容。
+          以前这里只有"空"与"有"两种：GET /v1/tasks 失败一次，面板就写「还没有任务」——
+          任务其实还在库里，用户以为它被清理了（用 route 故意打 500 复现过）。
+        */}
+        {loadError === null ? null : (
+          <ErrorState
+            title="没能读到任务列表"
+            detail={loadError}
+            onRetry={onRetry === undefined ? undefined : () => void retry()}
+            retrying={retrying}
+            testId="task-load-error"
+            retryTestId="task-load-retry"
+          />
+        )}
+
+        {actionNote === null ? null : (
+          <div
+            className="settings__status settings__status--bad"
+            role="alert"
+            data-testid="task-action-note"
+          >
+            {actionNote}
+          </div>
+        )}
+
+        {loadError !== null && tasks.length === 0 ? null : loading && tasks.length === 0 ? (
+          <DelayedSkeleton lines={4} label="正在读取任务列表" testId="task-skeleton" />
+        ) : tasks.length === 0 ? (
           <EmptyState
             title="还没有任务"
             hint="超过 5 秒的命令会转到这里继续跑。可以让 Bot 跑一个长命令试试，比如安装依赖或跑测试。"

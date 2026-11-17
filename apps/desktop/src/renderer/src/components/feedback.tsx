@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 /**
  * 空态 / 错误态 / 骨架屏三件套（HIB-052）。
  *
@@ -8,6 +10,9 @@
  *
  * 三个组件都刻意不写 hook：单测可以像普通函数一样直接调用拿元素树，
  * 从而验证"点按钮真的会调到回调"。renderToStaticMarkup 只验得出结构，验不了这个。
+ *
+ * 唯一带 hook 的是 DelayedSkeleton：它必须自己数时间（"加载超过 120ms 才画"），
+ * 这件事没法交给调用方——每个调用点各写一个定时器，阈值迟早各说各话。
  */
 
 /** 空态里的引导动作。没有它时只显示说明文字，不摆一个点了没反应的按钮 */
@@ -15,6 +20,45 @@ export interface FeedbackAction {
   label: string;
   onClick: () => void;
   testId?: string;
+}
+
+/**
+ * 加载多久才值得画骨架。
+ *
+ * 本地宿主一次往返常常几十毫秒就回来了：立刻画骨架、再跳成内容，屏幕上就是"闪一下"，
+ * 比什么都不画更像卡顿。120ms 是"人已经开始觉得在等"的位置——
+ * 比它短的空窗什么都不画才安静，比它长的才需要一句"正在来"。
+ */
+const SKELETON_DELAY_MS = 120;
+
+/**
+ * 空态与错误态共用的引导按钮。
+ *
+ * 两处原来各写一遍 className 与属性拼装，改口径要改两处（而且很容易只改一处）。
+ * 样式仍统一挂在 .feedback__action 上（见 90-onboarding.css 的反馈三态一节）。
+ */
+function FeedbackActionButton({
+  label,
+  onClick,
+  testId,
+  disabled,
+}: {
+  label: string;
+  onClick: () => void;
+  testId?: string;
+  disabled?: boolean;
+}): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      className="btn btn--ghost btn--sm feedback__action"
+      onClick={onClick}
+      disabled={disabled}
+      {...(testId === undefined ? {} : { "data-testid": testId })}
+    >
+      {label}
+    </button>
+  );
 }
 
 /**
@@ -47,14 +91,11 @@ export function EmptyState({
       <p className={`feedback__title${titleClassName === "" ? "" : ` ${titleClassName}`}`}>{title}</p>
       {hint === undefined ? null : <p className="feedback__hint">{hint}</p>}
       {action === undefined ? null : (
-        <button
-          type="button"
-          className="btn btn--ghost btn--sm feedback__action"
+        <FeedbackActionButton
+          label={action.label}
           onClick={action.onClick}
-          {...(action.testId === undefined ? {} : { "data-testid": action.testId })}
-        >
-          {action.label}
-        </button>
+          {...(action.testId === undefined ? {} : { testId: action.testId })}
+        />
       )}
     </div>
   );
@@ -92,15 +133,12 @@ export function ErrorState({
         <p className="feedback__hint feedback__detail">{detail}</p>
       )}
       {onRetry === undefined ? null : (
-        <button
-          type="button"
-          className="btn btn--ghost btn--sm feedback__action"
+        <FeedbackActionButton
+          label={retrying ? `${retryLabel}中…` : retryLabel}
           onClick={onRetry}
           disabled={retrying}
-          data-testid={retryTestId}
-        >
-          {retrying ? `${retryLabel}中…` : retryLabel}
-        </button>
+          testId={retryTestId}
+        />
       )}
     </div>
   );
@@ -129,4 +167,30 @@ export function Skeleton({
       ))}
     </div>
   );
+}
+
+/**
+ * 迟到的骨架：只有在"等得有点久了"之后才出现。
+ *
+ * 存在的理由是一条踩过的经验：本地请求 30ms 就回来，两个状态都会画一帧——
+ * 先空后满，看起来像闪了一下。所以这里前 120ms 什么都不画：
+ * 短的等待是"没感觉"，长的等待才有"正在来"。调用方只要在加载中挂上它、
+ * 加载完摘掉它就行，不需要自己数时间（阈值只该有一个）。
+ */
+export function DelayedSkeleton({
+  lines = 3,
+  label = "正在载入",
+  testId = "skeleton",
+}: {
+  lines?: number;
+  label?: string;
+  testId?: string;
+}): React.JSX.Element | null {
+  const [due, setDue] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setDue(true), SKELETON_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  // 到点前留白：这一小段安静比"闪一下"更接近事实（此刻确实还没有东西可看）
+  return due ? <Skeleton lines={lines} label={label} testId={testId} /> : null;
 }
