@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+
 import type {
   AgentSummary,
   ApprovalSummary,
@@ -36,7 +37,11 @@ import {
   LazySessionsPanel,
   LazySettingsPanel,
   LazyTasksPanel,
+  NO_PANELS_LOADED,
   PANEL_PRELOAD,
+  mountablePanel,
+  withPanel,
+  type LoadedPanels,
   type PanelKey,
 } from "./components/lazy-panels.js";
 import { CommandPaletteHost } from "./features/command/command-palette-host.js";
@@ -167,6 +172,15 @@ export function App(): React.JSX.Element {
   const [sessionsFocusSearch, setSessionsFocusSearch] = useState(false);
   /** 快捷键速查浮层（Ctrl+/） */
   const [keymapOpen, setKeymapOpen] = useState(false);
+  /**
+   * 已经到货的面板组件。
+   *
+   * 为什么不交给 React.lazy 自己挂：lazy 第一次渲染必然挂起，重试被排到"下一帧"
+   * 那个任务里——空载 30-40ms，窗口不可见时 300ms（取证与实测见 components/lazy-panels.ts）。
+   * 到货后在这里换一次 state 并用 flushSync 渲染，面板就挂在"模块求值完"的
+   * 同一个微任务里，与帧率无关。
+   */
+  const [panels, setPanels] = useState<LoadedPanels>(NO_PANELS_LOADED);
   /**
    * 动效偏好（HIB-129）。
    *
@@ -953,8 +967,23 @@ export function App(): React.JSX.Element {
    * 而 React 至少会把加载错误报出来。
    */
   const openPanel = useCallback((key: PanelKey, show: () => void) => {
-    void PANEL_PRELOAD[key]().catch(() => undefined);
     show();
+    /**
+     * 记下到货的组件，挂载点就换成真组件。
+     *
+     * 关键是**这一次渲染的时机**：它在 chunk 求值完的那个微任务里排队，
+     * 紧接着就渲染并提交，不经过 React 对懒加载的那一轮重试。那一轮重试
+     * 要等下一次任务调度——空载 30-40ms，六个 Electron 并行时是 305-310ms
+     * （复现数据见 lazy-panels.ts 顶部）。
+     *
+     * 不用 flushSync：它会把被动 effect 和布局一起同步跑掉，首次挂载反而慢
+     * （实测 flushSync 里 38ms 同步执行）。
+     */
+    void PANEL_PRELOAD[key]()
+      .then((component) => {
+        setPanels((prev) => (prev[key] === null ? withPanel(prev, key, component) : prev));
+      })
+      .catch(() => undefined);
   }, []);
 
   /** 打开「对话」面板并定位到搜索框（Ctrl+K 与顶栏按钮共用一条路径） */
@@ -1872,6 +1901,21 @@ export function App(): React.JSX.Element {
     [client],
   );
 
+  /**
+   * 面板挂载用的组件：到货了是真组件（同一帧挂上），没到货退回 React.lazy
+   * （由面板自己的 Suspense 边界出占位）。为什么不是直接用 React.lazy：见
+   * components/lazy-panels.ts 顶部那段取证——lazy 首次渲染必然挂起，
+   * 重试要等下一帧，窗口不可见时那一帧是 300ms。
+   */
+  const Settings = mountablePanel(panels.settings, LazySettingsPanel);
+  const Approvals = mountablePanel(panels.approvals, LazyApprovalsPanel);
+  const Tasks = mountablePanel(panels.tasks, LazyTasksPanel);
+  const Archived = mountablePanel(panels.archived, LazyArchivedPanel);
+  const Sessions = mountablePanel(panels.sessions, LazySessionsPanel);
+  const GroupCreate = mountablePanel(panels.group, LazyGroupCreateModal);
+  const Keymap = mountablePanel(panels.keymap, LazyKeymapOverlay);
+  const BotForm = mountablePanel(panels.botForm, LazyBotFormModal);
+
   return (
     <div className="shell">
       <header className="topbar">
@@ -2489,7 +2533,7 @@ export function App(): React.JSX.Element {
 
       {approvalsOpen ? (
         <PanelBoundary>
-          <LazyApprovalsPanel
+          <Approvals
             client={client}
             pending={pending}
             grants={grants}
@@ -2507,7 +2551,7 @@ export function App(): React.JSX.Element {
 
       {tasksOpen ? (
         <PanelBoundary>
-          <LazyTasksPanel
+          <Tasks
             client={client}
             tasks={tasks}
             stopping={stoppingTasks}
@@ -2544,7 +2588,7 @@ export function App(): React.JSX.Element {
 
       {archivedOpen ? (
         <PanelBoundary>
-          <LazyArchivedPanel
+          <Archived
             agents={archived}
             loading={!archivedLoaded}
             loadError={archivedError}
@@ -2558,7 +2602,7 @@ export function App(): React.JSX.Element {
       {/* 没有选中 Bot 时不开：面板列的是"这个 Bot 的对话"，空着会让用户以为一个都没有 */}
       {sessionsOpen && currentAgent !== null ? (
         <PanelBoundary>
-          <LazySessionsPanel
+          <Sessions
             client={client}
             agent={currentAgent}
             agents={agents}
@@ -2581,7 +2625,7 @@ export function App(): React.JSX.Element {
 
       {groupOpen && currentAgent !== null ? (
         <PanelBoundary>
-          <LazyGroupCreateModal
+          <GroupCreate
             agents={agents}
             currentAgent={currentAgent}
             onClose={() => setGroupOpen(false)}
@@ -2616,7 +2660,7 @@ export function App(): React.JSX.Element {
 
       {keymapOpen ? (
         <PanelBoundary>
-          <LazyKeymapOverlay platform={platformOf(window.hibot.platform)} onClose={() => setKeymapOpen(false)} />
+          <Keymap platform={platformOf(window.hibot.platform)} onClose={() => setKeymapOpen(false)} />
         </PanelBoundary>
       ) : null}
 
@@ -2643,7 +2687,7 @@ export function App(): React.JSX.Element {
 
       {settingsOpen ? (
         <PanelBoundary>
-          <LazySettingsPanel
+          <Settings
             client={client}
             motion={motion}
             onMotionChange={setMotion}
@@ -2660,7 +2704,7 @@ export function App(): React.JSX.Element {
 
       {botFormTarget ? (
         <PanelBoundary>
-          <LazyBotFormModal
+          <BotForm
             client={client}
             target={botFormTarget}
             onClose={closeBotForm}
