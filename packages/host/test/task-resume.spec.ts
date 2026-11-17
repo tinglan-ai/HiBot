@@ -129,6 +129,24 @@ describe("任务续跑（M3 断点续跑）", () => {
     }
   });
 
+  it("只读档下不起进程：点了也只告诉用户先放宽权限", async () => {
+    const { app, db, jobs, tasks } = makeHost({ tier: "readonly" });
+    try {
+      const sessionId = await createSession(app);
+      const old = tasks.insert({ sessionId, agentId: null, jobId: "j-old", command: FAST });
+      tasks.interruptRunning();
+
+      const res = await resume(app, old.id, { confirm: true });
+      expect(res.status).toBe(409);
+      expect(ProblemBody.parse(await res.json()).detail).toContain("只读档");
+      // 关键：一个进程都没起。只读是承诺，不能因为"用户点了一下"就破例
+      expect(jobs.list()).toHaveLength(0);
+      expect(tasks.list("all")).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
   it("同一条被中断的任务只能续一次：第二次点回 409，不会起第二个进程", async () => {
     const { app, db, jobs, tasks } = makeHost();
     try {

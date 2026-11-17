@@ -9,7 +9,7 @@ import {
   type TaskSummary,
 } from "@hibot/protocol";
 import type { TaskRunRow } from "@hibot/store";
-import type { JobService, JobSnapshot } from "@hibot/tools";
+import type { JobService, JobSnapshot, PermissionTier } from "@hibot/tools";
 import type { Logger } from "../logger.js";
 import type { AgentsRepo, TasksRepo } from "../ports.js";
 
@@ -54,6 +54,8 @@ export interface ResumeRouteDeps {
    * （比如只给列表加了新字段，续跑返回的还是老形状）。
    */
   toTaskDto: (row: TaskRunRow, agentName: string | null, liveOutputBytes?: number) => TaskSummary;
+  /** 当前权限档。只读档下不许起进程，见下面的守卫 */
+  tier: PermissionTier;
   logger: Logger;
 }
 
@@ -71,7 +73,7 @@ export interface ResumeRouteDeps {
  * - 宿主不会自己起任何进程——必须有人点那一下。
  */
 export function createResumeRoutes(deps: ResumeRouteDeps): Hono {
-  const { tasks, jobs, agents, workspaceRoot, toTaskDto, logger } = deps;
+  const { tasks, jobs, agents, workspaceRoot, toTaskDto, tier, logger } = deps;
   const routes = new Hono();
 
   routes.post(`${API_PREFIX}/tasks/:id/resume`, async (c) => {
@@ -105,6 +107,22 @@ export function createResumeRoutes(deps: ResumeRouteDeps): Hono {
 
     if (row.resumeCount >= MAX_TASK_RESUMES) {
       return c.json(makeProblem("TASK_NOT_RESUMABLE", { detail: TASK_RESUME_LIMIT_DETAIL }), 409);
+    }
+
+    /**
+     * 只读档下不起任何进程。
+     *
+     * 只读是宿主对用户的安全承诺："我不会动你的东西"。用户点一下续跑不等于撤掉这个承诺——
+     * 那个按钮存在的意义是"接着把 Bot 没跑完的活跑完"，而只读档下这种活本来就不该有；
+     * 中途切到只读的用户点到这里，应该被告知原因，而不是让一条命令悄悄跑起来。
+     */
+    if (tier === "readonly") {
+      return c.json(
+        makeProblem("TASK_NOT_RESUMABLE", {
+          detail: "现在是只读档，宿主不会执行命令。要续跑请先在设置里放宽权限。",
+        }),
+        409,
+      );
     }
 
     // 历史脏数据里可能只剩空白：起一个什么都不做的 shell 没有任何意义

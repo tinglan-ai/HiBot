@@ -1920,6 +1920,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       agents,
       workspaceRoot: options.workspaceRoot,
       toTaskDto,
+      tier: options.tier,
       logger,
     }),
   );
