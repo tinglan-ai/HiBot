@@ -248,7 +248,8 @@ test("写文件写到一半：原文件一字未动，不会出现半个文件",
     {
       const session = await launch(home, { HIBOT_MOCK_SCRIPT: writeScript("note.md", "新内容，不该出现") });
       await say(session.win, "把 note 改成新内容");
-      await expect(session.win.locator("[data-testid=tool-card]").locator(".tool__status")).toHaveText("失败", {
+      // 同上：只认最新那张卡（这个 home 是干净的，但保持与其它段一致，免得以后加段落又撞）
+      await expect(session.win.locator("[data-testid=tool-card]").last().locator(".tool__status")).toHaveText("失败", {
         timeout: 30_000,
       });
       // 原文件必须**逐字节**还是原来那句：截断成 0 字节也算数据丢失
@@ -265,7 +266,12 @@ test("写文件写到一半：原文件一字未动，不会出现半个文件",
     {
       const session = await launch(home, { HIBOT_MOCK_SCRIPT: writeScript("occupied.md", "x".repeat(2048)) });
       await say(session.win, "写 occupied.md");
-      await expect(session.win.locator("[data-testid=tool-card]").locator(".tool__status")).toHaveText("失败", {
+      /*
+       * 用 .last()：同一个 home 里前面那段已经留下过一张失败卡，历史一读回来就是两张。
+       * 这里关心的是**这一句**的结果；不加 .last() 会撞 strict mode（两张都匹配），
+       * 失败信息看起来像"状态不对"，其实是选择器没限定到最新那张。
+       */
+      await expect(session.win.locator("[data-testid=tool-card]").last().locator(".tool__status")).toHaveText("失败", {
         timeout: 30_000,
       });
       // 目标还是那个目录，里面的东西没动
@@ -501,11 +507,57 @@ test("库写不进去：错误必须看得见，重启后历史还在", async ()
     blocker.exec("PRAGMA busy_timeout = 5000");
     blocker.exec("BEGIN IMMEDIATE");
     try {
+      /*
+       * 用页面里的 MutationObserver 记"错误条出现过没有"，而不是断言它 40 秒后还在。
+       *
+       * 为什么：错误条是**瞬时**的 UI，它可能因为后续任何一次 reset（重连后重拉历史、
+       * 切会话、重试成功）被清掉——那都属于"那一刻之后"的事。用 toBeVisible 等 40 秒
+       * 等于把"用户当时看见了"偷换成"40 秒后还挂着"，于是整跑（机器更忙、时序不同）
+       * 会红、单跑不红。这里要验的是**失败被说出来过**，用观察者记录才是它的本意。
+       *
+       * 顺带记下它消失时的时刻：如果它被"与连接无关的东西"擦掉，那就是另一个缺陷
+       * （本轮已修掉重连无条件 clear_error 那一条），这里保留证据便于下次看。
+       */
+      await win.evaluate(() => {
+        const log: { text: string; at: number; gone: number | null }[] = [];
+        (window as unknown as { __errLog: typeof log }).__errLog = log;
+        // 内联读取：这段跑在页面里（evaluate 的函数体被序列化注入渲染进程），
+        // 外部作用域一概不可见；而在里面定义小函数又会撞 unicorn/consistent-function-scoping
+        let current: { text: string; at: number; gone: number | null } | null = null;
+        new MutationObserver(() => {
+          const now =
+            document.querySelector("[data-testid=error-bar]")?.textContent?.trim() ?? null;
+          if (now !== null && now !== "") {
+            if (current === null) {
+              current = { text: now, at: performance.now(), gone: null };
+              log.push(current);
+            } else {
+              current.text = now;
+            }
+          } else if (current !== null) {
+            current.gone = performance.now();
+            current = null;
+          }
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
+      });
+
       await say(win, "第二句话：这时候写不进去");
-      const bar = win.locator("[data-testid=error-bar]");
-      await expect(bar).toBeVisible({ timeout: 40_000 });
-      const text = (await bar.innerText()).trim();
-      // 有话说就行：具体文案是翻译问题（见下面注释），空白错误条等于什么都没告诉用户
+
+      // 等到"出现过"为止（不是"现在还在"）
+      await expect
+        .poll(
+          async () =>
+            win.evaluate(() => (window as unknown as { __errLog?: { text: string }[] }).__errLog?.length ?? 0),
+          { timeout: 40_000, message: "错误条一次都没出现过：失败被静默了" },
+        )
+        .toBeGreaterThan(0);
+
+      const log = await win.evaluate(
+        () => (window as unknown as { __errLog?: { text: string; at: number; gone: number | null }[] }).__errLog ?? [],
+      );
+      console.log("[crash] 错误条出现记录：", JSON.stringify(log));
+      const text = log[0]?.text ?? "";
+      // 有话说就行：具体文案是翻译问题，空白错误条等于什么都没告诉用户
       expect(text.length, "错误条是空的").toBeGreaterThan(0);
       // 界面还活着：白屏/崩渲染器都不会有输入框
       await expect(win.locator("[data-testid=composer]")).toBeVisible();
