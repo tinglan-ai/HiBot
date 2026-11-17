@@ -1,12 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentSummary } from "@hibot/protocol";
-import {
-  isEditableElement,
-  matches,
-  parseShortcut,
-  platformOf,
-  type Shortcut,
-} from "../../lib/keys.js";
+import { isEditableElement, matches, platformOf, type Shortcut } from "../../lib/keys.js";
+import { getOverrides, resolveShortcuts, subscribeOverrides } from "../../lib/keymap.js";
 import { toggleTheme } from "../../lib/theme.js";
 import { CommandPalette } from "./command-palette.js";
 import { buildCommandGroups } from "./sources.js";
@@ -55,6 +50,9 @@ export function CommandPaletteHost(props: CommandPaletteHostProps): React.JSX.El
   openRef.current = open;
 
   const platform = platformOf(window.hibot.platform);
+  // 注册表是键位的唯一真相：用户在设置里改过键之后，这里的监听要跟着换，
+  // 所以它必须进 effect 依赖（改一次重挂一次监听，比留着旧键让人困惑好）
+  const overrides = useSyncExternalStore(subscribeOverrides, getOverrides, getOverrides);
   const close = useCallback(() => setOpen(false), []);
 
   // 开合只通知一次，别放进渲染体：App 那边 setState 会触发重渲染，写在这里就是死循环
@@ -70,19 +68,29 @@ export function CommandPaletteHost(props: CommandPaletteHostProps): React.JSX.El
     };
 
     /**
-     * 键位表。parseShortcut 写错会返回 null，那条就静默不存在——
-     * 比抛错把整个渲染器打白屏好（和 App 里那份表一个口径）。
+     * 键位表：全部来自 lib/keymap 的注册表。
+     *
+     * 这里不再写死任何一个 "Ctrl+X"——写死的那份注定会和速查表、命令面板键帽漂移，
+     * 而"用户改了键这里没跟着改"是最难查的一类 bug：界面写着新键，按下去没反应。
+     * 某个键解析不出来时 resolveShortcuts 会退回默认，只有命令真的没有键才会是 null，
+     * 那种情况这条静默不存在，比抛错把整个渲染器打白屏好。
      */
+    const shortcuts = resolveShortcuts(overrides);
+    const bind = (commandId: string, run: () => void): { shortcut: Shortcut | null; run: () => void } => ({
+      shortcut: shortcuts[commandId] ?? null,
+      run,
+    });
     const bindings: { shortcut: Shortcut | null; run: () => void }[] = [
-      { shortcut: parseShortcut("Ctrl+K"), run: () => setOpen((value) => !value) },
-      { shortcut: parseShortcut("Ctrl+,"), run: fromPalette(() => propsRef.current.onOpenSettings()) },
-      { shortcut: parseShortcut("Ctrl+N"), run: fromPalette(() => propsRef.current.onNewSession()) },
-      { shortcut: parseShortcut("Ctrl+1"), run: fromPalette(() => propsRef.current.onOpenSessions()) },
-      { shortcut: parseShortcut("Ctrl+2"), run: fromPalette(() => propsRef.current.onOpenTasks()) },
-      { shortcut: parseShortcut("Ctrl+3"), run: fromPalette(() => propsRef.current.onOpenApprovals()) },
-      { shortcut: parseShortcut("Ctrl+4"), run: fromPalette(() => propsRef.current.onOpenSettings()) },
+      bind("open-palette", () => setOpen((value) => !value)),
+      bind("open-settings", fromPalette(() => propsRef.current.onOpenSettings())),
+      bind("new-session", fromPalette(() => propsRef.current.onNewSession())),
+      bind("open-sessions", fromPalette(() => propsRef.current.onOpenSessions())),
+      bind("open-tasks", fromPalette(() => propsRef.current.onOpenTasks())),
+      bind("open-approvals", fromPalette(() => propsRef.current.onOpenApprovals())),
+      // 逗号键与 Ctrl+4 是同一个面板的两条路，各自是独立命令，可以分别改掉
+      bind("open-settings-direct", fromPalette(() => propsRef.current.onOpenSettings())),
       // 主题切完不关面板：用户常要连按几次在浅/深之间比较，关掉就等于每次都得重开
-      { shortcut: parseShortcut("Ctrl+Shift+P"), run: () => toggleTheme() },
+      bind("toggle-theme", () => toggleTheme()),
     ];
 
     function onKey(event: KeyboardEvent): void {
@@ -120,10 +128,10 @@ export function CommandPaletteHost(props: CommandPaletteHostProps): React.JSX.El
 
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [overrides]);
 
   // 关着时连清单都不建：App 每来一个 token 都会重渲染，没必要为此现造十几个对象
   if (!open) return null;
-  const groups = buildCommandGroups({ ...props, platform });
+  const groups = buildCommandGroups({ ...props, platform, overrides });
   return <CommandPalette groups={groups} onClose={close} />;
 }

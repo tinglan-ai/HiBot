@@ -90,3 +90,70 @@
   text-align: center;
 }
 
+/* ---------- 改键界面（速查浮层 →「自定义快捷键」，HIB-132/134） ---------- */
+/*
+ * 一行里要塞下"命令名 + 键帽 + 两颗按钮"，下面还可能挂一句红字或一句只读原因。
+ * 所以每条命令先包一层 .keymap__item 管分隔线，行内本身不再画线——
+ * 两层都画的话，红字会被夹在两条线中间，看起来像另一条命令。
+ */
+.keymap__item {
+  padding: 2px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.keymap__item:last-child {
+  border-bottom: none;
+}
+
+/* 行内的对齐改成居中对齐：右侧是 28px 高的按钮，按 baseline 对齐会把按钮顶得高高的 */
+.keymap__row--setting {
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0;
+  border-bottom: none;
+}
+
+/* 按钮组不参与压缩：窗口窄时先压命令名（可以换行），按钮不能被挤成半个 */
+.keymap__actions {
+  display: flex;
+  /*
+   * 120px 是「改」+「恢复默认」两颗 12px 字号按钮的实测宽度：留够这一档，
+   * 右侧没有按钮的只读行才和可改的行共用同一条键帽列（键帽纵向对齐是这张表扫读的前提）。
+   * 用 min-width 而不是 width：字号被系统放大时按钮还能自己长开，不至于溢出。
+   */
+  flex: 0 0 auto;
+  min-width: 120px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+/*
+ * 录制中的提示占着键帽的位置。
+ * 虚线框而不是实心色块：它在说"这里正在等你按"，不是一个已经成立的键帽。
+ */
+.keymap__recording {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px dashed var(--color-brand-solid);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
+
+/* 冲突与"这个组合不能用"都走这一条。颜色之外还有 role=alert 与文案本身，不靠颜色单独承载信息 */
+.keymap__notice {
+  margin: 4px 0 0;
+  color: var(--color-bad-fg);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
+
+/* 不可改的原因：比红字轻一档——它不是错误，只是这件东西本来就不归用户改 */
+.keymap__fixed {
+  margin: 4px 0 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}

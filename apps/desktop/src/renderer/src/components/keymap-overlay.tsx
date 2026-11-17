@@ -1,5 +1,14 @@
+import { useState, useSyncExternalStore } from "react";
+import { KeymapSettings } from "../features/keymap/keymap-settings.js";
 import { keepFocusInside, useDialogFocus } from "../hooks/use-dialog-focus.js";
 import { formatShortcutText, type Platform } from "../lib/keys.js";
+import {
+  KEY_COMMANDS,
+  getOverrides,
+  shortcutText,
+  subscribeOverrides,
+  type KeyOverrides,
+} from "../lib/keymap.js";
 
 /**
  * 一条快捷键说明。
@@ -20,25 +29,14 @@ export interface KeymapGroup {
 }
 
 /**
- * 四组：全局 / 对话 / 审批 / 任务（HIB-135）。
+ * 手写的三组：对话 / 审批 / 任务。
  *
- * 分组的意义是"我在哪一屏该按什么"：全局三条任何地方都能用，其余三组各自在
- * 对应面板里生效。混成一张长表，用户还是得从头读到尾。
+ * 它们**不是注册表里的命令**——Enter 发送、Tab 在三个按钮之间移动、Esc 收起浮层，
+ * 都是原生焦点与输入行为的约定，没有"改成别的键"这回事，所以留在手写表里。
+ *
+ * 全局组不在这里：它由 lib/keymap 的注册表生成（含用户改过的键），见 keymapGroups。
  */
-export const KEYMAP_GROUPS: readonly KeymapGroup[] = [
-  {
-    title: "全局",
-    entries: [
-      // Ctrl+K 现在开的是命令面板：搜动作、切同事、开各面板都在里面，去对话里搜消息也走它
-      { label: "打开命令面板（搜动作、切同事、开面板）", shortcuts: ["Ctrl+K"] },
-      { label: "直接打开「对话」/「任务」/「需要你」/「设置」", shortcuts: ["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"] },
-      { label: "新建一个对话", shortcuts: ["Ctrl+N"] },
-      { label: "打开设置", shortcuts: ["Ctrl+,"] },
-      { label: "切换浅色 / 深色（跟随系统时按眼前观感翻）", shortcuts: ["Ctrl+Shift+P"] },
-      { label: "打开 / 关闭这张速查表", shortcuts: ["Ctrl+/"] },
-      { label: "关闭最上层的浮层", shortcuts: ["Esc"] },
-    ],
-  },
+export const KEYMAP_STATIC_GROUPS: readonly KeymapGroup[] = [
   {
     title: "对话",
     entries: [
@@ -72,10 +70,72 @@ export const KEYMAP_GROUPS: readonly KeymapGroup[] = [
 ];
 
 /**
+ * 速查表里全局组的行序（每行是一到多条命令的 id）。
+ *
+ * 为什么不是直接遍历 KEY_COMMANDS：那四颗直达键在**速查表**里要并成一行
+ * （并排记比记四次好扫读，也不至于把整张表撑出滚动条），而在**改键界面**里
+ * 它们必须各占一行（要逐个改）。所以"表怎么摆"是这里的排版决定，
+ * 键本身仍然全部来自注册表——用户改过的键照样立刻反映出来。
+ */
+const GLOBAL_ROWS: readonly (readonly string[])[] = [
+  ["open-palette"],
+  ["open-sessions", "open-tasks", "open-approvals", "open-settings-direct"],
+  ["open-settings"],
+  ["new-session"],
+  ["toggle-theme"],
+  ["open-keymap"],
+];
+
+/**
+ * 四颗直达键那一行没有单一命令名可借用，单独给它一句。
+ *
+ * 写成"直达：A / B / C / D"而不是"直接打开「A」/「B」…"：后者在 560px 面板里会被
+ * 键帽列挤成两行，而断行恰好落在最后一个名字前面，看起来像少了一项。
+ */
+const DIRECT_ROW_LABEL = "直达：对话 / 任务 / 需要你 / 设置";
+
+/**
+ * 全局组：从注册表生成。
+ *
+ * 为什么必须是生成的：用户改过键之后，速查表还写着出厂默认，等于教他按一个没反应的键。
+ * 这里与命令面板宿主读的是同一份注册表，所以"能按的键"与"表上写的键"永远同源。
+ */
+function globalEntries(overrides: KeyOverrides): KeymapEntry[] {
+  /**
+   * 表里的写法（Ctrl+K）而不是显示写法：平台差异交给渲染那一步的 formatShortcutText，
+   * 同一份数据在 Mac 上只格式化一次，与手写三组走同一条路。
+   */
+  const textOf = (commandId: string): string => shortcutText(overrides, commandId, "other") ?? "—";
+
+  const entries: KeymapEntry[] = GLOBAL_ROWS.map((ids) => {
+    const label =
+      ids.length === 1
+        ? (KEY_COMMANDS.find((command) => command.id === ids[0])?.label ?? ids[0] ?? "")
+        : DIRECT_ROW_LABEL;
+    return { label, shortcuts: ids.map(textOf) };
+  });
+  /**
+   * Esc 不在注册表里：它是弹层自己的行为（useDialogFocus），没有可改的余地。
+   * 但它确实能按，速查表漏掉它比漏掉一条命令更让人困惑——补在最后。
+   */
+  entries.push({ label: "关闭最上层的浮层", shortcuts: ["Esc"] });
+  return entries;
+}
+
+/** 四组：全局（注册表生成）+ 对话 / 审批 / 任务（手写） */
+export function keymapGroups(overrides: KeyOverrides): readonly KeymapGroup[] {
+  return [{ title: "全局", entries: globalEntries(overrides) }, ...KEYMAP_STATIC_GROUPS];
+}
+
+/**
  * 快捷键速查浮层（Ctrl+/）。
  *
  * 做成弹层而不是设置里的一页：用户按 Ctrl+/ 是因为"我现在想按某个键但忘了"，
  * 那一刻他在对话里，跳到设置页再跳回来会把上下文打断。
+ *
+ * 这个组件只负责"现在显示哪一份内容"：清单（KeymapList）与改键（KeymapSettings）。
+ * 两份各自是一个完整弹层、**同一时刻只挂一个**——App 的 overlayOpenRef 也把速查浮层
+ * 当成一层，在这里叠第二层会让一次 Esc 关两级。
  */
 export function KeymapOverlay({
   platform,
@@ -84,7 +144,26 @@ export function KeymapOverlay({
   platform: Platform;
   onClose: () => void;
 }): React.JSX.Element {
+  const [customizing, setCustomizing] = useState(false);
+  if (customizing) {
+    return <KeymapSettings platform={platform} onBack={() => setCustomizing(false)} />;
+  }
+  return <KeymapList platform={platform} onClose={onClose} onCustomize={() => setCustomizing(true)} />;
+}
+
+/** 速查清单本体。独立成组件是为了让焦点钩子跟着它挂载/卸载，Esc 只归当前这一层 */
+function KeymapList({
+  platform,
+  onClose,
+  onCustomize,
+}: {
+  platform: Platform;
+  onClose: () => void;
+  onCustomize: () => void;
+}): React.JSX.Element {
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+  const overrides = useSyncExternalStore(subscribeOverrides, getOverrides, getOverrides);
+  const groups = keymapGroups(overrides);
 
   return (
     <div className="settings" data-testid="keymap-backdrop" onClick={onClose}>
@@ -106,7 +185,7 @@ export function KeymapOverlay({
           这里只列真的能按的键。输入框里的 Enter 是发送、Shift+Enter 是换行；带 Ctrl 的组合在输入框里也有效。
         </p>
 
-        {KEYMAP_GROUPS.map((group) => (
+        {groups.map((group) => (
           <section className="keymap__group" key={group.title} aria-label={group.title} data-testid="keymap-group">
             <h3 className="keymap__title">{group.title}</h3>
             <dl className="keymap__list">
@@ -133,6 +212,9 @@ export function KeymapOverlay({
         ))}
 
         <div className="settings__actions">
+          <button type="button" className="btn btn--ghost" onClick={onCustomize} data-testid="keymap-customize">
+            自定义快捷键
+          </button>
           <button type="button" className="btn btn--ghost" onClick={onClose} data-testid="keymap-close">
             关闭
           </button>
