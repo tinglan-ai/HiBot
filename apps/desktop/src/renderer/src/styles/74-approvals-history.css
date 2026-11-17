@@ -105,4 +105,43 @@
   gap: var(--space-2);
 }
 
+/* ---------- 已处理页签的筛选行 ---------- */
+/*
+ * 三个下拉 + 重置排一行，窄窗自动换行。
+ * 不放成"一条搜索框"：这三个条件彼此独立（谁 / 结论 / 什么时候），
+ * 塞进一个输入框就得教用户写查询语法。
+ */
+.approvals-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
 
+.approvals-filters__field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.approvals-filters__label {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+/*
+ * .settings__input 是高 36px 的表单输入；这一行是页签下面的一条辅助控件，
+ * 压到和 .btn--sm 同高（28px），否则它比上面的页签名还重，一眼看上去像主表单。
+ */
+.approvals-filters__select {
+  height: 28px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-xs);
+}
+
+/* 重置靠右：它是这行的兜底动作，不该紧挨着某个下拉被误点 */
+.approvals-filters__reset {
+  margin-left: auto;
+}

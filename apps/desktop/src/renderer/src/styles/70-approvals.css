@@ -108,3 +108,81 @@
   word-break: break-all;
 }
 
+/* ---------- 待办行 ---------- */
+/*
+ * 高风险待办行的左红条，和会话里那张审批卡同一档（3px、--color-bad-fg）。
+ *
+ * 为什么画在行上而不是卡片上：卡片嵌进待办时用的是 .approval--embedded，
+ * 它把边框整个清零（外框由 .pending 提供）。不补这一条，待办列表里
+ * 红色影响面块和普通行看着一样"平"，"这行是删东西的"就只剩颜色在说话。
+ */
+.pending--high {
+  border-left: 3px solid var(--color-bad-fg);
+}
+
+/* ---------- 合并卡（连着的同类审批） ---------- */
+/*
+ * 合并卡嵌在 .pending 行里（复用 .approval--embedded），所以这里只管内部排版。
+ * 标题、影响面、按钮全部沿用单张卡的样子：合并改变的是"点几次"，
+ * 不改变"这张卡长什么样、说了什么"，用户不用为它再学一遍。
+ */
+.approval-stack__items {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.approval-stack__items summary {
+  cursor: pointer;
+  color: var(--color-text-tertiary);
+}
+
+.approval-stack__items summary:hover { color: var(--color-text-secondary); }
+
+.approval-stack__items summary:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.approval-stack__list {
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/*
+ * 一行一条，行间用虚线分开，而不是三条各自一张卡：
+ * 它们本来就是"同一次答复"里的三条，画成三张卡又回到了"数卡片"。
+ */
+.approval-stack__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-top: 1px dashed var(--color-border);
+}
+
+/* 路径要能原样核对：等宽字体 + 允许换行，长路径不撑破面板 */
+.approval-stack__path {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--card-inset-bg);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  color: var(--color-text-primary);
+  word-break: break-all;
+}
+
+.approval-stack__row-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--space-1);
+}
+
+/* 批量提交后的回执：只陈述"提交了几条、剩下的还在"，不假装全成了 */
+.approval-stack__note {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}

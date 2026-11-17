@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   AgentSummary,
   ApprovalSummary,
@@ -17,6 +17,8 @@ import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus
 import { EmptyState, ErrorState } from "../../../components/feedback.js";
 import { BotAvatar } from "../../bots/components/bot-avatar.js";
 import { ApprovalCard, ApprovalFacts } from "./approval-card.js";
+import { ApprovalStack } from "./approval-stack.js";
+import { groupApprovals } from "../lib/batch.js";
 
 /** 一次拉多少条已处理审批。50 条足够翻"上周它想动我什么"，再多面板自己就要滚很久 */
 const APPROVAL_HISTORY_LIMIT = 50;
@@ -30,6 +32,14 @@ const GRANT_SCOPE_LABEL: Record<GrantSummary["grantScope"], string> = {
 
 /** 两个页签。待处理是"现在有几件事等我"，已处理是"过去它想干什么、我怎么答的" */
 type ApprovalTab = "pending" | "history";
+
+/** 「结论」筛选：批准把 once/always 合并成一档——用户此刻问的是"我同意了没有" */
+type DecisionFilter = "all" | "approved" | "denied" | "expired";
+
+/** 「时间」筛选：只有三档。再细下去是"日期选择器"，那不是这块面板要解决的问题 */
+type TimeFilter = "all" | "today" | "week";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * 「需要你」面板：跨会话的待审批 + 已处理的历史 + 已记住的授权。
@@ -63,6 +73,15 @@ export function ApprovalsPanel({
   const [historyError, setHistoryError] = useState<string | null>(null);
   /** 审批历史只带 agentId/agentName，头像得自己补齐 */
   const [agents, setAgents] = useState<ReadonlyMap<string, AgentSummary>>(() => new Map());
+  /**
+   * 已处理页签的三项筛选（HIB-062）。
+   *
+   * 纯前端过滤：一次只拉 50 条历史，再打一个带查询参数的接口既多一次往返，
+   * 又把"筛"这件事拆到了前后两端——两边的规则迟早会漂。
+   */
+  const [botFilter, setBotFilter] = useState("all");
+  const [decisionFilter, setDecisionFilter] = useState<DecisionFilter>("all");
+  const [timeFilter, setTimeFilter] = useState<TimeFilter>("all");
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
 
   /*
@@ -102,6 +121,35 @@ export function ApprovalsPanel({
   useEffect(() => {
     if (tab === "history") void loadHistory();
   }, [tab, loadHistory]);
+
+  /*
+   * Bot 下拉的选项从数据里推，不查一遍全量 Bot 列表：
+   * 历史里出现过谁，就只该能筛谁——列出一堆从没出现过的 Bot 只会筛出空白。
+   */
+  const botOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const item of history ?? []) {
+      const value = item.agentId ?? "";
+      if (!seen.has(value)) seen.set(value, item.agentName ?? "已删除的 Bot");
+    }
+    return [...seen].map(([value, label]) => ({ value, label }));
+  }, [history]);
+
+  const visibleHistory = useMemo(() => {
+    const now = Date.now();
+    return (history ?? []).filter(
+      (item) =>
+        (botFilter === "all" || (item.agentId ?? "") === botFilter) &&
+        matchesDecision(item.status, decisionFilter) &&
+        matchesTime(item.decidedAt, timeFilter, now),
+    );
+  }, [history, botFilter, decisionFilter, timeFilter]);
+
+  const resetFilters = (): void => {
+    setBotFilter("all");
+    setDecisionFilter("all");
+    setTimeFilter("all");
+  };
 
   return (
     <div className="settings" data-testid="approvals-backdrop" onClick={onClose}>
@@ -169,15 +217,36 @@ export function ApprovalsPanel({
               />
             ) : (
               <ul className="panel__list">
-                {pending.map((item) => (
-                  /*
-                    和会话底部共用同一张卡（ApprovalCard）：影响面、目标路径、复制按钮、
-                    挂起标记只有一份实现，不会出现"会话里看得到、面板里看不到"。
-                  */
-                  <li className="pending" data-testid="pending-item" key={item.id}>
-                    <ApprovalCard approval={item} onDecide={onDecide} testIdPrefix="pending" embedded />
-                  </li>
-                ))}
+                {groupApprovals(pending).map((group) =>
+                  group.kind === "batch" ? (
+                    /*
+                      连着的同类审批合成一张（HIB-119 剩余）。
+                      为什么合并只发生在这里：会话底部是 App 一张 ApprovalView 一个实例地渲染的，
+                      合并需要"整串列表"的视野——这个视野只有面板手里有。
+                    */
+                    <li
+                      className={`pending${group.approvals[0]?.highRisk === true ? " pending--high" : ""}`}
+                      data-testid="pending-item"
+                      key={group.approvals.map((item) => item.id).join("+")}
+                    >
+                      <ApprovalStack approvals={group.approvals} onDecide={onDecide} />
+                    </li>
+                  ) : (
+                    /*
+                      和会话底部共用同一张卡（ApprovalCard）：影响面、目标路径、复制按钮、
+                      挂起标记只有一份实现，不会出现"会话里看得到、面板里看不到"。
+                      高风险行左边那道 3px 红条画在行上（.pending--high）：卡片嵌进来时
+                      自己不画边框，否则待办里根本看不出哪条是删东西的。
+                    */
+                    <li
+                      className={`pending${group.approval.highRisk ? " pending--high" : ""}`}
+                      data-testid="pending-item"
+                      key={group.approval.id}
+                    >
+                      <ApprovalCard approval={group.approval} onDecide={onDecide} testIdPrefix="pending" embedded />
+                    </li>
+                  ),
+                )}
               </ul>
             )}
           </section>
@@ -201,15 +270,83 @@ export function ApprovalsPanel({
               />
             ) : null}
             {history !== null && history.length > 0 ? (
-              <ul className="panel__list">
-                {history.map((item) => (
-                  <ApprovalHistoryItem
-                    item={item}
-                    key={item.id}
-                    agent={item.agentId === null ? undefined : agents.get(item.agentId)}
+              <>
+                {/*
+                  一行筛完"谁、结论、什么时候"。三个条件同时生效（与关系），
+                  这样"上周它删过什么、我拒了没有"这种问题一次就能问出来。
+                */}
+                <div className="approvals-filters" role="group" aria-label="筛选已处理的审批">
+                  <label className="approvals-filters__field">
+                    <span className="approvals-filters__label">Bot</span>
+                    <select
+                      className="settings__input approvals-filters__select"
+                      value={botFilter}
+                      onChange={(event) => setBotFilter(event.target.value)}
+                      data-testid="approvals-filter-bot"
+                    >
+                      <option value="all">全部</option>
+                      {botOptions.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="approvals-filters__field">
+                    <span className="approvals-filters__label">结论</span>
+                    <select
+                      className="settings__input approvals-filters__select"
+                      value={decisionFilter}
+                      onChange={(event) => setDecisionFilter(event.target.value as DecisionFilter)}
+                      data-testid="approvals-filter-decision"
+                    >
+                      <option value="all">全部</option>
+                      <option value="approved">批准</option>
+                      <option value="denied">拒绝</option>
+                      <option value="expired">超时</option>
+                    </select>
+                  </label>
+                  <label className="approvals-filters__field">
+                    <span className="approvals-filters__label">时间</span>
+                    <select
+                      className="settings__input approvals-filters__select"
+                      value={timeFilter}
+                      onChange={(event) => setTimeFilter(event.target.value as TimeFilter)}
+                      data-testid="approvals-filter-time"
+                    >
+                      <option value="all">全部</option>
+                      <option value="today">今天</option>
+                      <option value="week">近 7 天</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm approvals-filters__reset"
+                    onClick={resetFilters}
+                    data-testid="approvals-filter-reset"
+                  >
+                    重置
+                  </button>
+                </div>
+                {/* 筛空了必须说人话：这时候摆"还没有处理过的审批"是在说假话，历史就在那儿 */}
+                {visibleHistory.length === 0 ? (
+                  <EmptyState
+                    title="这个组合下没有记录"
+                    hint="换一个筛选条件，或者点「重置」看全部记录。"
+                    testId="approvals-history-filtered-empty"
                   />
-                ))}
-              </ul>
+                ) : (
+                  <ul className="panel__list">
+                    {visibleHistory.map((item) => (
+                      <ApprovalHistoryItem
+                        item={item}
+                        key={item.id}
+                        agent={item.agentId === null ? undefined : agents.get(item.agentId)}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </>
             ) : null}
           </section>
         )}
@@ -300,4 +437,34 @@ function ApprovalHistoryItem({
       ) : null}
     </li>
   );
+}
+
+/**
+ * 「结论」筛选：批准把 once / always 合成一档。
+ *
+ * 用户此刻问的是"我同意了没有"，不是"我记得住还是没记住"；
+ * 拆成两档只会让下拉里多一个几乎没人选的选项。
+ */
+function matchesDecision(status: ApprovalSummary["status"], filter: DecisionFilter): boolean {
+  if (filter === "all") return true;
+  // 还没落定的不是历史结论（宿主不该返回，但接到了也别让它冒充"拒绝"）
+  if (status === "pending" || status === "suspended") return false;
+  if (filter === "approved") return status === "approved_once" || status === "approved_always";
+  if (filter === "denied") return status === "denied";
+  return status === "expired";
+}
+
+/**
+ * 「时间」筛选。
+ *
+ * 用本地日历零点而不是"往前推 24 小时"：用户说"今天"指的是日历上的今天。
+ * 早上八点查"今天"却看不到昨晚十一点的记录，第一反应是筛选坏了。
+ */
+function matchesTime(decidedAt: number | null, filter: TimeFilter, now: number): boolean {
+  if (filter === "all") return true;
+  // 时间未知的记录只出现在「全部」里：塞进"今天"就是编了一个时间
+  if (decidedAt === null) return false;
+  const startOfToday = new Date(now).setHours(0, 0, 0, 0);
+  if (filter === "today") return decidedAt >= startOfToday;
+  return decidedAt >= startOfToday - 6 * DAY_MS;
 }
