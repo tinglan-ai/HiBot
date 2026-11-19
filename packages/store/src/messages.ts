@@ -187,6 +187,30 @@ export function createMessagesRepo(db: Db) {
     searchMode: (): "fts5" | "like" => searchIndex.mode,
 
     /**
+     * 索引状态：模式 + 存量回填进度（见 search.ts 的 indexState）。
+     *
+     * 健康检查只要模式（searchMode）；进度是宿主启动预热与测试的观察点——
+     * 没有它，测试只能靠"等一会儿再看看"来猜回填跑完没有。
+     *
+     * 类型写成结构而不是 import 那两个类型名：本包的入口（index.ts）没有重新导出它们，
+     * 而 repo 的返回类型会被宿主 build 的 d.ts 引用——按名字引用一个不对外暴露的类型，
+     * 声明生成会报 "has or is using name ... but cannot be named"。
+     */
+    indexState: (): { mode: "fts5" | "like"; warmup: "pending" | "running" | "done" } =>
+      searchIndex.indexState(),
+
+    /**
+     * 推一批回填，返回这一轮的进度。
+     *
+     * 只给宿主预热用：怎么分批、批间怎么让出事件循环由调用方决定
+     * （宿主在启动后空闲时一批一批推，见 host 的 warmUpSearchIndex）。
+     */
+    syncSearchIndex: (options?: {
+      batchSize?: number;
+      maxBatches?: number;
+    }): { done: boolean; remaining: number } => searchIndex.sync(options),
+
+    /**
      * 追加一条消息；同一 clientMessageId 重复调用返回既有消息（幂等）。
      *
      * seq 用 INSERT ... SELECT COALESCE(MAX(seq),0)+1 单语句算，不再先查再插。
@@ -417,8 +441,9 @@ export function createMessagesRepo(db: Db) {
      *
      * 两条路，结果结构一样：
      * - FTS5 索引（search.ts）：短语匹配，中文能搜任意子串，10 万条量级不再线性外推
-     * - LIKE 全表扫：没有 FTS5 的构建，或者查询里一个可检索的字都没有（纯标点）。
-     *   标点不进索引，硬查只会得到"没找到"，而用户明明记得那句话里有它。
+     * - LIKE 全表扫：没有 FTS5 的构建；查询里一个可检索的字都没有（纯标点——
+     *   标点不进索引，硬查只会得到"没找到"，而用户明明记得那句话里有它）；
+     *   以及存量还没回填完（索引不完整，见下面的 complete 判定）。
      */
     search(input: { agentId: string; query: string; limit: number }): SearchHitRow[] {
       // NaN 会被绑成 NULL，LIMIT NULL 等于不限量（同一个坑历史接口踩过）
@@ -426,19 +451,41 @@ export function createMessagesRepo(db: Db) {
       const plan = planMatch(input.query);
 
       if (plan !== null && searchIndex.mode === "fts5") {
-        // 先刷索引再查：队列里是"上次以来改过的正文"，
-        // 不刷就会搜到一个已经把内容改掉的旧索引
-        searchIndex.sync();
-        return searchIndex.query({ agentId: input.agentId, match: plan.match, limit }).map((r) => ({
-          sessionId: r.sessionId,
-          agentId: r.agentId,
-          title: r.title,
-          messageId: r.messageId,
-          role: r.role,
-          ...makeSnippet(r.content, plan.terms),
-          authorAgentId: r.authorAgentId,
-          createdAt: r.createdAt,
-        }));
+        /**
+         * 先刷索引再查：队列里是"上次以来改过的正文"，
+         * 不刷就会搜到一个已经把内容改掉的旧索引。
+         *
+         * 但**只刷一批**：升级后的存量（10 万条要 2 秒）不在这里付账，
+         * 那是宿主启动后空闲时一批一批刷掉的事（见 host 的 warmUpSearchIndex）。
+         * 平时队列里只有"刚改过的那几条"，一批就刷干净了，性能与改造前一样。
+         */
+        let complete = false;
+        try {
+          complete = searchIndex.sync({ maxBatches: 1 }).done;
+        } catch {
+          // 回填出错（库被锁、队列表坏掉）：这一次退回 LIKE。
+          // 搜索是用户每天都在用的东西，不能因为索引坏掉就整个接口报错
+          complete = false;
+        }
+
+        /*
+         * 队列还有剩 ⇒ 索引不完整。这时绝不能拿它去查：
+         * "索引里没有"与"库里没有"在界面上都是同一句"没找到"，
+         * 而用户明明记得那句话——静默丢结果是最坏的一种错。
+         * 整体退回 LIKE：与改造前行为完全一致，只是慢一点，但一条都不少。
+         */
+        if (complete) {
+          return searchIndex.query({ agentId: input.agentId, match: plan.match, limit }).map((r) => ({
+            sessionId: r.sessionId,
+            agentId: r.agentId,
+            title: r.title,
+            messageId: r.messageId,
+            role: r.role,
+            ...makeSnippet(r.content, plan.terms),
+            authorAgentId: r.authorAgentId,
+            createdAt: r.createdAt,
+          }));
+        }
       }
 
       const rows = allRows<RawSearchHit>(

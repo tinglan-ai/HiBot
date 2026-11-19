@@ -23,6 +23,48 @@ function freshDb(): { db: Db; messages: ReturnType<typeof createMessagesRepo>; s
   return { db, messages: createMessagesRepo(db), sessionId: session.id };
 }
 
+/**
+ * 快速灌 n 条正文（一条消息一个 text 片段）。
+ *
+ * 走的是直接 SQL 而不是 repo.append：这里要造的是"升级时就躺在库里的存量"，
+ * 每条一个事务在 3000 条上要几秒，测的是回填不是 append。触发器照样会登记 rowid。
+ */
+function seedParts(
+  db: Db,
+  sessionId: string,
+  count: number,
+  content?: (index: number) => string,
+): string[] {
+  const ids: string[] = [];
+  const insertMessage = db.prepare(
+    "INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, created_at, completed_at) VALUES (?, ?, 'user', ?, NULL, NULL, ?, NULL)",
+  );
+  const insertPart = db.prepare(
+    "INSERT INTO message_parts (id, message_id, kind, ordinal, content, created_at) VALUES (?, ?, 'text', 1, ?, ?)",
+  );
+  db.exec("BEGIN");
+  try {
+    for (let index = 0; index < count; index += 1) {
+      const messageId = `seed-${index}`;
+      const at = 1_700_000_000_000 + index;
+      insertMessage.run(messageId, sessionId, index + 1, at);
+      insertPart.run(`seed-part-${index}`, messageId, content?.(index) ?? `第 ${index} 条：今天下午开评审会`, at);
+      ids.push(messageId);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return ids;
+}
+
+/** 数一个数（队列剩几行、索引里有几行） */
+function countOf(db: Db, sql: string): number {
+  const row = db.prepare(sql).get() as { n?: number } | undefined;
+  return row?.n ?? 0;
+}
+
 describe("查询表达式（用户输入不进 FTS 语法）", () => {
   it("引号、星号、括号、减号、OR/AND 都被拆成短语，不会变成语法", () => {
     // 中文：标点当分隔符 → 每个词拆单字短语，词间 AND
@@ -159,6 +201,102 @@ describe("全文搜索走索引", () => {
   });
 });
 
+describe("存量回填（分批 / 可中断 / 进度）", () => {
+  it("分批刷：remaining 递减、每轮有上限，最终 done 且队列被刷干净", () => {
+    const { db, messages, sessionId } = freshDb();
+    seedParts(db, sessionId, 3000);
+
+    // 还没刷过：队列里有存量 → pending
+    expect(messages.indexState()).toEqual({ mode: "fts5", warmup: "pending" });
+    expect(countOf(db, "SELECT COUNT(*) AS n FROM message_search_queue")).toBe(3000);
+
+    // 单批 500 行：一次调用只可能刷掉一批，剩下的留着下次（可中断）
+    const remainings: number[] = [];
+    let progress = messages.syncSearchIndex({ batchSize: 500, maxBatches: 1 });
+    remainings.push(progress.remaining);
+    expect(progress.done).toBe(false);
+    expect(progress.remaining).toBe(2500);
+    // 刷过之后状态是 running，不再是 pending
+    expect(messages.indexState().warmup).toBe("running");
+
+    while (!progress.done) {
+      const before = progress.remaining;
+      progress = messages.syncSearchIndex({ batchSize: 500, maxBatches: 1 });
+      remainings.push(progress.remaining);
+      // 每一轮都必须真的往前走，否则"可续"就变成了原地打转
+      expect(progress.remaining).toBeLessThan(before);
+    }
+
+    expect(remainings).toEqual([2500, 2000, 1500, 1000, 500, 0]);
+    expect(progress).toEqual({ done: true, remaining: 0 });
+    expect(messages.indexState()).toEqual({ mode: "fts5", warmup: "done" });
+
+    // 队列清空，索引行数与正文片段数一致（没有漏刷、也没有刷重）
+    expect(countOf(db, "SELECT COUNT(*) AS n FROM message_search_queue")).toBe(0);
+    expect(countOf(db, "SELECT COUNT(*) AS n FROM message_search")).toBe(3000);
+    db.close();
+  });
+
+  it("一轮多批：默认上限内能一次刷完 3000 条，不必等下一轮", () => {
+    const { db, messages, sessionId } = freshDb();
+    seedParts(db, sessionId, 3000);
+    // 默认 maxBatches 是 20（500×20 = 1 万行），3000 条一轮就该刷完
+    expect(messages.syncSearchIndex()).toEqual({ done: true, remaining: 0 });
+    expect(messages.indexState().warmup).toBe("done");
+    db.close();
+  });
+
+  it("回填没跑完时搜索照样命中（LIKE 兜底），跑完后同一查询结果集合相同（FTS）", () => {
+    const { db, messages, sessionId } = freshDb();
+    // 3000 条里只有 3 条含关键词：丢一条就会被这条用例抓住
+    const expected = seedParts(db, sessionId, 3000, (index) =>
+      index % 1000 === 7 ? `第 ${index} 条：今天中午吃的是牛肉汉堡` : `第 ${index} 条：下午三点开评审会`,
+    ).filter((_id, index) => index % 1000 === 7);
+
+    // 故意只刷两批，队列里还剩 2000 行 —— 索引此刻是残缺的
+    messages.syncSearchIndex({ batchSize: 500, maxBatches: 2 });
+    expect(messages.indexState().warmup).toBe("running");
+
+    const duringBackfill = messages.search({ agentId: "a", query: "汉堡", limit: 20 });
+    expect(duringBackfill.map((hit) => hit.messageId).toSorted()).toEqual(expected.toSorted());
+
+    // 刷到队列空
+    while (!messages.syncSearchIndex({ batchSize: 500, maxBatches: 20 }).done) {
+      // 一轮最多 1 万行，这里只会循环一次；留着是为了让"刷完"这件事显式
+    }
+    expect(messages.indexState().warmup).toBe("done");
+
+    const afterBackfill = messages.search({ agentId: "a", query: "汉堡", limit: 20 });
+    expect(afterBackfill.map((hit) => hit.messageId).toSorted()).toEqual(duringBackfill.map((hit) => hit.messageId).toSorted());
+    // 片段结构也一样：只换了查的路，返回形状不变
+    expect(afterBackfill[0]?.highlightRanges.length).toBe(1);
+    expect(afterBackfill[0]?.snippet).toContain("牛肉汉堡");
+    db.close();
+  });
+
+  it("同一 rowid 刷两次不会在索引里留两行（改过的正文替换旧行）", () => {
+    const { db, messages, sessionId } = freshDb();
+    const message = messages.append({ sessionId, role: "user" }).message;
+    const part = messages.appendPart({ messageId: message.id, kind: "text", content: "先说牛肉汉堡" });
+    expect(messages.syncSearchIndex()).toEqual({ done: true, remaining: 0 });
+
+    // 改内容 → 触发器把同一个 rowid 重新登记一次
+    messages.setPartContent(part.id, "改口了，说牛肉面");
+    expect(countOf(db, "SELECT COUNT(*) AS n FROM message_search_queue")).toBe(1);
+    expect(messages.syncSearchIndex()).toEqual({ done: true, remaining: 0 });
+
+    const rows = countOf(
+      db,
+      `SELECT COUNT(*) AS n FROM message_search WHERE rowid = (SELECT rowid FROM message_parts WHERE id = '${part.id}')`,
+    );
+    expect(rows).toBe(1);
+    // 旧内容不再命中，新内容能命中：索引里那一行是被替换了，不是并存
+    expect(messages.search({ agentId: "a", query: "汉堡", limit: 20 })).toHaveLength(0);
+    expect(messages.search({ agentId: "a", query: "牛肉面", limit: 20 })).toHaveLength(1);
+    db.close();
+  });
+});
+
 describe("没有 FTS5 的降级", () => {
   it("索引与触发器都不存在时退回 LIKE，搜索照样能用", () => {
     const { db } = freshDb();
@@ -172,6 +310,9 @@ describe("没有 FTS5 的降级", () => {
 
     const messages = createMessagesRepo(db);
     expect(createSearchIndex(db).mode).toBe("like");
+    // 没有 FTS5 就没有"待回填"：预热轮询不该在这里永远等下去
+    expect(messages.indexState()).toEqual({ mode: "like", warmup: "done" });
+    expect(messages.syncSearchIndex()).toEqual({ done: true, remaining: 0 });
     const message = messages.append({ sessionId: session.id, role: "user" }).message;
     messages.appendPart({ messageId: message.id, kind: "text", content: "降级也要能搜到牛肉汉堡" });
     const hits = messages.search({ agentId: "a", query: "汉堡", limit: 20 });
@@ -243,11 +384,35 @@ describe("性能基准（10 万条）", () => {
     // 让人对着一个 60ms 超时去猜是不是查询写慢了
     expect(fts5Available(db)).toBe(true);
     expect(createSearchIndex(db).mode).toBe("fts5");
+    expect(messages.indexState().warmup).toBe("pending");
 
-    // 第一次搜索要把队列里 10 万条存量正文刷进索引（升级后的一次性成本），单独计时
-    const primed = performance.now();
-    expect(messages.search({ agentId: "a", query: "汉堡", limit: 20 })).toHaveLength(5);
-    const primeMs = performance.now() - primed;
+    /*
+     * 回填没跑完时一次搜索的实际成本：此刻索引是残缺的，搜索整体走 LIKE。
+     * 这正是宿主还没来得及把队列刷完的那段窗口里，用户点搜索要等的时间。
+     * 断言命中的条数：慢可以接受，少一条不行。
+     */
+    const duringAt = performance.now();
+    expect(messages.search({ agentId: "a", query: "牛肉汉堡", limit: 20 })).toHaveLength(5);
+    const duringMs = performance.now() - duringAt;
+
+    /*
+     * 分批回填，**每批单独计时**。
+     * 断言单批上限而不是总量：总量由硬件决定，写死一个数只会变成"换台机器就红"的噪音；
+     * 单批上限才是真正要守的东西——它决定了回填期间事件循环最长被占多久。
+     */
+    const batchMs: number[] = [];
+    const backfillAt = performance.now();
+    let progress = messages.syncSearchIndex({ batchSize: 500, maxBatches: 1 });
+    batchMs.push(performance.now() - backfillAt);
+    while (!progress.done) {
+      const at = performance.now();
+      progress = messages.syncSearchIndex({ batchSize: 500, maxBatches: 1 });
+      batchMs.push(performance.now() - at);
+    }
+    const backfillMs = performance.now() - backfillAt;
+    const worstBatchMs = Math.max(...batchMs);
+    expect(progress.remaining).toBe(0);
+    expect(messages.indexState().warmup).toBe("done");
 
     const measure = (query: string): { ms: number; hits: number } => {
       const at = performance.now();
@@ -273,14 +438,17 @@ describe("性能基准（10 万条）", () => {
     const likeMs = performance.now() - likeAt;
 
     console.info(
-      `[search-bench] 10 万条：FTS ${distinctive.ms.toFixed(1)}ms / 复测 ${repeat.ms.toFixed(1)}ms / ` +
-        `LIKE ${likeMs.toFixed(1)}ms（对照 ${likeRows.length} 条）｜灌库 ${setupMs.toFixed(0)}ms，首搜刷索引 ${primeMs.toFixed(0)}ms`,
+      `[search-bench] 10 万条：存量回填 ${backfillMs.toFixed(0)}ms（${batchMs.length} 批，最坏 ${worstBatchMs.toFixed(0)}ms/批）｜` +
+        `回填未完成时搜索 ${duringMs.toFixed(0)}ms（LIKE 兜底）｜FTS ${distinctive.ms.toFixed(1)}ms / 复测 ${repeat.ms.toFixed(1)}ms / ` +
+        `LIKE 对照 ${likeMs.toFixed(1)}ms（对照 ${likeRows.length} 条）｜灌库 ${setupMs.toFixed(0)}ms`,
     );
 
     expect(distinctive.hits).toBe(5);
     expect(repeat.hits).toBe(5);
     expect(distinctive.ms).toBeLessThan(60);
     expect(repeat.ms).toBeLessThan(60);
+    // 单批上限：回填期间最长也就占事件循环这么久（10 万条 200 批，每批约 10ms）
+    expect(worstBatchMs).toBeLessThan(200);
     db.close();
   }, 120_000);
 });

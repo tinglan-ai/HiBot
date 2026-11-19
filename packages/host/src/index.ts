@@ -126,6 +126,56 @@ function repairInterruptedToolCards(deps: {
   }
 }
 
+/** 预热一轮最多刷几批（每批 500 行，见 store 的 search.ts） */
+const WARMUP_BATCHES = 20;
+
+/**
+ * 启动后的空闲回填要用的那几样，只取用得着的：测试可以塞一个会抛的桩，
+ * 不必造出一整个 repo。
+ */
+export interface SearchWarmupDeps {
+  messages: {
+    syncSearchIndex(options?: { maxBatches?: number }): { done: boolean; remaining: number };
+  };
+  logger: Pick<Logger, "warn">;
+}
+
+/**
+ * 把升级前积下来的存量正文分批刷进搜索索引（启动后的空闲时间做）。
+ *
+ * 为什么不在启动时一次刷完、也不在第一次搜索时刷：
+ * 10 万条实测 2.0–2.1s，无论花在"启动"还是"第一次搜索"上，用户都实实在在卡两秒。
+ * 所以这里 **不 await、不阻塞开窗**，把回填摊到启动后的空闲时间里：
+ * 每批 500 行（约 10ms），批之间让出事件循环，界面与搜索请求随时能插进来。
+ *
+ * 为什么先让出再刷第一批：调用方在监听成功之后才调它，
+ * 但那时开窗、首帧这些事还排在事件循环里——先把队让出去，别抢在它们前面。
+ *
+ * 为什么任何异常只记一条 warn：回填失败不影响应用使用。搜索在队列没刷空时
+ * 整体退回 LIKE（见 store 的 messages.search），慢一点但结果一条不少；
+ * 下一次搜索还会顺手再推一批，等于自愈。
+ */
+export async function warmUpSearchIndex(deps: SearchWarmupDeps): Promise<void> {
+  let lastRemaining = Number.MAX_SAFE_INTEGER;
+  try {
+    for (;;) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const progress = deps.messages.syncSearchIndex({ maxBatches: WARMUP_BATCHES });
+      if (progress.done) return;
+      /*
+       * 队列没见少：要么有人一直在写（流式回复正在流），要么登记刷不掉。
+       * 别在这里空转烧 CPU——剩下的交给下一次搜索按需刷，不会丢结果。
+       */
+      if (progress.remaining >= lastRemaining) return;
+      lastRemaining = progress.remaining;
+    }
+  } catch (error) {
+    deps.logger.warn("搜索索引预热没跑完（搜索会先用 LIKE 兜底，不影响使用）", {
+      detail: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 /**
  * 启动宿主。
  *
@@ -276,6 +326,14 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     // 只说"用哪种模型来源"，绝不记 baseURL 以外的东西，更不记密钥
     modelSource: injected ? "injected" : "user-config",
   });
+
+  /*
+   * 存量回填挪到空闲时间：宿主已经在监听、窗口能开了，这时候才开始一批一批刷。
+   * **故意不 await**——等它跑完等于把那 2 秒挪到启动上，用户感知一样差。
+   * 异常已经在 warmUpSearchIndex 里吞成一条 warn，不会影响启动；
+   * 关库时如果它还在跑，sync 会抛、被吞掉，logger 已关则 warn 是空操作。
+   */
+  void warmUpSearchIndex({ messages, logger });
 
   return {
     origin: `http://127.0.0.1:${port}`,
