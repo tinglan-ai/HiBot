@@ -26,6 +26,14 @@ export const SearchHit = z.object({
   role: z.enum(["user", "assistant", "system"]),
   /** 命中位置前后各一小段，前端直接显示，不需要自己再截 */
   snippet: z.string(),
+  /**
+   * 片段里该高亮的位置：相对 snippet 的**码点**下标，左闭右开。
+   *
+   * 给的是区间而不是带标签的字符串——片段是用户/模型写进库的原文，
+   * 服务端拼 <mark> 就得让前端 innerHTML，那是一条注入路径。
+   * 码点而不是 UTF-16 下标：emoji 占两个单元，按下标切会切出半个代理对。
+   */
+  highlightRanges: z.array(z.tuple([z.number().int(), z.number().int()])),
   /** 这条消息的作者（群聊里搜到的是谁说的）；用户消息为 null */
   authorAgentId: z.string().nullable(),
   createdAt: z.number().int(),

@@ -1,0 +1,121 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { _electron as electron, expect, test } from "@playwright/test";
+import { electronArgs } from "./launch.js";
+
+/** Windows 上退出后文件句柄可能残留：收尾失败不该把已通过的用例判红 */
+function cleanup(home: string): void {
+  try {
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    /* 交给系统清理 */
+  }
+}
+
+/**
+ * 会话搜索的真机验收（全文索引 + 关键词高亮）。
+ *
+ * 为什么要动真机：命中片段的高亮区间由宿主算、由渲染器切成 <mark>，
+ * 中间隔着一条 JSON 接口。单测各验一半，只有起一个真的 Electron 才能证明
+ * "区间是码点下标"和"界面真的按它画出来了"这两件事对得上。
+ */
+async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-search-"))) {
+  const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
+  const app = await electron.launch({
+    args: electronArgs(home),
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+    await expect(win.locator("[data-testid=bot-item]").first()).toBeVisible({ timeout: 20_000 });
+    return {
+      win,
+      async say(text: string): Promise<void> {
+        await win.locator("[data-testid=composer]").fill(text);
+        await win.locator("[data-testid=composer]").press("Enter");
+        // 用 last() 而不是 first()：这条用例要发三句，first() 永远是第一句的回声
+        await expect(win.locator("[data-testid=bot-text]").last()).toContainText(text, {
+          timeout: 20_000,
+        });
+      },
+      async openSessions(): Promise<void> {
+        await win.locator("[data-testid=open-sessions]").click();
+        await expect(win.locator("[data-testid=sessions-panel]")).toBeVisible();
+      },
+      async search(query: string): Promise<void> {
+        await win.locator("[data-testid=session-search]").fill(query);
+      },
+      async close(): Promise<void> {
+        await app.close();
+        cleanup(home);
+      },
+    };
+  } catch (error) {
+    await app.close().catch(() => {});
+    cleanup(home);
+    throw error;
+  }
+}
+
+test("搜「汉堡」命中说过「牛肉汉堡」的那条，命中词带高亮标记", async () => {
+  const session = await openApp();
+  try {
+    const { win } = session;
+    await session.say("今天中午吃的是牛肉汉堡");
+    await session.say("下午三点开评审会");
+    await session.say("晚上去跑步");
+
+    await session.openSessions();
+    await session.search("汉堡");
+
+    const hit = win.locator("[data-testid=search-hit]").first();
+    await expect(hit).toBeVisible({ timeout: 10_000 });
+    // 子串命中的就是这条：中文按字切，"汉堡"能命中"牛肉汉堡"
+    await expect(hit).toContainText("牛肉汉堡");
+
+    // 高亮必须是结构化的 <mark data-hl>，不是把标签拼进文本
+    const mark = hit.locator("mark[data-hl]").first();
+    await expect(mark).toBeVisible({ timeout: 10_000 });
+    await expect(mark).toHaveText("汉堡");
+
+    // 断言真的画出来了：字体默认底色是透明，透明就等于没高亮
+    const background = await mark.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(background).not.toBe("rgba(0, 0, 0, 0)");
+    expect(background).not.toBe("transparent");
+  } finally {
+    await session.close();
+  }
+});
+
+test("搜带引号的整句：不出现语法错误，有命中就显示、没命中就说人话", async () => {
+  const session = await openApp();
+  try {
+    const { win } = session;
+    await session.say('它说"你好"然后挂了电话');
+
+    await session.openSessions();
+
+    // ① 带引号的整句：引号是分隔符，剩下的字照常搜
+    await session.search('它说"你好"');
+    const hit = win.locator("[data-testid=search-hit]").first();
+    await expect(hit).toBeVisible({ timeout: 10_000 });
+    await expect(hit).toContainText("你好");
+    // 语法错误会走红色的搜索错误条；这里必须一条都没有
+    await expect(win.locator("[data-testid=search-error]")).toHaveCount(0);
+
+    // ② 搜一个肯定搜不到的词：给的是人话，同样不许冒出 SQL/FTS 报错
+    await session.search('zzz"没这个"((词))*');
+    await expect(win.locator("[data-testid=search-empty]")).toBeVisible({ timeout: 10_000 });
+    await expect(win.locator("[data-testid=search-empty]")).toContainText("没找到");
+    const panelText = (await win.locator("[data-testid=sessions-panel]").innerText()).toLowerCase();
+    for (const jargon of ["fts5", "syntax error", "sqlite", "no such column", "malformed match"]) {
+      expect(panelText).not.toContain(jargon);
+    }
+  } finally {
+    await session.close();
+  }
+});

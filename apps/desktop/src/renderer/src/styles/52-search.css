@@ -34,6 +34,17 @@
   word-break: break-word;
 }
 
+/* 命中的关键词。
+   底色用品牌色的浅染（跟输入框聚焦、选中态同一档 22%），文字色不动：
+   高亮只加"这里命中了"这一条信息，不额外动对比度，暗色主题下也不需要第二套值。
+   浏览器给 <mark> 的默认底色是亮黄，那是浅色主题专用的，暗色下会刺眼，所以必须覆盖。 */
+.search-hit__mark {
+  padding: 0 1px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--brand-500) 22%, transparent);
+  color: inherit;
+}
+
 .search-hit__meta {
   display: flex;
   align-items: baseline;

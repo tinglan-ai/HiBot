@@ -22,6 +22,38 @@ import { BotAvatar } from "../../bots/components/bot-avatar.js";
 const SEARCH_DEBOUNCE_MS = 200;
 
 /**
+ * 命中片段：按高亮区间切成 <mark> 与纯文本。
+ *
+ * 用区间切文本节点，不用 dangerouslySetInnerHTML：片段是用户/模型写进库里的原文，
+ * 里面完全可能有尖括号，拼成 HTML 再塞进 DOM 就是一条外部可控的注入路径。
+ * 区间是**码点**下标，所以先 Array.from 再切——按 UTF-16 下标直接 slice 会把 emoji
+ * 劈成两个半截代理对，显示成方块。
+ */
+function Snippet({ hit }: { hit: SearchHit }): React.JSX.Element {
+  const chars = Array.from(hit.snippet);
+  // 宿主已经按升序给好且合过重叠；这里再排一次是为了不依赖对面——
+  // 导入的旧数据、将来换实现都不该让界面画出交叉的段落
+  const ranges = hit.highlightRanges.toSorted((a, b) => a[0] - b[0]);
+  const parts: Array<React.JSX.Element | string> = [];
+  let at = 0;
+  for (const [rawStart, rawEnd] of ranges) {
+    const start = Math.max(at, Math.min(rawStart, chars.length));
+    const end = Math.max(start, Math.min(rawEnd, chars.length));
+    if (start > at) parts.push(chars.slice(at, start).join(""));
+    if (end > start) {
+      parts.push(
+        <mark className="search-hit__mark" data-hl="1" key={`${start}-${end}`}>
+          {chars.slice(start, end).join("")}
+        </mark>,
+      );
+    }
+    at = end;
+  }
+  if (at < chars.length) parts.push(chars.slice(at).join(""));
+  return <span className="search-hit__snippet">{parts}</span>;
+}
+
+/**
  * 「对话」面板：当前 Bot 的所有会话，新的在上面（宿主已按 updatedAt 倒序返回）。
  *
  * 存在的原因：一个 Bot 会有很多话题（写周报、查日志、聊需求）。之前每个 Bot 只能有一个会话，
@@ -521,7 +553,7 @@ export function SessionsPanel({
                     onClick={() => onSearchHit(hit)}
                     data-testid="search-hit"
                   >
-                    <span className="search-hit__snippet">{hit.snippet}</span>
+                    <Snippet hit={hit} />
                     <span className="search-hit__meta">
                       <span className="search-hit__title">{sessionTitle(hit)}</span>
                       <span className="search-hit__role">
