@@ -39,9 +39,6 @@ export const UsageResponse = z.object({
 });
 export type UsageResponse = z.infer<typeof UsageResponse>;
 
-/** 一句必须出现在界面上的话：钱是估的，账单在供应商那边 */
-export const USAGE_ESTIMATE_NOTE = "按网关返回的 usage 估算，实际账单以供应商为准。";
-
 /**
  * 每百万 token 的美元单价，输入 / 输出分开——市面上所有定价表都是这个形状。
  * 表里没有的模型走 DEFAULT_MODEL_PRICE，宁可给一个中位档也不给 0：
@@ -93,27 +90,8 @@ export const DEFAULT_PRICE_TABLE: UsagePriceTable = {
 /** 表里没有的模型按中位档估：2 / 8 大致是"主力对话模型"的价位 */
 export const DEFAULT_MODEL_PRICE: TokenPrice = { input: 2, output: 8 };
 
-const tokenFormatter = new Intl.NumberFormat("zh-CN");
-
 /**
- * token 数的展示口径。
- *
- * 与金额的格式化一起放在协议里：设置区和任务详情都要显示同一组数字，
- * 各写一份的话，某天只改了其中一边（一处 <$0.01、一处 $0.00）用户会以为哪里错了。
+ * 展示口径与那句「这是估算」的提示语搬到了 ./pure.ts（那里不引 zod，渲染器从子路径拿）；
+ * re-export 保持宿主侧 import 路径不变。
  */
-export function formatUsageTokens(tokens: number): string {
-  if (!Number.isFinite(tokens) || tokens <= 0) return "0";
-  return tokenFormatter.format(Math.round(tokens));
-}
-
-/**
- * 金额（美元）的展示口径。
- *
- * 量很小的时候不给 "$0.00"：那句话的意思是"免费"，而真相是"花了，只是不到一分钱"。
- * 有量就至少显示 <$0.01。没有量（或坏值）才是 $0。
- */
-export function formatUsageCost(usd: number): string {
-  if (!Number.isFinite(usd) || usd <= 0) return "$0";
-  if (usd < 0.01) return "<$0.01";
-  return `$${usd.toFixed(2)}`;
-}
+export { USAGE_ESTIMATE_NOTE, formatUsageCost, formatUsageTokens } from "./pure.js";

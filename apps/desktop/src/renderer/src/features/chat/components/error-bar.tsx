@@ -1,4 +1,5 @@
-import { BUDGET_BLOCKED_MARKER } from "@hibot/protocol";
+// 值走 /pure 子路径：主入口带 zod，渲染器只要 import 一个值就会把 50KB 的 zod 拉进首屏
+import { BUDGET_BLOCKED_MARKER } from "@hibot/protocol/pure";
 import { briefError } from "../../../lib/error.js";
 
 /**

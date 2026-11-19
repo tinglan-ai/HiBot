@@ -31,6 +31,10 @@ const connectedFrame = (instanceId: string): string => `: connected ${instanceId
 const completedFrame = (seqAt: number): string =>
   eventFrame({ type: "message.completed", seq: seqAt, at: 1, sessionId: "s1", messageId: "m1", usage: null });
 
+/** 缺 usage 的 message.completed：宿主一定会带（可以是 null），少了就是坏帧 */
+const brokenFrame = (seqAt: number): string =>
+  eventFrame({ type: "message.completed", seq: seqAt, at: 1, sessionId: "s1", messageId: "m1" });
+
 /**
  * fetch 桩：按调用序号给响应（每次都得新建 Response，body 只能读一次），
  * 顺手记下每个请求的 last-event-id 头——续传位置就是这么验的。
@@ -84,6 +88,56 @@ describe("事件流断线", () => {
 
     await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(1));
     expect(onEvent.mock.calls[0]?.[0]).toMatchObject({ type: "message.completed", messageId: "m1" });
+    unsubscribe();
+  });
+});
+
+describe("不合契约的事件帧", () => {
+  it("坏帧被丢弃：不派发，它的 seq 也不当续传位置", async () => {
+    const lastEventIds = stubFetch((call) =>
+      sseResponse(call === 1 ? [connectedFrame("host-a"), brokenFrame(100)] : [connectedFrame("host-a")]),
+    );
+    const onEvent = vi.fn<(event: { type: string }) => void>();
+
+    const unsubscribe = createClient("http://127.0.0.1:1", "t").subscribe(onEvent, () => {});
+
+    await vi.waitFor(() => expect(lastEventIds).toHaveLength(2), { timeout: 3000 });
+    expect(onEvent).not.toHaveBeenCalled();
+    // 坏帧的 seq=100 要是被记成进度，下次续传会让宿主跳过 100 之后的全部真事件
+    expect(lastEventIds[1]).toBeNull();
+    unsubscribe();
+  });
+
+  it("好帧在前、坏帧在后：续传位置停在上一条好帧", async () => {
+    const lastEventIds = stubFetch((call) =>
+      sseResponse(
+        call === 1
+          ? [connectedFrame("host-a"), completedFrame(3), brokenFrame(99)]
+          : [connectedFrame("host-a")],
+      ),
+    );
+    const onEvent = vi.fn<(event: { seq: number }) => void>();
+
+    const unsubscribe = createClient("http://127.0.0.1:1", "t").subscribe(onEvent, () => {});
+
+    await vi.waitFor(() => expect(lastEventIds).toHaveLength(2), { timeout: 3000 });
+    expect(lastEventIds[1]).toBe("3");
+    expect(onEvent).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("不认识的事件类型不派发（旧宿主 + 新 UI 时多出来的分支）", async () => {
+    const unknown = eventFrame({ type: "message.rewound", seq: 5, at: 1, sessionId: "s1" });
+    const lastEventIds = stubFetch((call) =>
+      sseResponse(call === 1 ? [connectedFrame("host-a"), unknown] : [connectedFrame("host-a")]),
+    );
+    const onEvent = vi.fn<(event: { type: string }) => void>();
+
+    const unsubscribe = createClient("http://127.0.0.1:1", "t").subscribe(onEvent, () => {});
+
+    await vi.waitFor(() => expect(lastEventIds).toHaveLength(2), { timeout: 3000 });
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(lastEventIds[1]).toBeNull();
     unsubscribe();
   });
 });

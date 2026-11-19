@@ -68,18 +68,6 @@ export const StopTaskResult = z.object({ stopped: z.boolean() });
 export type StopTaskResult = z.infer<typeof StopTaskResult>;
 
 /**
- * 同一条任务链最多续跑几次。
- *
- * 3 次是"值得再试一次"与"该停下来看原因"的交点：端口占用、锁文件、网络抖动，
- * 重试一两次就好；第三次还起不来，基本是命令或环境本身的问题，再点只是把同一个
- * 错误重放一遍。宿主与界面共用这一个数，别各写一个。
- */
-export const MAX_TASK_RESUMES = 3;
-
-/** 到上限后的统一说法：宿主 409 的 detail 与界面上的提示必须是同一句，不能各说各话 */
-export const TASK_RESUME_LIMIT_DETAIL = `这条命令已经重试 ${MAX_TASK_RESUMES} 次，先看看到底哪里卡住了。`;
-
-/**
  * 续跑请求体。
  *
  * confirm 是"用户已经看过后果"的证据：不可自动续跑的任务（今天就是全部命令任务）
@@ -154,3 +142,8 @@ export const TaskSteps = z.object({
 });
 export type TaskSteps = z.infer<typeof TaskSteps>;
 
+/**
+ * 续跑上限与到顶后的那句提示搬到了 ./pure.ts（那里不引 zod，渲染器从子路径拿）；
+ * re-export 保持宿主侧 import 路径不变。
+ */
+export { MAX_TASK_RESUMES, TASK_RESUME_LIMIT_DETAIL } from "./pure.js";

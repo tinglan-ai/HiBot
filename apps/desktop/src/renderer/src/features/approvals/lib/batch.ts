@@ -1,4 +1,6 @@
-import { UNKNOWN_TOOL_NOUN, toolNoun as protocolToolNoun, type ApprovalSummary } from "@hibot/protocol";
+import type { ApprovalSummary } from "@hibot/protocol";
+// 值走 /pure 子路径：主入口带 zod，渲染器只要 import 一个值就会把 50KB 的 zod 拉进首屏
+import { UNKNOWN_TOOL_NOUN, toolNoun as protocolToolNoun } from "@hibot/protocol/pure";
 
 /**
  * 待办列表里的「同类连续审批」合并（HIB-119 剩余）。

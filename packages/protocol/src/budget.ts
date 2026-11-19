@@ -52,41 +52,7 @@ export interface BudgetStatus {
 }
 
 /**
- * 额度用完时那条错误里的固定短语（M3「预算」）。
- *
- * 界面靠它认出"这一条是关于钱的"，在错误条上多挂一个「去调高」按钮。
- * 为什么是一个短语而不是错误码：渲染器拿到的只是一段文字——宿主统一把异常包成
- * 「回复失败：…」，HTTP 的 code 到不了 ErrorBar 那一层；短语则原样穿过这层包装。
- * 放在协议里，宿主与界面各写一遍的漂移就没有了。
+ * 额度短语与金额口径搬到了 ./pure.ts（那里不引 zod，渲染器从子路径拿）；re-export 保持宿主侧不变。
  */
-export const BUDGET_BLOCKED_MARKER = "额度用完了";
-
-/**
- * 「限额」输入框里一格文本的解析结果。
- *
- * 空 = 不限。0 与负数算**非法**而不是"不许花"：输入框里出现 0 几乎总是"还没想好"
- * 的残留，把它当成"一分钱都不许花"会让用户下一句话莫名其妙被拦住，而界面上那格
- * 看起来还是空的意思。
- */
-export type BudgetLimitField = { ok: true; value: number | null } | { ok: false; reason: string };
-
-/**
- * 预算上限的金额口径。
- *
- * 最多 4 位小数：给 $0.01 用"到分"的格式会变成 $0.01，但给 $0.005 就成了 $0.00——
- * 那是在说"免费"，而用户明明设了一道很小的闸。宿主写错误文案、界面写提示条都用这一份。
- */
-export function formatBudgetUsd(usd: number): string {
-  if (!Number.isFinite(usd)) return "$0";
-  return `$${Math.round(usd * 1e4) / 1e4}`;
-}
-
-export function parseBudgetLimitField(text: string): BudgetLimitField {
-  const trimmed = text.trim();
-  if (trimmed === "") return { ok: true, value: null };
-  const value = Number(trimmed);
-  if (!Number.isFinite(value) || value <= 0) {
-    return { ok: false, reason: "要填大于 0 的数字；不限就留空" };
-  }
-  return { ok: true, value };
-}
+export { BUDGET_BLOCKED_MARKER, formatBudgetUsd, parseBudgetLimitField } from "./pure.js";
+export type { BudgetLimitField } from "./pure.js";
