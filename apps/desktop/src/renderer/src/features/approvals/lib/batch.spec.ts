@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ApprovalSummary } from "@hibot/protocol";
+import { TOOL_ACTION_LABELS, UNKNOWN_TOOL_NOUN, toolNoun, type ApprovalSummary } from "@hibot/protocol";
 import { MIN_BATCH_SIZE, batchLabel, groupApprovals } from "./batch.js";
 
 /** 只写测试关心到的字段，其余给一组合理默认值：审批的其他字段和合并规则无关。 */
@@ -114,5 +114,60 @@ describe("batchLabel", () => {
 
   it("空数组不崩：数量照写，动词退回「操作」", () => {
     expect(batchLabel([])).toBe("0 个同类操作 · 操作");
+  });
+});
+
+/**
+ * 类别词是这一轮从 batch.ts 搬去 protocol 的（同一批工具只留一本词账）。
+ * 下面这组用例就是那次搬家的回归网：标题逐字不变，且每个工具的名词都被点名过一次。
+ */
+const EXPECTED_NOUNS: ReadonlyArray<readonly [string, string]> = [
+  ["delete_path", "删除"],
+  ["run_command", "命令"],
+  ["write_file", "写文件"],
+  ["edit_file", "改文件"],
+  ["read_file", "读文件"],
+  ["list_dir", "看目录"],
+  ["search_files", "找文件"],
+  // 这三个没有类别词：合并卡对它们退回描述前缀（「结束进程：…」→「结束进程」），
+  // 和搬表之前一模一样，不是漏了
+  ["kill_process", UNKNOWN_TOOL_NOUN],
+  ["read_process_output", UNKNOWN_TOOL_NOUN],
+  ["request_tools", UNKNOWN_TOOL_NOUN],
+  // 插件 / MCP 工具永远查不到，只能走兜底
+  ["mcp__fs__remove", UNKNOWN_TOOL_NOUN],
+];
+
+describe("toolNoun（词表搬去 protocol 之后）", () => {
+  it("已知工具的名词逐字不变：合并卡的标题老用户是认得的", () => {
+    for (const [toolName, noun] of EXPECTED_NOUNS) {
+      // 「工具名=名词」的写法让失败信息直接指出是哪一个工具漂了
+      expect(`${toolName}=${toolNoun(toolName)}`).toBe(`${toolName}=${noun}`);
+    }
+  });
+
+  it("动作词表里的每个工具都在上面被点名过：新增工具必须当场定类别词", () => {
+    // 没有这道闸，新增的工具会悄悄落进兜底，合并卡上出现「3 个同类操作 · 操作」
+    const named = new Set(EXPECTED_NOUNS.map(([toolName]) => toolName));
+    expect(Object.keys(TOOL_ACTION_LABELS).filter((toolName) => !named.has(toolName))).toEqual([]);
+  });
+
+  it("未知名回退「操作」，不编一个可能说错的词", () => {
+    expect(UNKNOWN_TOOL_NOUN).toBe("操作");
+    expect(toolNoun("mystery_tool")).toBe(UNKNOWN_TOOL_NOUN);
+    expect(toolNoun("")).toBe(UNKNOWN_TOOL_NOUN);
+  });
+
+  it("合并卡标题逐字仍与改动前一致（含没有类别词的老路）", () => {
+    expect(batchLabel([approval({ id: "1", toolName: "delete_path", description: "删除 · build" })])).toBe(
+      "1 个同类操作 · 删除",
+    );
+    expect(batchLabel([approval({ id: "1", toolName: "search_files", description: "找文件 · a.txt" })])).toBe(
+      "1 个同类操作 · 找文件",
+    );
+    // 没有类别词的工具一直走描述前缀，搬家不该顺手把它改掉
+    expect(batchLabel([approval({ id: "1", toolName: "kill_process", description: "结束进程：1234" })])).toBe(
+      "1 个同类操作 · 结束进程",
+    );
   });
 });

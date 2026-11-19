@@ -1,4 +1,4 @@
-import type { ApprovalSummary } from "@hibot/protocol";
+import { UNKNOWN_TOOL_NOUN, toolNoun as protocolToolNoun, type ApprovalSummary } from "@hibot/protocol";
 
 /**
  * 待办列表里的「同类连续审批」合并（HIB-119 剩余）。
@@ -64,35 +64,25 @@ function sameKind(a: ApprovalSummary, b: ApprovalSummary): boolean {
   return a.sessionId === b.sessionId && a.toolName === b.toolName && a.highRisk === b.highRisk;
 }
 
-/**
- * 工具名 → 一句短名词。合并卡的标题是「3 个同类操作 · 删除」，
- * 用户认的是"删除"这件事，不是 delete_path 这个内部名字。
- */
-const TOOL_NOUN: Record<string, string> = {
-  delete_path: "删除",
-  run_command: "命令",
-  write_file: "写文件",
-  edit_file: "改文件",
-  read_file: "读文件",
-  list_dir: "看目录",
-  search_files: "找文件",
-};
-
 /** 合并卡的标题。数量放在前面，扫一眼就知道这卡里有几条。 */
 export function batchLabel(approvals: readonly ApprovalSummary[]): string {
   const first = approvals[0];
-  const noun = first === undefined ? "操作" : toolNoun(first);
+  const noun = first === undefined ? UNKNOWN_TOOL_NOUN : toolNoun(first);
   return `${approvals.length} 个同类操作 · ${noun}`;
 }
 
 /**
- * 认不出的工具（新工具、MCP 工具）退回描述前缀：
- * 「运行命令：rmdir /s /q build」→「运行命令」。认不出前缀就退回工具名本身，
- * 绝不编一个可能说错的动词——标题说错话比说得难懂更糟。
+ * 合并卡里的类别词。
+ *
+ * 已知工具的名词只有一份，在 protocol（toolNoun）：审批卡、工具卡、合并卡说的是同一批工具，
+ * 三处各存一份词表就是三处会慢慢漂开的地方。这里只剩"没登记的工具"的兜底——
+ * 新工具、MCP 工具没有名词可查，退回描述前缀（「运行命令：rmdir /s /q build」→「运行命令」）。
+ * 认不出前缀就退回工具名本身，绝不编一个可能说错的动词：标题说错话比说得难懂更糟。
  */
 function toolNoun(item: ApprovalSummary): string {
-  const known = TOOL_NOUN[item.toolName];
-  if (known !== undefined) return known;
+  const known = protocolToolNoun(item.toolName);
+  // 等于兜底词就是"没查到"：这时候才轮到描述前缀那条老路
+  if (known !== UNKNOWN_TOOL_NOUN) return known;
   const prefix = item.description.split("：")[0] ?? "";
   const trimmed = prefix.trim();
   return trimmed === "" || trimmed === item.description ? item.toolName : trimmed;

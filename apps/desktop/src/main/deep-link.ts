@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+
 /**
  * 深链解析（HIB-148）：hibot://open/approvals | tasks | session/<id>。
  *
@@ -85,6 +87,39 @@ export function parseDeepLink(raw: unknown): DeepLinkTarget | null {
   }
   // 多余的分段（hibot://open/approvals/extra）、未知路径、空 id 全部无效
   return null;
+}
+
+/**
+ * 注册给系统的那条命令（协议注册的验收缺口）。
+ *
+ * 纯函数，值由调用方传进来：main/index.ts 传 process 上那几个字段，--print-protocol 直接把它
+ * 打印给人和自动化看。**打印的和真正注册的必须是同一份计算结果**——两处各算一遍，
+ * 迟早会给用户一条"看着对、实际没用"的命令。
+ *
+ * 未打包时（process.defaultApp）必须把应用入口一起交给系统：只登记协议名的话，系统会去
+ * 启动一个裸的 electron.exe，它不知道要跑哪个应用（Electron 文档明确要求分开处理）。
+ * 打包版由安装器把 exe 写进注册表，系统直接把 URL 交给它，没有额外参数。
+ */
+export interface ProtocolRegistration {
+  /** 协议名，不带冒号 */
+  protocol: string;
+  /** 系统该启动的可执行文件 */
+  executable: string;
+  /** 交给它的参数；URL 由系统追加在最后（Windows 注册表里是 "%1"） */
+  args: string[];
+}
+
+export function describeRegistration(input: {
+  /** process.defaultApp：开发版（electron + 应用目录）为 true */
+  defaultApp: boolean;
+  /** process.execPath */
+  execPath: string;
+  /** 应用入口 process.argv[1]；打包版没有它 */
+  entry?: string | undefined;
+}): ProtocolRegistration {
+  // resolve：相对入口交给系统就失效了（系统的工作目录与服务启动时的不同）
+  const args = input.defaultApp && input.entry !== undefined ? [resolve(input.entry)] : [];
+  return { protocol: DEEP_LINK_PROTOCOL, executable: input.execPath, args };
 }
 
 /**
