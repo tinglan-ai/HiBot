@@ -358,6 +358,9 @@ test("冷启动：3 次真进程启动到可交互", async () => {
   const interactive = samples.map((s) => s.procToInteractiveMs).filter((v): v is number => v !== null);
   const visible = samples.map((s) => s.procToVisibleMs).filter((v): v is number => v !== null);
   const hostReady = samples.map((s) => s.procToHostReadyMs).filter((v): v is number => v !== null);
+  // LCP 之前只落在每轮的 run JSON 里，汇总与终端输出都看不到，复测时得翻文件才能比对。
+  // 这里只补汇总与打印，不加断言：原因见下面的 budget 注释。
+  const lcp = samples.map((s) => s.procToLcpMs).filter((v): v is number => v !== null);
   const summary = {
     machine: machine(),
     realWindow: REAL_WINDOW,
@@ -370,6 +373,11 @@ test("冷启动：3 次真进程启动到可交互", async () => {
       note: "headless 模式恒为 null（窗口从不 show）",
     },
     procToHostReadyMs: { values: hostReady, median: round1(median(hostReady)) },
+    procToLcpMs: {
+      values: lcp,
+      median: lcp.length === 0 ? null : round1(median(lcp)),
+      note: REAL_WINDOW ? "largest-contentful-paint（buffered observer）" : "headless 几乎不产帧 → 无 LCP 候选，恒为 null",
+    },
     paintTimingAvailable: samples.some((s) => Object.keys(s.paints).length > 0),
   };
   saveResult(REAL_WINDOW ? "boot-window" : "boot", summary);
@@ -378,10 +386,27 @@ test("冷启动：3 次真进程启动到可交互", async () => {
     "[perf] 冷启动 → 窗口可见(ms): " + (visible.length === 0 ? "测不到（headless）" : JSON.stringify(visible.map(round1)) + " 中位数 " + round1(median(visible))),
   );
   console.log("[perf] 冷启动 → 宿主连上(ms): " + JSON.stringify(hostReady.map(round1)));
+  console.log(
+    "[perf] 首屏 LCP(ms): " +
+      (lcp.length === 0 ? "测不到（headless 无帧）" : JSON.stringify(lcp.map(round1)) + " 中位数 " + round1(median(lcp))),
+  );
 
   // 预算 §1.1 #2：P50 ≤ 1500ms（这里只有 3 次，"中位数"当 P50 用，样本量写进报告）
   expect(interactive.length).toBe(3);
   budget(median(interactive), 1500, "冷启动到可交互 P50");
+  /**
+   * 首屏 LCP（《02》§1.1 #5，P50 ≤ 800ms）**故意不加断言**，不是忘了。
+   *
+   * 2026-11-19 复测两组数：机器忙时 18 次启动中位 1283.5ms（那时与 bundle 无关的纯 CPU
+   * 基准从基线 151.5ms 涨到 191–302ms，这组不能用来判）；机器清静后 9 次中位 931ms
+   * （同批基准 148.7ms，比基线还快，这组可比），仍差 131ms。所以在当前代码上这条断言
+   * 只会永远红，而且红得没法归因（《07》§11）。
+   *
+   * 什么时候补：判据是「数据库宽命中 ≤ 155ms」的机器状态下稳定量到 < 800ms，再加回来；
+   * 别漏了 REAL_WINDOW 判断——
+   *   if (REAL_WINDOW) budget(median(lcp), 800, "首屏 LCP P50");
+   * headless 无帧、拿不到 LCP 候选，不加判断会变成"测不到 = 静默通过"。
+   */
   saveResult("env", machine());
 });
 
