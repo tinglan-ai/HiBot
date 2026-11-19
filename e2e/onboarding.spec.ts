@@ -280,3 +280,99 @@ test("启动时 listAgents 失败：左栏给错误态与重试，点一下恢�
     cleanup(home);
   }
 });
+
+test("第一步：网关保存之后才拿得到模型清单（以前那颗按钮永远是灰的）", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-onboard-models-"));
+  const gateway = await startGateway("清单里挑的模型");
+
+  try {
+    const app = await launch(home);
+    try {
+      const win = await firstWindow(app);
+      await expect(win.locator("[data-testid=onboarding]")).toBeVisible({ timeout: 20_000 });
+
+      /*
+       * 清单接口（/settings/providers/:id/models）只按宿主里**已保存**的地址与密钥去问，
+       * 所以还没保存时按钮必须是灰的；而灰按钮自己说不出原因，界面要当面写清"保存后就能取"。
+       * 以前两件事都没有：按钮永远灰着，用户点不动也不知道为什么——刚在向导里测通的网关，
+       * 反而拿不到模型列表。
+       */
+      const fetch = win.locator("[data-testid=onboarding-model-fetch]");
+      await expect(fetch).toBeDisabled();
+      await expect(win.locator("[data-testid=onboarding]")).toContainText("保存完这里就能取列表");
+
+      await win.locator("[data-testid=onboarding-baseurl]").fill(gateway.baseURL);
+      await win.locator("[data-testid=onboarding-model]").fill("test-model");
+      await win.locator("[data-testid=onboarding-apikey]").fill("sk-onboard-7777");
+      await win.locator("[data-testid=onboarding-test]").click();
+      await expect(win.locator("[data-testid=onboarding-test-status]")).toContainText("连上了", {
+        timeout: 15_000,
+      });
+
+      // 存下去之后立刻能取：不用关掉向导去设置里再找一遍网关
+      await expect(fetch).toBeEnabled();
+      await fetch.click();
+      await expect(win.locator("[data-testid=onboarding-model-meta]")).toContainText("1 个模型", {
+        timeout: 15_000,
+      });
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await gateway.close();
+    cleanup(home);
+  }
+});
+
+test("第二步读不到同事：给错误态与重试，重试真的把名单拉回来、接着能走完", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-onboard-agents-retry-"));
+  const gateway = await startGateway("重试之后说的第一句话");
+
+  try {
+    /*
+     * 前两次 GET /v1/agents 都失败（HIBOT_FAIL_AGENTS=2，见 packages/host/src/index.ts）：
+     * 第一次是启动时 App 拉名单，第二次是向导第二步自己读的那次——
+     * 于是"没读到 + 重试"这条路径是真实发生的，不是摆出来的。
+     */
+    const app = await launch(home, { HIBOT_FAIL_AGENTS: "2" });
+    try {
+      const win = await firstWindow(app);
+      await expect(win.locator("[data-testid=onboarding]")).toBeVisible({ timeout: 20_000 });
+      await fillModelStep(win, gateway.baseURL);
+
+      // 名单没读到：必须说"没读到"并给重试，而且不能放行「下一步」（没有可改的那只同事）
+      const error = win.locator("[data-testid=onboarding-agents-load-error]");
+      await expect(error).toBeVisible({ timeout: 20_000 });
+      await expect(error).toContainText("没读到你的同事");
+      await expect(win.locator("[data-testid=onboarding-create-bot]")).toBeDisabled();
+
+      // 重试：第三次请求宿主正常返回，名单回来，按钮亮起
+      await win.locator("[data-testid=onboarding-agents-load-retry]").click();
+      await expect(win.locator("[data-testid=onboarding-agents-load-error]")).toHaveCount(0, {
+        timeout: 20_000,
+      });
+      await expect(win.locator("[data-testid=onboarding-create-bot]")).toBeEnabled();
+
+      /*
+       * 接着走完：这一步同时证明"名单只有 App 一份真相"没被打破——
+       * 向导自己读回来的那只同事经 onBotUpdated 交回 App，第三步的 onSent 才找得到它，
+       * 顶栏与消息区才不会停在空白上（以前这种开局会一直卡在"没能读到你的同事"）。
+       */
+      await win.locator("[data-testid=onboarding-bot-name]").fill("重试回来的同事");
+      await win.locator("[data-testid=onboarding-create-bot]").click();
+      await expect(win.locator("[data-testid=onboarding-step-3]")).toHaveAttribute("aria-current", "step");
+      await win.locator("[data-testid=onboarding-example]").click();
+      await expect(win.locator("[data-testid=onboarding]")).toHaveCount(0, { timeout: 20_000 });
+      await expect(win.locator("[data-testid=bot-text]").first()).toContainText("重试之后说的第一句话", {
+        timeout: 20_000,
+      });
+      await expect(win.locator("[data-testid=current-bot]")).toContainText("重试回来的同事");
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await gateway.close();
+    cleanup(home);
+  }
+});
+
