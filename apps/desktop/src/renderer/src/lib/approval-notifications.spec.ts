@@ -24,6 +24,13 @@ const NOON = (): number => {
   return at.getTime();
 };
 
+/** 把时刻造到 23:00：策略默认开免打扰，这时一条都不该弹 */
+const LATE_NIGHT = (): number => {
+  const at = new Date();
+  at.setHours(23, 0, 0, 0);
+  return at.getTime();
+};
+
 function makeDeps(background: () => boolean, now: () => number = NOON) {
   const created: Created[] = [];
   const activated: string[] = [];
@@ -59,13 +66,7 @@ describe("审批系统通知", () => {
   });
 
   it("免打扰窗口内不弹（22:00 之后）", () => {
-    // 把时刻造到 23:00：策略默认开免打扰，这时一条都不该弹
-    const late = (): number => {
-      const at = new Date();
-      at.setHours(23, 0, 0, 0);
-      return at.getTime();
-    };
-    const { created, deps } = makeDeps(() => true, late);
+    const { created, deps } = makeDeps(() => true, LATE_NIGHT);
     createApprovalNotifier(deps).consider([approval("a1")]);
     expect(created).toHaveLength(0);
   });
