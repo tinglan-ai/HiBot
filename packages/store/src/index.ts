@@ -47,6 +47,7 @@ export {
   createUsageRepo,
   type UsageEventInput,
   type UsageEventRow,
+  type UsageProviderModelRow,
 } from "./usage.js";
 export {
   createGroupSummariesRepo,

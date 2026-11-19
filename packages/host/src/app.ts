@@ -71,7 +71,13 @@ import { parseMentions } from "./mentions.js";
 import { describeApproval } from "./approval-info.js";
 import { appendSystemMessage } from "./notices.js";
 import { rewritePersona } from "./persona-rewrite.js";
-import { estimateCost, summarizeUsage, type UsageRepo } from "./usage.js";
+import {
+  UNKNOWN_PROVIDER_LABEL,
+  estimateCost,
+  summarizeByProvider,
+  summarizeUsage,
+  type UsageRepo,
+} from "./usage.js";
 import type {
   AgentsRepo,
   ApprovalsRepo,
@@ -2198,19 +2204,31 @@ export function buildApp(options: BuildAppOptions): Hono {
   // 钱是**折算**出来的，不是账单，所以响应里恒带 estimated: true，界面上也必须写「估算」。
 
   /**
+   * 这一版之前落库的用量，provider_id 全都是这个字面量（那时 provider 实例的 id 是写死的）。
+   *
+   * 它们不是"某个被删掉的网关"：那会儿压根没区分过是哪一家，拆不开也不该拆。
+   * 界面上要跟"网关被删了"分开说，否则用户会去找一个根本不存在的丢失网关。
+   */
+  const LEGACY_PROVIDER_ID = "gateway";
+
+  /**
    * 用量汇总。设置里的三个口径（今天 / 近 7 天 / 全部）与任务详情都走这一个接口：
    * - from / to：epoch ms，缺省不限；写坏了返回 400 而不是当成 0（悄悄从 1970 算起，
    *   用户看到的是一个既不是今天也不是全部的怪数字）；
-   * - groupBy：day（按本地日期）或 agent（按 Bot），缺省 day；
+   * - groupBy：day（按本地日期）、agent（按 Bot）或 provider（按网关），缺省 day；
    * - taskId：只看这个后台任务名下的用量（任务详情里那一行"本任务 ≈ N tokens"）。
+   *
+   * 「按网关」不另开一条路由：鉴权中间件挂在最前面，多一条路由就多一次"挂错位置"
+   * 的机会（那正是上一轮刚修掉的漏洞）。参数分流也不加第二个请求——界面打开设置
+   * 时拉的那一次里，byProvider 就已经跟着回来了。
    *
    * 没有数据返回 0 与空数组，不是 404：新装的应用本来就没有用量，
    * 404 只会让界面去分辨"没量"和"接口挂了"——那两件事用户都做不了什么。
    */
   app.get(`${API_PREFIX}/usage`, (c) => {
     const groupBy = c.req.query("groupBy") ?? "day";
-    if (groupBy !== "day" && groupBy !== "agent") {
-      return c.json(makeProblem("VALIDATION_FAILED", { detail: "groupBy 只能是 day 或 agent。" }), 400);
+    if (groupBy !== "day" && groupBy !== "agent" && groupBy !== "provider") {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "groupBy 只能是 day、agent 或 provider。" }), 400);
     }
     const from = parseEpochQuery(c.req.query("from"));
     const to = parseEpochQuery(c.req.query("to"));
@@ -2219,23 +2237,50 @@ export function buildApp(options: BuildAppOptions): Hono {
     }
 
     const taskId = c.req.query("taskId");
-    const rows =
-      taskId !== undefined && taskId !== ""
-        ? usage.listByTask(taskId)
-        : usage.list({ ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) });
+    const byTask = taskId !== undefined && taskId !== "";
+    const range = { ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) };
+    const rows = byTask ? usage.listByTask(taskId) : usage.list(range);
+
+    // 网关拆分走同一条过滤：两张表对不上（一张是全部、一张是今天）会比没有这张表更糟
+    const providerRows = byTask ? usage.groupByProvider({ taskId }) : usage.groupByProvider(range);
 
     const summary = summarizeUsage(rows, {
-      groupBy,
+      // 网关分组的合计直接用下面那份 byProvider 镜像出来（同一批行、同一个口径）；
+      // 这里只借 agent 通道拿 total——total 与怎么分组无关，不用再算第三遍
+      groupBy: groupBy === "provider" ? "agent" : groupBy,
       // Bot 名只有宿主知道，纯函数不碰仓储
       labelOf: (agentId) =>
         agentId === null ? "未知来源" : (agents.getAny(agentId)?.name ?? "已归档的 Bot"),
     });
 
+    // 网关名只有宿主知道（配置在 model-runtime 里）。被删掉的网关给一句人话，
+    // 不甩一串 uuid——用户对不上那是谁
+    const providerNames = new Map(model.providers().providers.map((p) => [p.id, p.name]));
+    const byProvider = summarizeByProvider(providerRows, {
+      nameOf: (providerId) => {
+        if (providerId === null) return UNKNOWN_PROVIDER_LABEL;
+        // 升级前的旧账：不是被删了，是那会儿还没区分（见 LEGACY_PROVIDER_ID）
+        if (providerId === LEGACY_PROVIDER_ID) return "升级前未区分";
+        return providerNames.get(providerId) ?? "已删除的网关";
+      },
+    });
+
     return c.json(
       UsageResponse.parse({
         total: summary.total,
-        groups: summary.groups,
+        groups:
+          groupBy === "provider"
+            ? byProvider.map((g) => ({
+                key: g.providerId ?? "unknown",
+                label: g.providerName,
+                promptTokens: g.promptTokens,
+                completionTokens: g.completionTokens,
+                totalTokens: g.totalTokens,
+                costUsd: g.costUsd,
+              }))
+            : summary.groups,
         groupBy,
+        byProvider,
         currency: "USD",
         estimated: true,
       }),

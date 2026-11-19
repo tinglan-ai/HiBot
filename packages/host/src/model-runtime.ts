@@ -314,10 +314,18 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
       // 模型名：Bot 的覆盖优先；空字符串当成没覆盖（界面清空模型框 = 回到网关默认）
       const model = agent?.model ? agent.model : target.model;
 
-      const cacheKey = `${target.baseURL}|${target.keyId}`;
+      /*
+       * 缓存键要带上网关 id。
+       *
+       * provider 实例的 id 就是落进 usage_events.provider_id 的那个值（见 turn.ts 的
+       * recordUsage），写死成 "gateway" 的话所有用户配置的网关都记成同一家，
+       * 用量页"按网关"就只剩一行。两个配置恰好同地址同密钥时也不能共用实例，
+       * 否则记账会记到别人头上。
+       */
+      const cacheKey = `${target.id}|${target.baseURL}|${target.keyId}`;
       let provider = cached.get(cacheKey);
       if (provider === undefined) {
-        provider = createOpenAiCompatibleProvider({ id: "gateway", baseURL: target.baseURL, apiKey });
+        provider = createOpenAiCompatibleProvider({ id: target.id, baseURL: target.baseURL, apiKey });
         cached.set(cacheKey, provider);
       }
 

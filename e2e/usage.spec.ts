@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -93,6 +94,144 @@ test("用量：聊一句就记上 token 与估算花费，重启后仍在", asyn
     cleanup(home);
   }
 });
+/**
+ * 假网关：说 OpenAI 协议的真 HTTP 服务，回一句话，并在最后一个 chunk 里带上 usage。
+ *
+ * 为什么不用 HIBOT_MOCK_SCRIPT：注入的替身只有一个 provider id，"按网关"这件事
+ * 在它面前根本不存在——两条用量会落进同一个分组。这里走的是用户自己配网关的
+ * 真实路径（密钥经 safeStorage 落盘、请求真的发到 127.0.0.1）。
+ *
+ * 用量故意给 200k 输入 / 100k 输出：小于一分钱时两行都显示 <$0.01，比不出大小；
+ * 这个量下 gpt-4o 是 $1.50、gpt-4o-mini 是 $0.09，排序对错一眼看得出来。
+ */
+async function startGateway(model: string, reply: string) {
+  const server = createServer((req, res) => {
+    if (req.url?.endsWith("/models")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: model }] }));
+      return;
+    }
+    req.resume();
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\n` +
+        `data: ${JSON.stringify({
+          choices: [{ delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 200_000, completion_tokens: 100_000 },
+        })}\n\n` +
+        "data: [DONE]\n\n",
+    );
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const address = server.address();
+  if (typeof address !== "object" || address === null) throw new Error("假网关没起来");
+  return {
+    baseURL: `http://127.0.0.1:${address.port}/v1`,
+    close: (): Promise<void> => new Promise((done) => server.close(() => done())),
+  };
+}
+
+/**
+ * 「按网关」：两个网关各聊一句，用量页要看得出贵的那家花了多少。
+ *
+ * 断言全是"用户能看见的东西"：网关名（来自宿主配置）、模型、估算金额从多到少。
+ * 金额是折算的，所以带「≈」；这两个数字能不能比大小，只有真跑两轮才证明得了。
+ */
+test("按网关：两个网关各聊一句，用量按金额从多到少排两行", async () => {
+  test.setTimeout(240_000);
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-usage-provider-"));
+  const cheap = await startGateway("gpt-4o-mini", "便宜网关的回话");
+  const expensive = await startGateway("gpt-4o", "贵网关的回话");
+  const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
+  // 不设 HIBOT_MOCK_SCRIPT：要的就是"用户自己配的网关"这条真实路径
+  const app = await electron.launch({
+    args: electronArgs(home),
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home },
+  });
+
+  try {
+    const win = await app.firstWindow();
+    await win.waitForLoadState("domcontentloaded");
+    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+    await expect(win.locator("[data-testid=bot-item]").first()).toBeVisible({ timeout: 20_000 });
+
+    // 首次启动没配模型：向导会盖住主界面，像真实用户一样跳过
+    await expect(win.locator("[data-testid=onboarding]")).toBeVisible({ timeout: 20_000 });
+    await win.locator("[data-testid=onboarding-skip]").click();
+    await expect(win.locator("[data-testid=onboarding]")).toHaveCount(0);
+
+    // 第一个网关成为默认（便宜那家）
+    await win.locator("[data-testid=open-settings]").click();
+    await expect(win.locator("[data-testid=settings-panel]")).toBeVisible();
+    await win.locator("[data-testid=settings-provider-name]").fill("便宜网关");
+    await win.locator("[data-testid=settings-baseurl]").fill(cheap.baseURL);
+    await win.locator("[data-testid=settings-model]").fill("gpt-4o-mini");
+    await win.locator("[data-testid=settings-apikey]").fill("sk-cheap-1111");
+    await win.locator("[data-testid=settings-save]").click();
+    await expect(win.locator("[data-testid=settings-provider]")).toHaveCount(1, { timeout: 10_000 });
+
+    // 第二个网关：贵那家
+    await win.locator("[data-testid=settings-provider-add]").click();
+    await win.locator("[data-testid=settings-provider-name]").fill("贵网关");
+    await win.locator("[data-testid=settings-baseurl]").fill(expensive.baseURL);
+    await win.locator("[data-testid=settings-model]").fill("gpt-4o");
+    await win.locator("[data-testid=settings-apikey]").fill("sk-expensive-2222");
+    await win.locator("[data-testid=settings-save]").click();
+    await expect(win.locator("[data-testid=settings-provider]")).toHaveCount(2, { timeout: 10_000 });
+
+    await win.getByRole("button", { name: "关闭" }).click();
+    await expect(win.locator("[data-testid=settings-panel]")).toHaveCount(0, { timeout: 10_000 });
+
+    // 默认 Bot 走默认网关
+    await win.locator("[data-testid=composer]").fill("第一句");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await expect(win.locator("[data-testid=bot-text]").last()).toContainText("便宜网关的回话", {
+      timeout: 30_000,
+    });
+
+    // 新建一只 Bot 指定走贵那家，再聊一句
+    await win.locator("[data-testid=bot-new]").click();
+    await win.locator("[data-testid=bot-name]").fill("小贵");
+    await win.locator("[data-testid=bot-save]").click();
+    await expect(win.locator("[data-testid=current-bot]")).toContainText("小贵", { timeout: 10_000 });
+    await win.locator("[data-testid=current-bot]").click();
+    await expect(win.locator("[data-testid=bot-provider]")).toBeVisible({ timeout: 10_000 });
+    await win.locator("[data-testid=bot-provider]").selectOption({ label: "贵网关（gpt-4o）" });
+    await win.locator("[data-testid=bot-save]").click();
+    await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0, { timeout: 10_000 });
+
+    await win.locator("[data-testid=composer]").fill("第二句");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await expect(win.locator("[data-testid=bot-text]").last()).toContainText("贵网关的回话", {
+      timeout: 30_000,
+    });
+
+    // 设置 → 用量 → 按网关
+    const section = await openUsage(win);
+    const rows = section.locator("[data-testid=usage-provider-row]");
+    // 两个网关 = 两行：provider_id 写死成同一个值的话这里只会剩一行
+    await expect(rows).toHaveCount(2, { timeout: 20_000 });
+
+    // 金额从多到少：gpt-4o 那一行在前，名字与模型都对得上配置
+    await expect(rows.nth(0).locator("[data-testid=usage-provider-name]")).toHaveText("贵网关");
+    await expect(rows.nth(0).locator("[data-testid=usage-provider-model]")).toHaveText("gpt-4o");
+    await expect(rows.nth(0).locator("[data-testid=usage-provider-cost]")).toHaveText("≈ $1.50");
+    await expect(rows.nth(0).locator("[data-testid=usage-provider-requests]")).toHaveText("1");
+
+    await expect(rows.nth(1).locator("[data-testid=usage-provider-name]")).toHaveText("便宜网关");
+    await expect(rows.nth(1).locator("[data-testid=usage-provider-model]")).toHaveText("gpt-4o-mini");
+    await expect(rows.nth(1).locator("[data-testid=usage-provider-cost]")).toHaveText("≈ $0.09");
+
+    // 那句"这是估算、不是账单"不能因为多了一张表就消失
+    await expect(section.locator("[data-testid=usage-note]")).toContainText("估算");
+  } finally {
+    await app.close().catch(() => {});
+    await cheap.close().catch(() => {});
+    await expensive.close().catch(() => {});
+    cleanup(home);
+  }
+});
+
 /**
  * 任务详情里的「本任务 ≈ N tokens」。
  *

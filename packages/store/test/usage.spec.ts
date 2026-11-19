@@ -98,6 +98,61 @@ describe("用量台账", () => {
     db.close();
   });
 
+  it("按网关 × 模型分组：各算各的合计与请求数，没记网关的历史行给 null 而不是编一个 id", () => {
+    const { db, session, usage } = setup();
+    const base = { sessionId: session.id, agentId: "default" };
+    usage.record({ ...base, providerId: "p-expensive", model: "gpt-4o", promptTokens: 100, completionTokens: 50 });
+    usage.record({ ...base, providerId: "p-expensive", model: "gpt-4o", promptTokens: 40, completionTokens: 10 });
+    usage.record({ ...base, providerId: "p-cheap", model: "gpt-4o-mini", promptTokens: 300, completionTokens: 0 });
+    // 同一个网关被 Bot 覆盖过模型：两档单价混在一批里，必须分成两组，不能合成一个"代表价"
+    usage.record({ ...base, providerId: "p-cheap", model: "my-own-model", promptTokens: 7, completionTokens: 3 });
+    // 早期没有 provider_id 的行
+    usage.record({ ...base, providerId: null, model: "gpt-4o", promptTokens: 5, completionTokens: 5 });
+
+    const groups = usage.groupByProvider();
+    const byKey = new Map(groups.map((g) => [`${g.providerId ?? "<none>"}|${g.model}`, g]));
+    expect(byKey.size).toBe(4);
+    expect(byKey.get("p-expensive|gpt-4o")).toEqual({
+      providerId: "p-expensive",
+      model: "gpt-4o",
+      promptTokens: 140,
+      completionTokens: 60,
+      requests: 2,
+    });
+    expect(byKey.get("p-cheap|gpt-4o-mini")?.promptTokens).toBe(300);
+    expect(byKey.get("p-cheap|my-own-model")).toEqual({
+      providerId: "p-cheap",
+      model: "my-own-model",
+      promptTokens: 7,
+      completionTokens: 3,
+      requests: 1,
+    });
+    // 历史行原样给 null：界面上显示"未记录网关"，而不是一个看起来像网关的假 id
+    expect(byKey.get("<none>|gpt-4o")?.providerId).toBeNull();
+    // 请求多的排在前面：一样的数时界面不该靠运气排
+    expect(groups[0]?.requests).toBe(2);
+    db.close();
+  });
+
+  it("按网关分组与明细用同一个过滤口径（时间窗 / 任务），总量对得上", () => {
+    const { db, session, usage } = setup();
+    const base = { sessionId: session.id, agentId: "default", model: "gpt-4o-mini" };
+    const early = usage.record({ ...base, providerId: "p-early", promptTokens: 100, completionTokens: 0 });
+    const late = usage.record({ ...base, providerId: "p-late", promptTokens: 200, completionTokens: 0, taskId: "t-1" });
+    age(db, early, 1_000);
+    age(db, late, 3_000);
+
+    expect(usage.groupByProvider({ from: 2_000 }).map((g) => g.providerId)).toEqual(["p-late"]);
+    expect(usage.groupByProvider({ taskId: "t-1" }).map((g) => g.providerId)).toEqual(["p-late"]);
+    // 不传过滤 = 全部：与 list() 的总量必须一致，两张表不许各算各的
+    expect(usage.groupByProvider().reduce((sum, g) => sum + g.promptTokens + g.completionTokens, 0)).toBe(
+      usage.list().reduce((sum, row) => sum + row.totalTokens, 0),
+    );
+    // 查不到就是空数组，不是 undefined，也不是一条 0 行
+    expect(usage.groupByProvider({ taskId: "nope" })).toEqual([]);
+    db.close();
+  });
+
   it("会话被硬删时用量随之清掉，不留孤儿行", () => {
     const { db, session, usage } = setup();
     usage.record(sample({ sessionId: session.id }));

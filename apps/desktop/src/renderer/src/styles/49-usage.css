@@ -108,6 +108,75 @@
   white-space: nowrap;
 }
 
+/* 「按网关」接在「按 Bot」列表后面：不补一点上间距，两个区块的标题会贴在一起 */
+.usage__section-title--spaced {
+  margin-top: var(--space-3);
+}
+
+/*
+ * 按网关的表（网关 / 模型 / tokens / 金额 / 请求数）。
+ *
+ * 用真 <table> 而不是 flex 行：五列里三列是数字，读屏要靠表头说清"这列是金额"；
+ * 也让表头与数据对齐，不用手算列宽。
+ */
+.usage__providers {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-xs);
+}
+
+.usage__providers th,
+.usage__providers td {
+  padding: var(--space-1) 0;
+  text-align: left;
+  vertical-align: baseline;
+}
+
+/*
+ * 第 3 列往后都是数字：右对齐 + 等宽，上下两行的金额才能竖着比大小。
+ * 窄面板里也不许折行——"$1.50"断成两行比看不全更糟。
+ */
+.usage__providers th:nth-child(n + 3),
+.usage__providers td:nth-child(n + 3) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.usage__providers thead th {
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.usage__provider {
+  border-bottom: 1px solid var(--color-border);
+}
+
+.usage__provider:last-child {
+  border-bottom: none;
+}
+
+.usage__provider-name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text-primary);
+  /* 网关名可以很长，允许断行——不然它会把右边三列挤成一条 */
+  word-break: break-word;
+}
+
+.usage__provider-model {
+  color: var(--color-text-tertiary);
+  /* 模型名常带日期后缀（gpt-4o-2024-08-06），任意位置可断行才不会撑宽整张表 */
+  overflow-wrap: anywhere;
+}
+
+.usage__provider-tokens,
+.usage__provider-cost,
+.usage__provider-requests {
+  color: var(--color-text-secondary);
+}
+
 /* 那句"是估算，不是账单"：和上面的数字拉开一点，读起来像一个脚注 */
 .usage__note {
   margin: var(--space-2) 0 0;
