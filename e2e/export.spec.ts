@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
@@ -26,6 +26,43 @@ function cleanup(home: string): void {
   } catch {
     // Windows 上退出后可能还被占用，交给系统清理
   }
+}
+
+/**
+ * 等主进程把文件写完再看。
+ *
+ * 只等 existsSync 会撞上"文件建好了、内容还没落盘"这一刻：读出来是空串，
+ * JSON.parse 报 "Unexpected end of JSON input"，看起来像导出坏了，其实是读早了。
+ * 所以等到内容真的能被解析为止（写的内容由断言负责对不对）。
+ */
+async function waitForText(path: string, ok: (body: string) => boolean): Promise<string> {
+  let body = "";
+  await expect
+    .poll(
+      () => {
+        try {
+          body = readFileSync(path, "utf8");
+        } catch {
+          return false;
+        }
+        return ok(body);
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(true);
+  return body;
+}
+
+/** 导出包必须是完整可解析的 JSON：半个文件等于没导出 */
+async function waitForJson(path: string): Promise<string> {
+  return await waitForText(path, (body) => {
+    try {
+      JSON.parse(body);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 async function launch(home: string): Promise<{ app: ElectronApplication; win: Page }> {
@@ -214,9 +251,7 @@ test("导出全部：JSON 里没有任何密钥，格式版本是 1", async () =
 
     await stubSaveDialog(app, target);
     await win.locator("[data-testid=settings-export-full]").click();
-    await expect.poll(() => existsSync(target), { timeout: 20_000 }).toBe(true);
-
-    const text = readFileSync(target, "utf8");
+    const text = await waitForJson(target);
     for (const needle of ["apiKey", "keyId", "keyTail", "sk-", "9876"]) {
       expect(text, `导出包里不该出现 ${needle}`).not.toContain(needle);
     }
@@ -247,8 +282,7 @@ test("导出全部：JSON 里没有任何密钥，格式版本是 1", async () =
     const csvTarget = join(home, "audit.csv");
     await stubSaveDialog(app, csvTarget);
     await win.locator("[data-testid=settings-export-audit]").click();
-    await expect.poll(() => existsSync(csvTarget), { timeout: 20_000 }).toBe(true);
-    const csv = readFileSync(csvTarget, "utf8");
+    const csv = await waitForText(csvTarget, (body) => body.includes("\r\n"));
     expect(csv.replace(/^\uFEFF/u, "").split("\r\n")[0]).toBe("时间,Bot,工具,判定,结论,规则,耗时(ms),参数预览");
     expect(csv).not.toContain("args_raw");
   } finally {
@@ -283,6 +317,13 @@ test("导入：同名 Bot 跳过且人格不变，包里的对话与任务步骤
     await expect(win.locator("[data-testid=import-confirm]")).toHaveCount(0, { timeout: 20_000 });
     await expect(win.locator("[data-testid=settings-data-status]")).toContainText("同名 Bot", { timeout: 20_000 });
     await expect(win.locator("[data-testid=settings-data-status]")).toContainText("1 个 Bot");
+    // 结果里要报任务台账（上一轮只报了 Bot/会话/消息）：用户才知道"这一轮做了什么"也搬过来了
+    const status = win.locator("[data-testid=settings-data-status]");
+    await expect(status).toContainText("1 条任务");
+    await expect(status).toContainText("2 步");
+    await expect(status).toContainText("1 个产物");
+    // 产物路径记的是导出那台机器上的绝对路径：导入端不去探测本地有没有它，只说"可能对不上"
+    await expect(status).toContainText("另一台机器");
 
     // 现有默认 Bot 的人格一个字都没改（这是硬约束：导入永远不覆盖）
     const agents = await win.evaluate(async () => {

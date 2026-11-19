@@ -223,17 +223,30 @@ function describeBundle(raw: unknown): { summary: string; error: string | null }
   };
 }
 
-/** 导入结果的人话。宿主已经按表给了数字与原因，这里只负责拼成一句能读的话 */
+/**
+ * 导入结果的人话。宿主已经按表给了数字与原因，这里只负责拼成一句能读的话。
+ *
+ * 任务那三个数上一轮漏了：只报 Bot/会话/消息，用户看不出"这一轮做了什么、留下了哪个文件"
+ * 有没有跟着搬过来。产物路径那句也不当错误：同一台机器上再导一次时路径其实是对的，
+ * 可导入端没有（也不该）去探测本地文件，所以只能说"可能对不上"。
+ */
 function importSummary(result: ImportResult): string {
   const imported = result.imported;
   const bots = imported["bots"] ?? 0;
   const sessions = imported["sessions"] ?? 0;
   const messages = imported["messages"] ?? 0;
+  const tasks = imported["taskRuns"] ?? 0;
+  const steps = imported["taskSteps"] ?? 0;
+  const artifacts = imported["taskArtifacts"] ?? 0;
   const skippedTotal = result.skipped.reduce((sum, row) => sum + row.count, 0);
-  const head = `已导入 ${bots} 个 Bot、${sessions} 个会话、${messages} 条消息`;
-  if (skippedTotal === 0) return `${head}，没有跳过任何东西。`;
+  const head = `已导入 ${bots} 个 Bot、${sessions} 个会话、${messages} 条消息、${tasks} 条任务、${steps} 步、${artifacts} 个产物`;
+  const otherMachine =
+    result.artifactPathsFromOtherMachine > 0
+      ? " 任务产物路径来自另一台机器，可能对不上当前的目录。"
+      : "";
+  if (skippedTotal === 0) return `${head}，没有跳过任何东西。${otherMachine}`;
   const reasons = result.skipped.map((row) => `${row.table} ${row.count} 项（${row.reason}）`).join("；");
-  return `${head}；跳过 ${skippedTotal} 项：${reasons}`;
+  return `${head}；跳过 ${skippedTotal} 项：${reasons}${otherMachine}`;
 }
 
 interface PendingImport {

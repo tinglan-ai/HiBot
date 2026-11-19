@@ -249,4 +249,11 @@ export interface ImportResult {
   imported: Record<string, number>;
   /** 跳过的行数与原因（例如同名 Bot 已存在） */
   skipped: { table: string; reason: string; count: number }[];
+  /**
+   * 写进来的任务产物条数：它们的 `path` 全是**导出那台机器**上的绝对路径。
+   *
+   * 导入端不去探测本地有没有那个文件——导入不该读用户的文件系统，而猜一个不存在的路径
+   * 比不猜更糟。这个数字只用来让界面说一句"路径可能对不上"，不做任何重写。
+   */
+  artifactPathsFromOtherMachine: number;
 }
