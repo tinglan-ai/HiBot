@@ -1,5 +1,6 @@
 import { allRows, getRow, runStatement, type Db } from "./db.js";
 import { newId } from "./ids.js";
+import { createSearchIndex, makeSnippet, planMatch } from "./search.js";
 
 export type Role = "user" | "assistant" | "system";
 export type PartKind = "text" | "reasoning" | "tool_call" | "attachment";
@@ -65,6 +66,13 @@ export interface SearchHitRow {
   role: Role;
   /** 命中位置前后各一小段，换行已压成空格 */
   snippet: string;
+  /**
+   * 片段里该高亮的位置（相对 snippet 的码点下标，左闭右开）。
+   *
+   * 不返回带标签的字符串：片段是用户/模型写进库的原文，拼 HTML 再 innerHTML
+   * 就是一条注入路径。界面按区间切文本节点渲染 <mark>。
+   */
+  highlightRanges: Array<[number, number]>;
   /** 这条消息的作者（群聊里用户要认出是谁说的）；用户消息为 null */
   authorAgentId: string | null;
   createdAt: number;
@@ -81,9 +89,6 @@ interface RawSearchHit {
   created_at: number;
 }
 
-/** 片段里命中词前后各留多少字 */
-const SNIPPET_RADIUS = 40;
-
 /**
  * LIKE 的通配符必须转义。
  *
@@ -93,30 +98,6 @@ const SNIPPET_RADIUS = 40;
  */
 function escapeLike(raw: string): string {
   return raw.replace(/[\\%_]/gu, (ch) => `\\${ch}`);
-}
-
-/**
- * 截一段命中附近的文字。
- *
- * 换行压成空格：列表里一行显示，留着 \n 会把后半截藏到看不见的地方。
- * 按码点切而不是按 UTF-16 下标：emoji 占两个单元，硬切会切出半个代理对。
- */
-function makeSnippet(content: string, query: string): string {
-  const flat = content.replace(/\s+/gu, " ");
-  const chars = Array.from(flat);
-  // LIKE 对 ASCII 大小写不敏感，片段定位跟着用同一个口径
-  const needle = query.toLowerCase();
-  const at = flat.toLowerCase().indexOf(needle);
-  if (at < 0) {
-    // 大小写/空白归一后对不上（比如查询里带换行）：给开头一段，总比空字符串好
-    return chars.slice(0, SNIPPET_RADIUS * 2).join("");
-  }
-  // indexOf 给的是 UTF-16 下标，含 emoji 时和码点下标不等，换算一次
-  const start = Array.from(flat.slice(0, at)).length;
-  const end = start + Array.from(needle).length;
-  const from = Math.max(0, start - SNIPPET_RADIUS);
-  const to = Math.min(chars.length, end + SNIPPET_RADIUS);
-  return `${from > 0 ? "…" : ""}${chars.slice(from, to).join("")}${to < chars.length ? "…" : ""}`;
 }
 
 const toMessage = (r: RawMessage): MessageRow => ({
@@ -140,6 +121,9 @@ const toPart = (p: RawPart): PartRow => ({
 });
 
 export function createMessagesRepo(db: Db) {
+  // 全文索引在第一次搜索时才真正探测/建虚表（见 search.ts 的 resolveMode）
+  const searchIndex = createSearchIndex(db);
+
   /**
    * 取一页"最近优先"的消息行（DESC），多取一条判断 hasMore。
    *
@@ -422,13 +406,32 @@ export function createMessagesRepo(db: Db) {
      * 把它们算进结果只会让"我记得它说过什么"变成一堆噪声。
      * 已归档的会话不参与：用户已经把那个对话删了，搜索结果再把它捞回来很惊吓。
      *
-     * GROUP BY m.id 一次去重：同一条消息里命中多个片段时只留一条
-     * （min(p.ordinal) 是为了让 SQLite 按规则取"第一个命中片段"的内容，
-     * 否则裸列来自哪一行没有保证）。
+     * 两条路，结果结构一样：
+     * - FTS5 索引（search.ts）：短语匹配，中文能搜任意子串，10 万条量级不再线性外推
+     * - LIKE 全表扫：没有 FTS5 的构建，或者查询里一个可检索的字都没有（纯标点）。
+     *   标点不进索引，硬查只会得到"没找到"，而用户明明记得那句话里有它。
      */
     search(input: { agentId: string; query: string; limit: number }): SearchHitRow[] {
       // NaN 会被绑成 NULL，LIMIT NULL 等于不限量（同一个坑历史接口踩过）
       const limit = Number.isFinite(input.limit) ? Math.max(1, Math.trunc(input.limit)) : 20;
+      const plan = planMatch(input.query);
+
+      if (plan !== null && searchIndex.mode === "fts5") {
+        // 先刷索引再查：队列里是"上次以来改过的正文"，
+        // 不刷就会搜到一个已经把内容改掉的旧索引
+        searchIndex.sync();
+        return searchIndex.query({ agentId: input.agentId, match: plan.match, limit }).map((r) => ({
+          sessionId: r.sessionId,
+          agentId: r.agentId,
+          title: r.title,
+          messageId: r.messageId,
+          role: r.role,
+          ...makeSnippet(r.content, plan.terms),
+          authorAgentId: r.authorAgentId,
+          createdAt: r.createdAt,
+        }));
+      }
+
       const rows = allRows<RawSearchHit>(
         db,
         `SELECT m.id AS message_id, m.session_id AS session_id, m.role AS role,
@@ -462,7 +465,8 @@ export function createMessagesRepo(db: Db) {
         title: r.title,
         messageId: r.message_id,
         role: r.role,
-        snippet: makeSnippet(r.content, input.query),
+        // LIKE 是整句当模式（%a b%），片段定位与高亮也按整句算，不切词
+        ...makeSnippet(r.content, [input.query]),
         authorAgentId: r.author_agent_id ?? null,
         createdAt: r.created_at,
       }));

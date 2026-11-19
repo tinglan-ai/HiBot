@@ -43,3 +43,24 @@ export function getRow<T>(db: Db, sql: string, ...params: Array<string | number 
 export function runStatement(db: Db, sql: string, ...params: Array<string | number | null>): void {
   db.prepare(sql).run(...params);
 }
+
+/**
+ * 这次构建里的 SQLite 是否带 FTS5。
+ *
+ * 会话搜索用它决定走全文索引还是退回 LIKE（见 ./search.ts）。搜标点的查询、
+ * 以及没编进 FTS5 的构建，都是同一条降级路。
+ *
+ * 探 pragma_module_list 而不是试着建一张虚表：建虚表会动 schema，
+ * 而这里只想"问一句"。查不到（老 SQLite 没有这个表值函数）也按不可用处理——
+ * 退到 LIKE 只是慢，抛出去会让搜索整块不可用。
+ */
+export function fts5Available(db: Db): boolean {
+  try {
+    const row = db
+      .prepare("SELECT count(*) AS n FROM pragma_module_list WHERE name = 'fts5'")
+      .get() as { n?: number } | undefined;
+    return (row?.n ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
