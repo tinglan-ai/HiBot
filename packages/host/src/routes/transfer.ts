@@ -164,7 +164,14 @@ export function createTransferRoutes(deps: TransferRouteDeps): Hono {
         if (row.count > 0) skipped.push({ table: row.table, reason: row.reason, count: row.count });
       }
 
-      const result: ImportResult = { meta: bundle.meta, imported: outcome.imported, skipped };
+      const result: ImportResult = {
+        meta: bundle.meta,
+        imported: outcome.imported,
+        skipped,
+        // 写进来的每个产物，路径都来自产出它的那台机器（可能不是这台）。用实际写入数而不是
+        // 包里声明的数：被跳过的任务连产物一起跳过了，那些路径根本没进库，不该吓用户
+        artifactPathsFromOtherMachine: outcome.imported["taskArtifacts"] ?? 0,
+      };
       return c.json(result);
     } catch (error) {
       // 事务已经回滚，库里一条都没多。仍然按 400 回：对用户来说这是"这次导入没成"，

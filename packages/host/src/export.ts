@@ -314,9 +314,15 @@ export function parseImportBundle(raw: unknown): ParseOutcome {
     return { ok: false, error: "导出包里没有 formatVersion，认不出是哪一版格式。" };
   }
   if (formatVersion !== EXPORT_FORMAT_VERSION) {
+    // 两个方向要分开说：比我们新就得先升级 HiBot（它的字段我们完全不认识，
+    // 硬按这一版读只会把别人的数据写成我们的形状），比我们旧则要重新导一次。
+    const newer = formatVersion > EXPORT_FORMAT_VERSION;
+    const source = newer ? "来自更新版本的 HiBot" : "是旧版 HiBot 导出的";
+    // 冒号后那句话才是用户下一步要做的：只说"版本不对"他会一直点重试
+    const advice = newer ? "先升级 HiBot 再导入。" : "用这一版 HiBot 重新导出一次再导入。";
     return {
       ok: false,
-      error: `这个包是第 ${formatVersion} 版格式，这版 HiBot 只认识第 ${EXPORT_FORMAT_VERSION} 版，换个版本再导。`,
+      error: `这个包${source}（第 ${formatVersion} 版格式，这版 HiBot 只认识第 ${EXPORT_FORMAT_VERSION} 版）：${advice}`,
     };
   }
 

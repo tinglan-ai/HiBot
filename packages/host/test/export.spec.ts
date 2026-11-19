@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { EXPORT_FORMAT_VERSION, type ExportBundle } from "@hibot/protocol";
+import { EXPORT_FORMAT_VERSION, type ExportBundle, type ImportResult } from "@hibot/protocol";
 import { createTransferRepo } from "@hibot/store";
 import {
   EXPORT_KEY_NOTE,
@@ -536,6 +536,219 @@ describe("任务的步骤与产物随包走", () => {
     const [task] = host.tasks.list("all", 10);
     // 这台机器上没有那个进程：照抄 running 会让界面一直等一个永远不会来的结果
     expect(task?.status).toBe("interrupted");
+  });
+});
+
+/**
+ * 跨版本兼容（这一轮的新账）。
+ *
+ * 老包这条以前只能靠"装一个旧版 HiBot"来验，而旧安装包留下的形状其实躺在 git 历史里
+ * （85a23a0，加 taskSteps/taskArtifacts 之前）：counts 里没有这两项，任务的 steps/artifacts
+ * 也不存在。手工造出那个形状，比装旧版更能守住"加字段不升版本"这个约定。
+ * 未来包那条守的是反方向：版本认识不了就必须明说，不许硬读、也不许静默忽略。
+ */
+describe("跨版本：旧包能进，未来包被明确拒绝", () => {
+  it("旧版 HiBot 的包（没有 taskSteps/taskArtifacts，任务里也没有步骤与产物）照样 200 导入", async () => {
+    const host = makeHost();
+    // 形状照 85a23a0（加步骤/产物之前）那一版的导出器逐字段抄：多一个字段就不是"旧包"了
+    const oldBundle = {
+      meta: {
+        formatVersion: 1,
+        scope: "full",
+        exportedAt: 1_700_000_000_000,
+        appVersion: "0.9.0",
+        // 当时的 counts 只有这几项：没有 taskSteps / taskArtifacts
+        counts: { providers: 1, bots: 1, sessions: 1, messages: 1, messageParts: 1, taskRuns: 1, approvals: 0, audit: 0, usageDays: 0 },
+        notes: [EXPORT_KEY_NOTE],
+      },
+      providers: [{ name: "公司网关", baseURL: "https://gw.example.com/v1", model: "m1", isDefault: true }],
+      bots: [
+        {
+          name: "小周",
+          emoji: "🛠",
+          avatar: null,
+          persona: "你是后端工程师。",
+          model: null,
+          providerName: "公司网关",
+          tier: "workspace",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      ui: { closeToTray: true, launchAtLogin: false, rememberWindow: true, theme: "light" },
+      sessions: [
+        { id: "s-old", botName: "小周", title: "老包里的对话", createdAt: 2, updatedAt: 2, participants: ["小周"] },
+      ],
+      messages: [
+        {
+          id: "m-old",
+          sessionId: "s-old",
+          role: "user",
+          seq: 1,
+          authorBotName: null,
+          createdAt: 3,
+          completedAt: null,
+          parts: [{ kind: "text", ordinal: 1, content: "老包里的消息", createdAt: 3 }],
+        },
+      ],
+      // 当时的任务行只有这些列：没有 steps / artifacts
+      taskRuns: [
+        {
+          sessionId: "s-old",
+          botName: "小周",
+          command: "npm run build",
+          status: "done",
+          createdAt: 4,
+          startedAt: 4,
+          finishedAt: 9,
+          exitCode: 0,
+          outputBytes: 12,
+        },
+      ],
+      approvals: [],
+      audit: [],
+      usage: [{ day: "2026-11-01", promptTokens: 1, completionTokens: 1, totalTokens: 2 }],
+    };
+
+    const res = await host.app.request("/v1/import", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify(oldBundle),
+    });
+    expect(res.status).toBe(200);
+    const result = (await res.json()) as ImportResult;
+
+    // 缺的两个字段按"空"处理，而不是拒包：加字段不升版本，旧包必须进得来
+    expect(result.imported).toMatchObject({
+      bots: 1,
+      sessions: 1,
+      messages: 1,
+      messageParts: 1,
+      taskRuns: 1,
+      taskSteps: 0,
+      taskArtifacts: 0,
+    });
+    // 网关照旧只报"不随包走"，没有别的跳过项：旧包不会因为缺字段多出跳过
+    expect(result.skipped).toEqual([
+      expect.objectContaining({ table: "providers", count: 1 }),
+    ]);
+    // 任务行照进：点开只是没有步骤可看，比"任务整个没导进来"诚实
+    const [task] = host.tasks.list("all", 10);
+    if (task === undefined) throw new Error("老包里的任务没导进来");
+    expect(task.command).toBe("npm run build");
+    expect(task.status).toBe("done");
+    expect(host.tasks.listSteps(task.id)).toEqual({ steps: [], artifacts: [] });
+    expect(host.messages.listBySession("s-old").map((message) => message.parts[0]?.content)).toEqual(["老包里的消息"]);
+    // 没有产物就没有"路径可能对不上"的提示
+    expect(result.artifactPathsFromOtherMachine).toBe(0);
+  });
+
+  it("有产物时结果里给出「路径来自另一台机器」的条数：不探测本地有没有那个文件", async () => {
+    const source = makeHost();
+    seedTask(source);
+    const exported = await (await source.app.request("/v1/export?scope=full", { headers: auth })).text();
+
+    // 造一个"另一台机器"：D:\ws\report.md 在这个库里、这台机器上都不存在。
+    // 导入仍然要把它记下来（它是"当时写过这个文件"的事实），只是如实报出条数
+    const target = makeHost();
+    const res = await target.app.request("/v1/import", { method: "POST", headers: auth, body: exported });
+    expect(res.status).toBe(200);
+    const result = (await res.json()) as ImportResult;
+    expect(result.imported["taskArtifacts"]).toBe(1);
+    expect(result.artifactPathsFromOtherMachine).toBe(1);
+  });
+
+  it("未来版本的包：明确说清「这包比 HiBot 新」，400 拒绝且库里一条都没写", async () => {
+    const host = makeHost();
+    const botsBefore = host.agents.list().length;
+    const sessionsBefore = host.sessions.list().length;
+
+    // 下一版才有的字段：顶层一个、meta 里一个、任务里一个。
+    // 静默丢掉它们等于"看起来导入成功、其实少了一半数据"
+    const futureBundle = {
+      meta: {
+        formatVersion: EXPORT_FORMAT_VERSION + 1,
+        scope: "full",
+        exportedAt: 1_800_000_000_000,
+        appVersion: "9.9.9",
+        counts: { bots: 1, sessions: 1, messages: 1, taskRuns: 1 },
+        notes: ["下一版的导出包"],
+        workspaceIndex: { revision: 3 },
+      },
+      providers: [],
+      bots: [
+        {
+          name: "未来的同事",
+          emoji: "🛰",
+          avatar: null,
+          persona: "",
+          model: null,
+          providerName: null,
+          tier: "workspace",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      ui: null,
+      sessions: [
+        {
+          id: "s-future",
+          botName: "未来的同事",
+          title: "下一版才有的对话",
+          createdAt: 1,
+          updatedAt: 1,
+          participants: ["未来的同事"],
+        },
+      ],
+      messages: [
+        {
+          id: "m-future",
+          sessionId: "s-future",
+          role: "user",
+          seq: 1,
+          authorBotName: null,
+          createdAt: 2,
+          completedAt: null,
+          parts: [{ kind: "text", ordinal: 1, content: "你好", createdAt: 2 }],
+        },
+      ],
+      taskRuns: [
+        {
+          sessionId: "s-future",
+          botName: "未来的同事",
+          command: "npm test",
+          status: "done",
+          createdAt: 2,
+          startedAt: 2,
+          finishedAt: 3,
+          exitCode: 0,
+          outputBytes: 1,
+          steps: [],
+          artifacts: [],
+          traceId: "下一版才有的关联",
+        },
+      ],
+      memories: [{ id: "mem-1", text: "下一版的记忆" }],
+    };
+
+    const res = await host.app.request("/v1/import", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify(futureBundle),
+    });
+    // 不是 500：这是我们认识的一个"更晚的格式"，不是服务坏了
+    expect(res.status).toBe(400);
+    const problem = (await res.json()) as { detail: string };
+    expect(problem.detail).toContain("更新版本");
+    expect(problem.detail).toContain(`第 ${EXPORT_FORMAT_VERSION + 1} 版`);
+    // 说清下一步：只说"版本不对"用户只会一直点重试
+    expect(problem.detail).toContain("升级 HiBot");
+
+    // 拒绝 = 一条都没写，不是"先写一半再说"
+    expect(host.agents.list()).toHaveLength(botsBefore);
+    expect(host.sessions.list()).toHaveLength(sessionsBefore);
+    expect(host.sessions.get("s-future")).toBeNull();
+    expect(host.tasks.list("all", 10)).toEqual([]);
   });
 });
 
