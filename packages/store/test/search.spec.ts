@@ -331,11 +331,19 @@ describe("没有 FTS5 的降级", () => {
  * 语料必须"像对话"：词表够大、每条消息的词不一样。用十来个词随机拼成的语料，
  * 每条消息都含几乎所有词，"搜什么都是命中几万条"——那种数据只测出 join 的成本，
  * 测不出真实使用下的手感。
+ *
+ * 报三把尺子，别混成一把：
+ * - **回填完成后的首查**：一次性成本（虚表刚灌满、第一次去查它），给宽阈值但必须打印；
+ * - **稳定查询**：用户连着搜时的手感，60ms；
+ * - **LIKE 对照**：改造前的成本，用来说明"索引到底买到了什么"。
+ * 首查慢不等于坏，但一定要能看见——把它并进"稳定查询"里只看一个数，
+ * 要么宽到失去意义，要么紧到天天红。
  */
 describe("性能基准（10 万条）", () => {
-  it("典型查询 < 60ms，并记一条 LIKE 对照", () => {
+  it("回填完成后首查单独记一笔、稳定查询 < 60ms，并记一条 LIKE 对照", () => {
     const dir = mkdtempSync(join(tmpdir(), "hibot-store-search-bench-"));
-    const db = openDb(join(dir, "hibot.db"));
+    const dbPath = join(dir, "hibot.db");
+    const db = openDb(dbPath);
     migrate(db, defaultMigrationsDir());
     const sessions = createSessionsRepo(db);
     const session = sessions.create({ agentId: "a", title: "压力测试" });
@@ -414,15 +422,31 @@ describe("性能基准（10 万条）", () => {
     expect(progress.remaining).toBe(0);
     expect(messages.indexState().warmup).toBe("done");
 
-    const measure = (query: string): { ms: number; hits: number } => {
+    const measure = (repo: typeof messages, query: string): { ms: number; hits: number } => {
       const at = performance.now();
-      const hits = messages.search({ agentId: "a", query, limit: 20 }).length;
+      const hits = repo.search({ agentId: "a", query, limit: 20 }).length;
       return { ms: performance.now() - at, hits };
     };
 
-    // 冷查询与热查询都量：索引页第一次进缓存的那一下也要算进去
-    const distinctive = measure("牛肉汉堡");
-    const repeat = measure("牛肉汉堡");
+    /*
+     * 回填完成之后的**第一次** FTS 查询，单独量、单独断言。
+     *
+     * 为什么它必须是一条独立的数：这 10 万条正文是刚刚才写进虚表的，第一次去查
+     * 要先把虚表的内部表读出来、给那句 MATCH 立一次查询计划。它只发生一次，
+     * 但正好落在"用户第一次点搜索"上——和"第 3 次搜索"不是同一件事。
+     * 阈值给宽到 300ms（一次性的成本可以忍），但**实测值必须打出来**：
+     * 宽阈值配上不打印的数字，等于把"哪天从 2ms 变成 250ms"藏起来。
+     */
+    const firstAfterBackfill = measure(messages, "牛肉汉堡");
+    /*
+     * 后续查询：用户在同一个索引上连着搜，这一档才是日常手感，卡 60ms。
+     * 连跑 5 次取最坏值：单次取值撞上一次 GC 就红，而"最坏值也在预算内"才是承诺。
+     * 60ms 顺带守住了另一件事——**不许悄悄退回 LIKE**：同一份数据上 LIKE 要 70-80ms
+     * （下面那条对照），一旦哪天索引没刷成、搜索静默降级，这条会红而不是"看起来还行"。
+     */
+    const steady = Array.from({ length: 5 }, () => measure(messages, "牛肉汉堡"));
+    const worstSteady = Math.max(...steady.map((run) => run.ms));
+    const medianSteady = steady.map((run) => run.ms).toSorted((a, b) => a - b)[2]!;
 
     // 对照：老的 LIKE 全表扫（降级路径的 SQL），同一份数据
     const likeAt = performance.now();
@@ -437,18 +461,41 @@ describe("性能基准（10 万条）", () => {
       .all("%牛肉汉堡%");
     const likeMs = performance.now() - likeAt;
 
+    /*
+     * 再量一遍"重启之后第一次搜"：上面那次是同一个连接、同一次会话里刚刷完就查，
+     * 页缓存是满的；真实用户的稳态多半是"上次升完级、关了应用、第二天再打开来搜"。
+     * 换一个连接查同一个库就等于换了一份 SQLite 页缓存（OS 文件缓存仍是热的——
+     * Windows 上没法可靠地丢掉它，所以这一档是**下界**，真冷盘只会更慢）。
+     * 它单独量，是因为"开工第一下慢"比"搜到第 4 次才慢"更刺眼。
+     */
+    db.close();
+    const reopenedDb = openDb(dbPath);
+    const reopened = createMessagesRepo(reopenedDb);
+    expect(reopened.indexState()).toEqual({ mode: "fts5", warmup: "done" });
+    const firstAfterReopen = measure(reopened, "牛肉汉堡");
+    const steadyAfterReopen = Array.from({ length: 3 }, () => measure(reopened, "牛肉汉堡"));
+    const worstAfterReopen = Math.max(...steadyAfterReopen.map((run) => run.ms));
+
     console.info(
       `[search-bench] 10 万条：存量回填 ${backfillMs.toFixed(0)}ms（${batchMs.length} 批，最坏 ${worstBatchMs.toFixed(0)}ms/批）｜` +
-        `回填未完成时搜索 ${duringMs.toFixed(0)}ms（LIKE 兜底）｜FTS ${distinctive.ms.toFixed(1)}ms / 复测 ${repeat.ms.toFixed(1)}ms / ` +
+        `回填未完成时搜索 ${duringMs.toFixed(0)}ms（LIKE 兜底）｜` +
+        `回填完成后首查 ${firstAfterBackfill.ms.toFixed(1)}ms、稳定中位 ${medianSteady.toFixed(1)}ms（最坏 ${worstSteady.toFixed(1)}ms）｜` +
+        `换连接首查 ${firstAfterReopen.ms.toFixed(1)}ms、稳定最坏 ${worstAfterReopen.toFixed(1)}ms｜` +
         `LIKE 对照 ${likeMs.toFixed(1)}ms（对照 ${likeRows.length} 条）｜灌库 ${setupMs.toFixed(0)}ms`,
     );
 
-    expect(distinctive.hits).toBe(5);
-    expect(repeat.hits).toBe(5);
-    expect(distinctive.ms).toBeLessThan(60);
-    expect(repeat.ms).toBeLessThan(60);
+    // 命中的条数三条路必须一样：慢可以谈，少一条不行
+    for (const run of [firstAfterBackfill, firstAfterReopen, ...steady, ...steadyAfterReopen]) {
+      expect(run.hits).toBe(5);
+    }
+    // 首查：只发生一次，宽到 300ms。实测值在上面那行日志里——不看数字就看不出退步
+    expect(firstAfterBackfill.ms).toBeLessThan(300);
+    expect(firstAfterReopen.ms).toBeLessThan(300);
+    // 稳定态才是用户每天的手感
+    expect(worstSteady).toBeLessThan(60);
+    expect(worstAfterReopen).toBeLessThan(60);
     // 单批上限：回填期间最长也就占事件循环这么久（10 万条 200 批，每批约 10ms）
     expect(worstBatchMs).toBeLessThan(200);
-    db.close();
+    reopenedDb.close();
   }, 120_000);
 });
