@@ -6,6 +6,14 @@ export const HealthResponse = z.object({
   dbVersion: z.number().int(),
   uptimeMs: z.number().int().nonnegative(),
   protocolVersion: z.number().int(),
+  /**
+   * 全文搜索走的是哪条路。
+   *
+   * 可选而不是必填：老宿主不报这个字段，新界面不该因此读不出健康状态。
+   * 报出来的意义是"能不能信这个搜索是索引级的"——某些 SQLite 构建没有 FTS5，
+   * 那时退化成 LIKE 全表扫，10 万条之后会明显变慢，用户与我们都该知道现在处在哪一种。
+   */
+  search: z.enum(["fts5", "like"]).optional(),
 });
 export type HealthResponse = z.infer<typeof HealthResponse>;
 

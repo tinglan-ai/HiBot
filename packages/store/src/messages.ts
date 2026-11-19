@@ -178,6 +178,15 @@ export function createMessagesRepo(db: Db) {
 
   return {
     /**
+     * 全文搜索现在走哪条路（fts5 / like）。
+     *
+     * 给健康检查用：某些 SQLite 构建没有 FTS5，那时会静默退化成 LIKE 全表扫，
+     * 10 万条之后会明显变慢。把模式报出来，用户与我们都不用去猜"为什么搜索变卡了"。
+     * 只读——真正的探测/建表仍发生在第一次搜索里（见 search.ts 的 resolveMode）。
+     */
+    searchMode: (): "fts5" | "like" => searchIndex.mode,
+
+    /**
      * 追加一条消息；同一 clientMessageId 重复调用返回既有消息（幂等）。
      *
      * seq 用 INSERT ... SELECT COALESCE(MAX(seq),0)+1 单语句算，不再先查再插。

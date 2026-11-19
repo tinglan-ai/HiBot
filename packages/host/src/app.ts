@@ -945,6 +945,8 @@ export function buildApp(options: BuildAppOptions): Hono {
         dbVersion: options.dbVersion ?? 0,
         uptimeMs: Date.now() - startedAt,
         protocolVersion: PROTOCOL_VERSION,
+        // 报出来，免得"搜索为什么变卡了"要靠猜：没有 FTS5 的构建会退化成全表扫
+        search: messages.searchMode(),
       }),
     ),
   );
