@@ -1,4 +1,4 @@
-import { allRows, fts5Available, type Db } from "./db.js";
+import { allRows, fts5Available, getRow, type Db } from "./db.js";
 
 /**
  * 会话内搜索的全文索引（FTS5）+ 命中片段/高亮。
@@ -14,18 +14,63 @@ import { allRows, fts5Available, type Db } from "./db.js";
  *
  * 为什么正文不直接写进虚表，而要经过 migrations/0018 张开的队列表：
  * 拆字只能在 JS 里做，而 message_parts 的写入并不都经过 store（导入包、老代码、直接 SQL）。
- * 触发器负责"任何写入都登记 rowid"，JS 负责在搜索前把登记的 rowid 刷进虚表。
+ * 触发器负责"任何写入都登记 rowid"，JS 负责把登记的 rowid 刷进虚表。
  * 好处是搜索结果永远等于库里的当前内容，不会出现"这条漏索引了"的静默错。
+ *
+ * 为什么刷索引是"分批 + 可中断"的：升级后队列里可能攒着 10 万条存量，
+ * 一次性刷完要 2 秒——那 2 秒无论是花在"第一次搜索"还是"启动"上，用户都能感觉到卡。
+ * 现在由宿主在启动后的空闲时间一批一批刷（每批 500 行，批间让出事件循环），
+ * 刷不完也不影响用：队列非空时搜索整体走 LIKE（与改造前完全一致，只是慢一点），
+ * 一条都不会少；刷空了才走 FTS。
  */
 
 /** 搜索实际走的路。上报给健康检查与测试用 */
 export type SearchMode = "fts5" | "like";
+
+/**
+ * 存量回填的进度：
+ * - pending：还没开始刷（队列里攒着升级前的存量）
+ * - running：正在分批刷
+ * - done：队列空了，索引覆盖了库里全部正文
+ */
+export type WarmupState = "pending" | "running" | "done";
+
+/** 一次 sync 的进度 */
+export interface QueueProgress {
+  /**
+   * 队列已刷空 = 索引覆盖了库里全部正文，**这时才可以放心走 FTS**。
+   * 队列还剩东西时必须退回 LIKE：否则"索引里没有"会变成界面上的"没找到"，
+   * 而用户明明记得那句话——静默丢结果是最坏的一种错。
+   */
+  done: boolean;
+  /** 刷完之后队列里还剩多少行 */
+  remaining: number;
+}
+
+export interface SearchIndexState {
+  mode: SearchMode;
+  warmup: WarmupState;
+}
 
 /** 片段里命中位置前后各留多少个码点 */
 const SNIPPET_RADIUS = 40;
 
 const FTS_TABLE = "message_search";
 const QUEUE_TABLE = "message_search_queue";
+
+/**
+ * 一批刷多少行。实测 10 万条存量总耗时 2.0–2.1s，折下来 500 行约 10ms：
+ * 一批就是一个界面帧的量级，刷完就让出事件循环，用户感觉不到它。
+ */
+const DEFAULT_BATCH_SIZE = 500;
+
+/**
+ * 一次 sync 最多刷几批（默认 500×20 = 1 万行）。
+ *
+ * 单次调用必须有上限：不限量的话，正在排队的那次调用会把 10 万条一口气刷完，
+ * 期间事件循环完全停住——那正是要挪走的那 2 秒，只是换了个地方卡。
+ */
+const DEFAULT_MAX_BATCHES = 20;
 
 /**
  * "可检索字符"的唯一口径：字母、数字、汉字（以及其它文字）。
@@ -53,8 +98,8 @@ const NON_INDEXABLE = /[^\p{L}\p{N}]+/gu;
  * 索引里存的正文形态："牛肉汉堡" → "牛 肉 汉 堡"。
  *
  * 实现上先整段正则替掉不可检索的字符再拆码点，而不是逐字符 test：
- * 升级后第一次搜索要把存量正文一次性刷进索引（10 万条消息实测 2.7s→1.4s），
- * 逐字符调正则在那个循环里是主要开销。口径与 indexableChars 一致。
+ * 存量回填要对 10 万条正文各走一遍（实测这一处占了回填总耗时的一半以上），
+ * 逐字符调正则在那几个循环里是主要开销。口径与 indexableChars 一致。
  */
 export function toIndexText(text: string): string {
   return Array.from(text.replace(NON_INDEXABLE, "").toLowerCase()).join(" ");
@@ -187,9 +232,17 @@ interface RawIndexedHit {
 export interface SearchIndex {
   /** 实际走的路。第一次访问时才探测：探测要建虚表，不该在打开库时就做 */
   readonly mode: SearchMode;
-  /** 把队列里攒下的正文刷进索引。幂等：队列为空就什么都不做 */
-  sync(): void;
-  /** 跑一次 FTS 查询（调用方先 sync） */
+  /** 只读状态：搜索该走哪条路、存量回填到哪一步 */
+  indexState(): SearchIndexState;
+  /**
+   * 把队列里攒下的正文分批刷进索引。幂等：队列为空就什么都不做。
+   *
+   * 一次调用最多刷 `batchSize × maxBatches` 行，然后把控制权还给调用方——
+   * 批与批之间让出事件循环是调用方的事（宿主在启动后的空闲时间做，见 host 的
+   * warmUpSearchIndex）；store 这里不藏任何定时器与全局状态。
+   */
+  sync(options?: { batchSize?: number; maxBatches?: number }): QueueProgress;
+  /** 跑一次 FTS 查询（调用方先确认 sync 的 done 为 true） */
   query(input: { agentId: string; match: string; limit: number }): IndexedHit[];
 }
 
@@ -224,6 +277,8 @@ const QUERY_SQL = `SELECT m.id AS message_id, m.session_id AS session_id, m.role
 
 export function createSearchIndex(db: Db): SearchIndex {
   let mode: SearchMode | null = null;
+  /** 回填是否已经开始过。只有它能把 pending 和 running 分开（两者队列都非空） */
+  let warmupStarted = false;
 
   function resolveMode(): SearchMode {
     if (mode !== null) return mode;
@@ -250,23 +305,33 @@ export function createSearchIndex(db: Db): SearchIndex {
     return mode;
   }
 
-  function sync(): void {
-    /*
-     * 没有 FTS5 就什么都不刷，队列也**不清空**：那批 rowid 是唯一记得
-     * "这些正文还没进索引"的地方，将来换成带 FTS5 的构建时还得靠它补课。
-     */
-    if (resolveMode() !== "fts5") return;
-    const pending = allRows<{ part_rowid: number }>(db, `SELECT part_rowid FROM ${QUEUE_TABLE}`);
-    if (pending.length === 0) return;
+  /** 队列里还有多少行待刷（每批都重新数，理由见 sync） */
+  function queueRemaining(): number {
+    const row = getRow<{ n: number }>(db, `SELECT COUNT(*) AS n FROM ${QUEUE_TABLE}`);
+    return row?.n ?? 0;
+  }
+
+  /**
+   * 刷一批：只摘掉这一批的登记，返回这一批实际刷了多少行。
+   *
+   * 一个事务包住一批的"删旧索引行 + 写新索引行 + 摘登记"：中途失败整体回滚，
+   * 剩下的登记还在，下次接着刷。**不能**像老实现那样刷完再 `DELETE FROM queue` 清空整队——
+   * 刷到一半崩掉又删了队列，剩下的正文就永远进不了索引，
+   * 而搜索会以为自己拿到的是全量（静默丢结果）。
+   */
+  function flushBatch(limit: number): number {
+    const pending = allRows<{ part_rowid: number }>(
+      db,
+      `SELECT part_rowid FROM ${QUEUE_TABLE} LIMIT ?`,
+      limit,
+    );
+    if (pending.length === 0) return 0;
 
     const lookup = db.prepare("SELECT kind, content FROM message_parts WHERE rowid = ?");
     const remove = db.prepare(`DELETE FROM ${FTS_TABLE} WHERE rowid = ?`);
     const upsert = db.prepare(`INSERT INTO ${FTS_TABLE}(rowid, chars) VALUES (?, ?)`);
+    const dequeue = db.prepare(`DELETE FROM ${QUEUE_TABLE} WHERE part_rowid = ?`);
 
-    /*
-     * 一次事务刷完：中途失败就整体回滚，队列还在，下次搜索会重来。
-     * 不能边刷边删队列——刷到一半崩掉又删了队列，那批正文就永远进不了索引了。
-     */
     db.exec("BEGIN");
     try {
       for (const row of pending) {
@@ -279,13 +344,61 @@ export function createSearchIndex(db: Db): SearchIndex {
           // 空正文（只有标点/还没写出字）不必占一行索引
           if (indexed !== "") upsert.run(row.part_rowid, indexed);
         }
+        dequeue.run(row.part_rowid);
       }
-      db.exec(`DELETE FROM ${QUEUE_TABLE}`);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
+    return pending.length;
+  }
+
+  /**
+   * 分批刷队列，返回这一轮的进度。
+   *
+   * 形状由三件事决定：
+   * - **分批**：一次只取 batchSize 行，批间让出事件循环由调用方负责；
+   * - **有上限**：单次最多 maxBatches 批，避免一次调用把事件循环占满；
+   * - **可续**：只摘掉已刷完的那批 rowid，剩下的下次接着来。
+   */
+  function sync(options: { batchSize?: number; maxBatches?: number } = {}): QueueProgress {
+    /*
+     * 没有 FTS5 就什么都不刷，队列也**不清空**：那批 rowid 是唯一记得
+     * "这些正文还没进索引"的地方，将来换成带 FTS5 的构建时还得靠它补课。
+     */
+    if (resolveMode() !== "fts5") return { done: true, remaining: 0 };
+
+    const batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
+    const maxBatches = options.maxBatches ?? DEFAULT_MAX_BATCHES;
+
+    let remaining = queueRemaining();
+    if (remaining > 0) warmupStarted = true;
+    for (let batch = 0; batch < maxBatches && remaining > 0; batch += 1) {
+      flushBatch(batchSize);
+      /*
+       * 每批都重新数一遍，而不是拿 remaining 减去刷掉的行数。
+       * 第二个窗口、dev:host CLI 也可能在同一条 WAL 上写（ADR-0012），
+       * 算出来的差值会少报；少报 = 调用方以为刷完了，于是拿不完整的索引去搜。
+       */
+      remaining = queueRemaining();
+    }
+    return { done: remaining === 0, remaining };
+  }
+
+  /**
+   * 只读状态：搜索该走哪条路、存量回填到哪一步。给健康检查、启动预热与测试用。
+   *
+   * warmup 的口径就是"队列里还有没有没进索引的正文"——它同时是
+   * "此刻走 FTS 的结果是否完整"的开关（见 messages.search）。
+   */
+  function indexState(): SearchIndexState {
+    const current = resolveMode();
+    // 没有 FTS5 就没有"待回填"这回事：搜索从头到尾走 LIKE，
+    // 报 pending/running 只会让预热轮询永远等下去
+    if (current !== "fts5") return { mode: current, warmup: "done" };
+    if (queueRemaining() === 0) return { mode: current, warmup: "done" };
+    return { mode: current, warmup: warmupStarted ? "running" : "pending" };
   }
 
   function query(input: { agentId: string; match: string; limit: number }): IndexedHit[] {
@@ -315,6 +428,7 @@ export function createSearchIndex(db: Db): SearchIndex {
     get mode(): SearchMode {
       return resolveMode();
     },
+    indexState,
     sync,
     query,
   };
