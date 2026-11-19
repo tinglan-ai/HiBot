@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseShortcut } from "./keys.js";
 import {
   KEY_COMMANDS,
@@ -16,6 +16,8 @@ import {
   setOverride,
   shortcutFromEvent,
   shortcutText,
+  subscribeOverrides,
+  syncKeymapFromStorage,
   writeOverrides,
   type KeyOverrides,
   type KeyStore,
@@ -81,15 +83,33 @@ describe("KEY_COMMANDS", () => {
     expect(detectConflicts(NO_OVERRIDES)).toEqual([]);
   });
 
-  it("App 里那两个固定键登记在里面但不可改，且写明了原因", () => {
+  it("App 里那两个固定键与外壳接管的开新窗口都登记在里面但不可改，且写明了原因", () => {
     const fixed = KEY_COMMANDS.filter((command) => !command.customizable);
     expect(fixed.map((command) => command.id).toSorted()).toEqual(
-      ["open-keymap", "scroll-to-end", "scroll-to-start"].toSorted(),
+      ["new-window", "open-keymap", "scroll-to-end", "scroll-to-start"].toSorted(),
     );
     for (const command of fixed) {
       // 只说"不能改"而不说为什么，用户会以为是坏了
       expect(command.fixedReason, command.id).toBeTruthy();
     }
+  });
+
+  it("Ctrl+Shift+N 登记在册（外壳接管），明确不可改并说清为什么", () => {
+    const command = KEY_COMMANDS.find((item) => item.id === "new-window");
+    expect(command?.defaultShortcut).toBe("Ctrl+Shift+N");
+    expect(command?.group).toBe("global");
+    expect(command?.customizable).toBe(false);
+    expect(command?.fixedReason).toContain("preload");
+
+    // 展示文案跟着平台走，和速查表其它行同一条路
+    expect(shortcutText(NO_OVERRIDES, "new-window", "other")).toBe("Ctrl+Shift+N");
+    expect(shortcutText(NO_OVERRIDES, "new-window", "mac")).toBe("⌘⇧N");
+
+    // 不可改：绕过界面直接调也写不进去（不然会变成"注册表说不可改、存储里却有覆盖"）
+    const altW = parseShortcut("Alt+W");
+    expect(altW).not.toBeNull();
+    if (altW === null) return;
+    expect(setOverride(NO_OVERRIDES, "new-window", altW)).toEqual({ ok: false, reason: "locked" });
   });
 
   it("命令 id 与命令面板的动作 id 对得上（两处说的是一件事）", () => {
@@ -366,3 +386,49 @@ describe("模块级状态（界面读的那一份）", () => {
     expect(getOverrides()).toEqual({});
   });
 });
+
+describe("跨窗口：别的窗口改了键", () => {
+  afterEach(() => {
+    resetAllOverrides();
+  });
+
+  it("storage 事件到达后状态换成新值，订阅者被通知一次", () => {
+    // 事件只在**别的窗口**改动时触发，所以这里拿一份"别的窗口写好的"存储
+    const store = makeStore({ [KEYMAP_STORAGE_KEY]: JSON.stringify({ "open-settings": "Alt+," }) });
+    const listener = vi.fn();
+    const stop = subscribeOverrides(listener);
+
+    syncKeymapFromStorage(store, { key: KEYMAP_STORAGE_KEY });
+
+    expect(getOverrides()).toEqual({ "open-settings": "Alt+," });
+    expect(listener).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("别的键变化不理会：状态不动，也不通知", () => {
+    const store = makeStore({ "hibot.theme": "dark" });
+    const listener = vi.fn();
+    const stop = subscribeOverrides(listener);
+
+    syncKeymapFromStorage(store, { key: "hibot.theme" });
+
+    expect(listener).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("key 为 null（存储被清空）也重新读一遍：等于全部恢复默认", () => {
+    expect(applyOverride("open-settings", parseShortcut("Alt+,")).ok).toBe(true);
+    syncKeymapFromStorage(makeStore(), { key: null });
+    expect(getOverrides()).toEqual({});
+  });
+
+  it("退订之后不再被通知（订阅器不许泄漏）", () => {
+    const listener = vi.fn();
+    const stop = subscribeOverrides(listener);
+    stop();
+
+    syncKeymapFromStorage(makeStore(), { key: KEYMAP_STORAGE_KEY });
+    expect(listener).not.toHaveBeenCalled();
+  });
+});
+

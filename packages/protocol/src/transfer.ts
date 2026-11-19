@@ -119,7 +119,42 @@ export interface ExportMessage {
   parts: ExportMessagePart[];
 }
 
-/** 后台任务台账（导出给别的工具看，**导入端不接收**：输出不在包里） */
+/**
+ * 任务的一步（一次工具调用）。
+ *
+ * 不带 messageId：它是这台机器上的内部关联，换台机器导入时消息 id 可能被换成新的
+ * （见 importBundle 里"id 撞了就新建"），照搬过去会指向另一条消息——记一个错的关联
+ * 比不记更糟。步骤自己的 tool/label/status/耗时足以说明当时发生了什么。
+ */
+export interface ExportTaskStep {
+  /** 同一任务内从 1 递增，导入端按它恢复顺序 */
+  seq: number;
+  toolName: string;
+  label: string;
+  status: "ok" | "error" | "denied";
+  startedAt: number;
+  finishedAt: number;
+  note: string | null;
+}
+
+/**
+ * 任务产出的一个文件。
+ *
+ * path 是**产出它的那台机器**上的绝对路径：导入后它只是"当时写了这个文件"的记录，
+ * 换台机器那个位置通常什么都没有。不在这里做路径重写——猜一个不存在的路径更糟。
+ */
+export interface ExportTaskArtifact {
+  path: string;
+  bytes: number;
+  createdAt: number;
+}
+
+/**
+ * 后台任务台账。输出文本不在包里（那是 JobService 的内存缓冲，重启用不了），
+ * 但任务行**会被导入**：步骤与产物要挂在它下面，没有任务行的话导入后点开详情是空的。
+ * 步骤与产物内联在这里而不是另开两张平表：和 messages[].parts 同一个理由——
+ * 打开包就能读出一件事从头到尾走了几步、留下了哪些文件，不用自己做 join。
+ */
 export interface ExportTaskRun {
   sessionId: string;
   botName: string | null;
@@ -130,6 +165,9 @@ export interface ExportTaskRun {
   finishedAt: number | null;
   exitCode: number | null;
   outputBytes: number;
+  /** 老包没有这两项：导入端按"空"处理，不是"坏了" */
+  steps?: ExportTaskStep[];
+  artifacts?: ExportTaskArtifact[];
 }
 
 /**

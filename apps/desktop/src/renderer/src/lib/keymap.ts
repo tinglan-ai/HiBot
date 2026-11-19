@@ -107,6 +107,16 @@ export const KEY_COMMANDS: readonly KeyCommand[] = [
     customizable: true,
   },
   {
+    id: "new-window",
+    label: "开一扇新窗口",
+    group: "global",
+    defaultShortcut: "Ctrl+Shift+N",
+    customizable: false,
+    // 这个键在 preload 里就被接管了（React 还没挂载时按下去也不丢），
+    // 渲染器改不了它；不写清原因，用户会以为这一行是坏掉的
+    fixedReason: "由外壳（preload）直接接管，固定不可改：它在页面加载前就生效，渲染器里改不动",
+  },
+  {
     id: "toggle-theme",
     label: "切换浅色 / 深色",
     group: "global",
@@ -418,6 +428,30 @@ function commit(next: KeyOverrides): void {
   // 直接遍历 Set：订阅者在回调里退订时迭代器会跳过已删除项，不漏也不重
   for (const listener of listeners) listener();
 }
+
+/**
+ * 别的窗口改了键 → 本窗口跟上（多窗口：ADR-0012）。
+ *
+ * storage 事件**只在别的窗口改动时触发**，同一个窗口写 localStorage 不会惊动自己，
+ * 正好是"另一扇窗口改了 → 我这边跟着换键"要的那半。
+ * 值没变也照样通知：跨窗口改键是低频动作，多一次重渲染比多一份深比较便宜，
+ * 而漏一次通知的后果是"另一扇窗按着旧键"。
+ */
+export function syncKeymapFromStorage(
+  source: KeyStore | null,
+  event: { readonly key: string | null },
+): void {
+  // key 为 null = 整个存储被清空：重新读一遍（等于全部恢复默认）
+  if (event.key !== null && event.key !== KEYMAP_STORAGE_KEY) return;
+  state = readOverrides(source);
+  for (const listener of listeners) listener();
+}
+
+// 模块是渲染器里的单例，加载一次就挂一次监听。node（单测）里没有 addEventListener，
+// 可选调用让 import 不会炸。
+globalThis.addEventListener?.("storage", (event) => {
+  syncKeymapFromStorage(runtimeStore(), event);
+});
 
 /** 改一条命令的键（null = 恢复默认）。冲突/不可改时不写，把原因返回给界面说人话 */
 export function applyOverride(commandId: string, shortcut: Shortcut | null): OverrideResult {

@@ -148,14 +148,14 @@ export function createTransferRoutes(deps: TransferRouteDeps): Hono {
       skipped.push(...outcome.skipped);
 
       // 包里带了、但这版导入不写库的表：在结果里逐条说明，不让用户以为它们丢了。
-      // 这些数据属于产生它的那台机器（证据链/任务台账），或者根本还原不回去（按天用量）
+      // 这些数据属于产生它的那台机器（证据链），或者根本还原不回去（按天用量）。
+      // 任务台账不在这一列了：任务行与它的步骤/产物现在会被导入（见 store 的 importBundle）
       const notImported: Array<{ table: string; count: number; reason: string }> = [
         {
           table: "providers",
           count: bundle.providers.length,
           reason: "网关不随包走：包里没有密钥，导入后要去「设置 → 网关」重填 API Key",
         },
-        { table: "taskRuns", count: bundle.taskRuns?.length ?? 0, reason: "任务台账只对产生它的那台机器有意义（输出不在包里）" },
         { table: "approvals", count: bundle.approvals?.length ?? 0, reason: "审批历史属于产生它的那台机器，不跨机器合并" },
         { table: "audit", count: bundle.audit?.length ?? 0, reason: "审计是这台机器上的证据链，不跨机器合并" },
         { table: "usage", count: bundle.usage?.length ?? 0, reason: "用量是按天聚合的，没有原始事件可以还原" },

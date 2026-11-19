@@ -67,15 +67,17 @@ describe("KeymapSettings", () => {
     }
   });
 
-  it("不可改的两条以只读行列出并写明原因（没有「改」按钮）", () => {
+  it("不可改的几条以只读行列出并写明原因（没有「改」按钮）", () => {
     const html = render();
-    for (const id of ["open-keymap", "scroll-to-start", "scroll-to-end"]) {
+    for (const id of ["open-keymap", "scroll-to-start", "scroll-to-end", "new-window"]) {
       expect(html, id).toContain(`data-testid="keymap-fixed-${id}"`);
       expect(html, id).not.toContain(`data-testid="keymap-edit-${id}"`);
     }
     // 原因不能是一句空话：读屏也要能念到
     expect(html).toContain("由 App 直接监听");
     expect(html).toContain("原生行为");
+    // 外壳接管的 Ctrl+Shift+N 也要说清"为什么没有改的按钮"
+    expect(html).toContain("由外壳（preload）直接接管");
   });
 
   it("每颗按钮都有可访问名字：同名按钮靠 aria-label 说出改的是哪一条", () => {

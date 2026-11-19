@@ -1,4 +1,11 @@
-import type { ExportBot, ExportMessage, ExportSession } from "@hibot/protocol";
+import type {
+  ExportBot,
+  ExportMessage,
+  ExportSession,
+  ExportTaskArtifact,
+  ExportTaskRun,
+  ExportTaskStep,
+} from "@hibot/protocol";
 import { allRows, type Db } from "./db.js";
 import { newId } from "./ids.js";
 
@@ -72,6 +79,8 @@ export interface TransferSnapshot {
     decidedAt: number | null;
   }>;
   taskRuns: Array<{
+    /** 只用来把步骤与产物挂回它们那条任务：任务 id 换台机器就失效，包里不带它 */
+    id: string;
     sessionId: string;
     agentId: string | null;
     command: string;
@@ -81,6 +90,9 @@ export interface TransferSnapshot {
     finishedAt: number | null;
     exitCode: number | null;
     outputBytes: number;
+    /** 步骤按 seq、产物按写入顺序。和 messages.parts 一样内联在任务里 */
+    steps: ExportTaskStep[];
+    artifacts: ExportTaskArtifact[];
   }>;
   audit: Array<{
     sessionId: string | null;
@@ -102,6 +114,11 @@ export interface ImportInput {
   bots: Array<ExportBot & { providerId: string | null }>;
   sessions: ExportSession[];
   messages: ExportMessage[];
+  /**
+   * 任务（含内联的步骤与产物）。可选：老包与直接调这个仓储的代码都没有这一项，
+   * 按"空"处理就行——不导任务本来也不会写错任何东西。
+   */
+  taskRuns?: ExportTaskRun[];
 }
 
 export interface ImportOutcome {
@@ -144,6 +161,41 @@ export function createTransferRepo(db: Db) {
         const list = partsByMessage.get(part.messageId);
         if (list === undefined) partsByMessage.set(part.messageId, [part]);
         else list.push(part);
+      }
+
+      // 任务步骤与产物（0017 新增的两张表）。按 task_id 分好组再挂到任务上：
+      // 一次读全表、在内存里归并，比给每条任务各查一次少走 N 次 SQL 往返
+      const stepsByTask = new Map<string, ExportTaskStep[]>();
+      for (const row of allRows<ExportTaskStep & { taskId: string }>(
+        db,
+        `SELECT task_id AS taskId, seq, tool_name AS toolName, label, status,
+                started_at AS startedAt, finished_at AS finishedAt, note
+           FROM task_steps ORDER BY task_id ASC, seq ASC`,
+      )) {
+        // 显式挑字段而不是解构掉 taskId：包里的步骤本来就不该带任务 id
+        const step: ExportTaskStep = {
+          seq: row.seq,
+          toolName: row.toolName,
+          label: row.label,
+          status: row.status,
+          startedAt: row.startedAt,
+          finishedAt: row.finishedAt,
+          note: row.note,
+        };
+        const list = stepsByTask.get(row.taskId);
+        if (list === undefined) stepsByTask.set(row.taskId, [step]);
+        else list.push(step);
+      }
+      const artifactsByTask = new Map<string, ExportTaskArtifact[]>();
+      for (const row of allRows<ExportTaskArtifact & { taskId: string }>(
+        db,
+        `SELECT task_id AS taskId, path, bytes, created_at AS createdAt
+           FROM task_artifacts ORDER BY task_id ASC, created_at ASC, id ASC`,
+      )) {
+        const artifact: ExportTaskArtifact = { path: row.path, bytes: row.bytes, createdAt: row.createdAt };
+        const list = artifactsByTask.get(row.taskId);
+        if (list === undefined) artifactsByTask.set(row.taskId, [artifact]);
+        else list.push(artifact);
       }
 
       // 消息按 (会话, seq) 排：导出包里读起来就是一段连续的对话，而不是一张乱序表
@@ -192,13 +244,17 @@ export function createTransferRepo(db: Db) {
                   created_at AS createdAt, decided_at AS decidedAt
              FROM approvals ORDER BY created_at ASC, rowid ASC`,
         ),
-        taskRuns: allRows<TransferSnapshot["taskRuns"][number]>(
+        taskRuns: allRows<Omit<TransferSnapshot["taskRuns"][number], "steps" | "artifacts">>(
           db,
-          `SELECT session_id AS sessionId, agent_id AS agentId, command, status,
+          `SELECT id, session_id AS sessionId, agent_id AS agentId, command, status,
                   created_at AS createdAt, started_at AS startedAt, finished_at AS finishedAt,
                   exit_code AS exitCode, output_bytes AS outputBytes
              FROM task_runs ORDER BY created_at ASC, rowid ASC`,
-        ),
+        ).map((task) => ({
+          ...task,
+          steps: stepsByTask.get(task.id) ?? [],
+          artifacts: artifactsByTask.get(task.id) ?? [],
+        })),
         audit: allRows<TransferSnapshot["audit"][number]>(
           db,
           `SELECT session_id AS sessionId, message_id AS messageId, tool_name AS toolName,
@@ -256,7 +312,15 @@ export function createTransferRepo(db: Db) {
         const botIdByName = new Map<string, string>();
         for (const [name, row] of liveById) botIdByName.set(name, row.id);
 
-        const imported = { bots: 0, sessions: 0, messages: 0, messageParts: 0 };
+        const imported = {
+          bots: 0,
+          sessions: 0,
+          messages: 0,
+          messageParts: 0,
+          taskRuns: 0,
+          taskSteps: 0,
+          taskArtifacts: 0,
+        };
         let skippedBots = 0;
 
         const insertBot = db.prepare(
@@ -362,6 +426,77 @@ export function createTransferRepo(db: Db) {
           }
         }
 
+        // 任务与它的步骤 / 产物（0017 之后新增的两张表）。
+        //
+        // 为什么任务行也要导进来：步骤与产物挂在 task_runs 上，任务行不进库的话
+        // 导完点开任务是空的——那正是这个支线要修的现象。
+        // 任务 id 一律新生成（不像消息那样撞车才换）：id 不出现在包里，也没有任何跨引用
+        // 指回它，复用旧 id 除了制造"两台机器同一条 id"之外没有好处。
+        // job_id 是 UNIQUE 且指向**本机**的任务服务，必须换新，否则同一份包导第二次就撞。
+        const insertTaskRun = db.prepare(
+          `INSERT INTO task_runs (id, session_id, agent_id, job_id, command, status,
+                                  created_at, started_at, finished_at, exit_code, output_bytes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        const insertTaskStep = db.prepare(
+          `INSERT INTO task_steps (id, task_id, seq, message_id, tool_name, label, status,
+                                   started_at, finished_at, note)
+           VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+        );
+        const insertTaskArtifact = db.prepare(
+          `INSERT INTO task_artifacts (id, task_id, path, bytes, created_at, message_id)
+           VALUES (?, ?, ?, ?, ?, NULL)`,
+        );
+        let skippedTaskRuns = 0;
+        let skippedTaskSteps = 0;
+        let skippedTaskArtifacts = 0;
+
+        for (const task of input.taskRuns ?? []) {
+          const sessionId = sessionIdMap.get(task.sessionId);
+          if (sessionId === undefined) {
+            // 所属会话没进来（归属 Bot 找不到）：挂到别的会话下等于改写历史
+            skippedTaskRuns += 1;
+            skippedTaskSteps += task.steps?.length ?? 0;
+            skippedTaskArtifacts += task.artifacts?.length ?? 0;
+            continue;
+          }
+          const taskId = newId();
+          insertTaskRun.run(
+            taskId,
+            sessionId,
+            task.botName === null ? null : (botIdByName.get(task.botName) ?? archivedByName.get(task.botName)?.id ?? null),
+            newId(),
+            task.command,
+            // "运行中"是导出那台机器上的事实：这里没有那个进程，照抄会让界面永远转圈
+            task.status === "running" ? "interrupted" : task.status,
+            task.createdAt,
+            task.startedAt,
+            task.finishedAt,
+            task.exitCode,
+            task.outputBytes,
+          );
+          imported.taskRuns += 1;
+
+          for (const step of task.steps ?? []) {
+            insertTaskStep.run(
+              newId(),
+              taskId,
+              step.seq,
+              step.toolName,
+              step.label,
+              step.status,
+              step.startedAt,
+              step.finishedAt,
+              step.note,
+            );
+            imported.taskSteps += 1;
+          }
+          for (const artifact of task.artifacts ?? []) {
+            insertTaskArtifact.run(newId(), taskId, artifact.path, artifact.bytes, artifact.createdAt);
+            imported.taskArtifacts += 1;
+          }
+        }
+
         db.exec("COMMIT");
 
         const skipped: ImportOutcome["skipped"] = [];
@@ -377,6 +512,15 @@ export function createTransferRepo(db: Db) {
         }
         if (skippedMessages > 0) {
           skipped.push({ table: "messages", reason: "所属会话没能导入", count: skippedMessages });
+        }
+        if (skippedTaskRuns > 0) {
+          skipped.push({ table: "taskRuns", reason: "所属会话没能导入", count: skippedTaskRuns });
+        }
+        if (skippedTaskSteps > 0) {
+          skipped.push({ table: "taskSteps", reason: "所属任务没能导入", count: skippedTaskSteps });
+        }
+        if (skippedTaskArtifacts > 0) {
+          skipped.push({ table: "taskArtifacts", reason: "所属任务没能导入", count: skippedTaskArtifacts });
         }
         return { imported, skipped };
       } catch (error) {

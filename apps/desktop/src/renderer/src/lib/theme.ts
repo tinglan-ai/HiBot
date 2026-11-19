@@ -84,6 +84,18 @@ export interface ThemeDocument {
   };
 }
 
+/**
+ * `storage` 事件源的可用子集。
+ *
+ * 多窗口（ADR-0012）之后，偏好改在一扇窗里、另一扇要立刻跟上。浏览器给的通道就是
+ * storage 事件：它**只在别的窗口改动时触发**，同一个窗口写 localStorage 不会惊动自己，
+ * 正好是"跨窗口同步"要的那半，不需要额外记"这条是不是我写的"。
+ */
+export interface StorageEventSource {
+  addEventListener(type: "storage", listener: (event: { readonly key: string | null }) => void): void;
+  removeEventListener(type: "storage", listener: (event: { readonly key: string | null }) => void): void;
+}
+
 /** `matchMedia("(prefers-color-scheme: dark)")` 的可用子集 */
 export interface SystemThemeMedia {
   readonly matches: boolean;
@@ -96,6 +108,8 @@ export interface ThemeEnv {
   document: ThemeDocument;
   /** null = 这个环境没有 matchMedia（老内核、单测），一律当浅色 */
   media: SystemThemeMedia | null;
+  /** 不传 = 这个环境没有别的窗口（单测）：跨窗口同步静默不生效，其余行为不变 */
+  events?: StorageEventSource | null;
 }
 
 function readKey(store: ThemeStore | null, key: string): string | null {
@@ -208,6 +222,24 @@ function onSystemChange(): void {
 }
 
 /**
+ * 别的窗口改了主题 → 本窗口跟上。
+ *
+ * 只有"别的窗口"会走到这里（storage 事件不会发回写入方自己），所以不必判断来源。
+ * key 为 null = 整个存储被清空，同样重新读一遍（退回默认）。
+ * 值没变就直接返回：两条键里只改了一条时，另一条也会重新读出来，
+ * 而"同值再通知一次"会让订阅者白重渲染。
+ */
+function onStorageChange(event: { readonly key: string | null }): void {
+  if (env === null) return;
+  if (event.key !== null && event.key !== THEME_STORAGE_KEY && event.key !== ACCENT_STORAGE_KEY) return;
+  const choice = readTheme(env.store);
+  if (choice.mode === state.mode && choice.accent === state.accent) return;
+  state = { ...choice, resolved: resolveTheme(choice.mode, isSystemDark()) };
+  applyState();
+  emit();
+}
+
+/**
  * 启动时调用一次：读偏好、落到 <html>、挂系统偏好的监听。
  *
  * 必须在 createRoot 之前（main.tsx）：晚一帧就是"用户已经看见浅色界面，
@@ -216,11 +248,13 @@ function onSystemChange(): void {
 export function initTheme(next: ThemeEnv = browserEnv()): void {
   // 同一进程里重复 init（HMR 重跑 main.tsx）不能挂出两份监听
   env?.media?.removeEventListener("change", onSystemChange);
+  env?.events?.removeEventListener("storage", onStorageChange);
   env = next;
   const choice = readTheme(next.store);
   state = { ...choice, resolved: resolveTheme(choice.mode, next.media?.matches ?? false) };
   applyState();
   next.media?.addEventListener("change", onSystemChange);
+  next.events?.addEventListener("storage", onStorageChange);
 }
 
 /** 给 useSyncExternalStore 用：只有 setTheme/toggle/系统变化才会换对象 */
@@ -277,5 +311,7 @@ function browserEnv(): ThemeEnv {
     store: browserStore(),
     document,
     media: window.matchMedia("(prefers-color-scheme: dark)"),
+    // 另一扇窗口改了主题时通知我们（多窗口：ADR-0012）
+    events: window,
   };
 }

@@ -9,7 +9,9 @@ import {
   type ExportProvider,
   type ExportScope,
   type ExportSession,
+  type ExportTaskArtifact,
   type ExportTaskRun,
+  type ExportTaskStep,
   type ExportUiPrefs,
   type ExportUsageDay,
 } from "@hibot/protocol";
@@ -215,6 +217,7 @@ export function buildExportBundle(input: BuildBundleInput): ExportBundle {
     parts: message.parts,
   }));
 
+  // 步骤与产物跟着它们的任务一起走：分开成两张平表的话，读包的人还得自己 join
   const taskRuns: ExportTaskRun[] = snapshot.taskRuns.map((task) => ({
     sessionId: task.sessionId,
     botName: task.agentId === null ? null : (nameById.get(task.agentId) ?? null),
@@ -225,6 +228,8 @@ export function buildExportBundle(input: BuildBundleInput): ExportBundle {
     finishedAt: task.finishedAt,
     exitCode: task.exitCode,
     outputBytes: task.outputBytes,
+    steps: task.steps,
+    artifacts: task.artifacts,
   }));
 
   const approvals: ExportApproval[] = snapshot.approvals.map((approval) => ({
@@ -259,6 +264,8 @@ export function buildExportBundle(input: BuildBundleInput): ExportBundle {
     messages: messages.length,
     messageParts: messages.reduce((sum, message) => sum + message.parts.length, 0),
     taskRuns: taskRuns.length,
+    taskSteps: taskRuns.reduce((sum, task) => sum + (task.steps?.length ?? 0), 0),
+    taskArtifacts: taskRuns.reduce((sum, task) => sum + (task.artifacts?.length ?? 0), 0),
     approvals: approvals.length,
     audit: audit.length,
     usageDays: usage.length,
@@ -287,6 +294,8 @@ const asNumberOrNull = (value: unknown): number | null =>
 const ROLES = new Set(["user", "assistant", "system"]);
 const PART_KINDS = new Set(["text", "reasoning", "tool_call", "attachment"]);
 const TIERS = new Set(["readonly", "workspace", "full"]);
+const TASK_STATUSES = new Set(["running", "done", "failed", "killed", "interrupted"]);
+const STEP_STATUSES = new Set(["ok", "error", "denied"]);
 
 /**
  * 读一个导入包。
@@ -412,6 +421,51 @@ export function parseImportBundle(raw: unknown): ParseOutcome {
     };
   });
 
+  /**
+   * 任务（含内联的步骤与产物）。
+   *
+   * 整段可缺省：第 1 版格式的包本来就没有这一项，按"空"处理——
+   * 不认识它的老导入端也照样能读（多出来的字段没人看），两边都不用升版本号。
+   */
+  bundle.taskRuns = Array.isArray(raw["taskRuns"])
+    ? raw["taskRuns"].filter(isRecord).map((task) => {
+        const status = asString(task["status"]);
+        const rawSteps = Array.isArray(task["steps"]) ? task["steps"].filter(isRecord) : [];
+        const rawArtifacts = Array.isArray(task["artifacts"]) ? task["artifacts"].filter(isRecord) : [];
+        const steps: ExportTaskStep[] = rawSteps.map((step) => {
+          const stepStatus = asString(step["status"]);
+          return {
+            seq: asNumber(step["seq"]),
+            toolName: asString(step["toolName"]),
+            label: asString(step["label"]),
+            status: STEP_STATUSES.has(stepStatus) ? (stepStatus as ExportTaskStep["status"]) : "error",
+            startedAt: asNumber(step["startedAt"]),
+            finishedAt: asNumber(step["finishedAt"]),
+            note: typeof step["note"] === "string" ? step["note"] : null,
+          };
+        });
+        const artifacts: ExportTaskArtifact[] = rawArtifacts.map((artifact) => ({
+          path: asString(artifact["path"]),
+          bytes: asNumber(artifact["bytes"]),
+          createdAt: asNumber(artifact["createdAt"]),
+        }));
+        return {
+          sessionId: asString(task["sessionId"]),
+          botName: typeof task["botName"] === "string" ? task["botName"] : null,
+          command: asString(task["command"]),
+          // 认不出的状态一律当"被中断"：既不能说它还在跑，也不能替它宣布成功
+          status: TASK_STATUSES.has(status) ? (status as ExportTaskRun["status"]) : "interrupted",
+          createdAt: asNumber(task["createdAt"]),
+          startedAt: asNumberOrNull(task["startedAt"]),
+          finishedAt: asNumberOrNull(task["finishedAt"]),
+          exitCode: asNumberOrNull(task["exitCode"]),
+          outputBytes: asNumber(task["outputBytes"]),
+          steps,
+          artifacts,
+        };
+      })
+    : [];
+
   return { ok: true, bundle };
 }
 
@@ -437,5 +491,6 @@ export function toImportInput(
     })),
     sessions: bundle.sessions ?? [],
     messages: bundle.messages ?? [],
+    taskRuns: bundle.taskRuns ?? [],
   };
 }

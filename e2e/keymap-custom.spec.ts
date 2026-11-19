@@ -43,6 +43,12 @@ async function openKeymapSettings(win: Page): Promise<void> {
   await expect(win.locator("[data-testid=keymap-settings]")).toBeVisible({ timeout: 10_000 });
 }
 
+/** 偏好真的落到 DOM 上了没有：跨窗口同步看的是属性，不是只有存储里那一条记录 */
+const themeOf = (page: Page): Promise<string | undefined> =>
+  page.evaluate(() => document.documentElement.dataset["theme"]);
+const motionOf = (page: Page): Promise<string> =>
+  page.evaluate(() => document.documentElement.dataset["motion"] ?? "");
+
 /** 焦点是否还在改键弹层里（Tab 不该跑到遮罩后面） */
 async function focusInsideSettings(win: Page): Promise<boolean> {
   return await win.evaluate(() => {
@@ -58,6 +64,16 @@ test("把「打开设置」改成 Alt+,：旧键立刻失灵、新键生效，�
     try {
       await openKeymapSettings(win);
       await expect(win.locator("[data-testid=keymap-key-open-settings]")).toHaveText("Ctrl+,");
+
+      /*
+       * 外壳接管的 Ctrl+Shift+N（preload 里挂的）也登记在册：
+       * 速查表存在的意义是"我把键都忘了"，漏掉一条真能按的键等于告诉用户它不存在。
+       * 它在渲染器里改不动，所以这一行必须只读，并且说清为什么。
+       */
+      await expect(win.locator("[data-testid=keymap-row-new-window]")).toContainText("开一扇新窗口");
+      await expect(win.locator("[data-testid=keymap-key-new-window]")).toHaveText("Ctrl+Shift+N");
+      await expect(win.locator("[data-testid=keymap-fixed-new-window]")).toContainText("由外壳");
+      await expect(win.locator("[data-testid=keymap-edit-new-window]")).toHaveCount(0);
 
       // 键盘可达：连按 Tab 不会跑出弹层（每一行的按钮都在焦点顺序里）
       for (let i = 0; i < 6; i += 1) {
@@ -83,6 +99,9 @@ test("把「打开设置」改成 Alt+,：旧键立刻失灵、新键生效，�
       await expect(overlay).toBeVisible({ timeout: 10_000 });
       await expect(overlay).toContainText("Alt+,");
       await expect(overlay).not.toContainText("Ctrl+,");
+      // 全局组里也能看见外壳接管的那条（速查表与注册表是同一份真相）
+      await expect(overlay).toContainText("开一扇新窗口");
+      await expect(overlay).toContainText("Ctrl+Shift+N");
       await win.keyboard.press("Escape");
       await expect(overlay).toHaveCount(0, { timeout: 10_000 });
 
@@ -211,3 +230,57 @@ test("自定义键写进 localStorage：重启应用之后仍然生效，「全�
     cleanup(home);
   }
 });
+
+test("偏好跨窗口实时生效：主题 / 减少动效 / 快捷键改在一扇，另一扇不用重载就跟上", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-keymap-sync-"));
+  try {
+    const { app, win } = await launchApp(home);
+    try {
+      /*
+       * 第二扇窗口用真按键开出来（Ctrl+Shift+N 是 preload 捕获后请主进程建的）：
+       * 这条也顺带证明注册表里加了这条命令之后，那颗键没有被渲染器抢走或吃掉。
+       */
+      const created = app.waitForEvent("window");
+      await win.keyboard.press("Control+Shift+N");
+      const winB = await created;
+      await winB.waitForLoadState("domcontentloaded");
+      await expect(winB.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+      await expect(winB.locator("[data-testid=composer]")).toBeEnabled({ timeout: 20_000 });
+      // 只多出一扇：注册表里登记这条命令不该让渲染器再开一次窗（一次按键两件事）
+      await expect.poll(() => app.windows().length, { timeout: 10_000 }).toBe(2);
+
+      // 1) 主题：A 里按 Ctrl+Shift+P，B 的 <html data-theme> 自己变（storage 事件，不重载）
+      const themeBefore = await themeOf(win);
+      await win.locator("[data-testid=composer]").click();
+      await win.keyboard.press("Control+Shift+P");
+      await expect.poll(() => themeOf(win)).not.toBe(themeBefore);
+      const themeAfter = await themeOf(win);
+      await expect.poll(() => themeOf(winB), { timeout: 10_000 }).toBe(themeAfter);
+
+      // 2) 减少动效：A 里勾上，B 的 <html data-motion> 跟着出现
+      await win.locator("[data-testid=open-settings]").click();
+      await expect(win.locator("[data-testid=settings-panel]")).toBeVisible({ timeout: 15_000 });
+      await win.locator("[data-testid=settings-reduced-motion]").click();
+      await expect.poll(() => motionOf(win)).toBe("reduced");
+      await expect.poll(() => motionOf(winB), { timeout: 10_000 }).toBe("reduced");
+      await win.keyboard.press("Escape");
+      await expect(win.locator("[data-testid=settings-panel]")).toHaveCount(0, { timeout: 10_000 });
+
+      // 3) 快捷键：A 里把「打开设置」改成 Alt+,，B 的速查表写的就是新键
+      await openKeymapSettings(win);
+      await win.locator("[data-testid=keymap-edit-open-settings]").click();
+      await win.keyboard.press("Alt+Comma");
+      await expect(win.locator("[data-testid=keymap-key-open-settings]")).toHaveText("Alt+,");
+
+      await winB.locator("[data-testid=composer]").click();
+      await winB.keyboard.press("Control+/");
+      await expect(winB.locator("[data-testid=keymap-overlay]")).toBeVisible({ timeout: 10_000 });
+      await expect(winB.locator("[data-testid=keymap-overlay]")).toContainText("Alt+,");
+    } finally {
+      await app.close();
+    }
+  } finally {
+    cleanup(home);
+  }
+});
+

@@ -3,8 +3,10 @@ import {
   applyMotionPreference,
   MOTION_STORAGE_KEY,
   type MotionDocument,
+  type MotionEventSource,
   type MotionPreference,
   readMotionPreference,
+  startMotionSync,
   writeMotionPreference,
 } from "./motion.js";
 
@@ -34,6 +36,23 @@ function fakeDocument() {
     },
   };
   return { doc, attrs };
+}
+
+/** 假的 storage 事件源（多窗口）：只要能推一个事件进去 */
+function fakeEvents() {
+  const listeners = new Set<(event: { readonly key: string | null }) => void>();
+  const events: MotionEventSource & { emit(key: string | null): void } = {
+    addEventListener(_type: "storage", listener) {
+      listeners.add(listener);
+    },
+    removeEventListener(_type: "storage", listener) {
+      listeners.delete(listener);
+    },
+    emit(key) {
+      for (const listener of listeners) listener({ key });
+    },
+  };
+  return { events, count: () => listeners.size };
 }
 
 describe("动效偏好", () => {
@@ -87,3 +106,52 @@ describe("动效偏好", () => {
     }
   });
 });
+
+describe("跨窗口：别的窗口改了动效偏好", () => {
+  it("storage 事件到达后本窗口 <html> 跟着变（另一扇窗勾上又取消）", () => {
+    const store = fakeStore();
+    const { doc, attrs } = fakeDocument();
+    const { events } = fakeEvents();
+    const stop = startMotionSync({ store, document: doc, events });
+
+    writeMotionPreference(store, "reduced");
+    events.emit(MOTION_STORAGE_KEY);
+    expect(attrs.get("data-motion")).toBe("reduced");
+
+    writeMotionPreference(store, "system");
+    events.emit(MOTION_STORAGE_KEY);
+    expect(attrs.has("data-motion")).toBe(false);
+
+    stop();
+  });
+
+  it("别的键变化不理会；key 为 null（存储清空）也重新读一遍", () => {
+    const store = fakeStore({ [MOTION_STORAGE_KEY]: "reduced" });
+    const { doc, attrs } = fakeDocument();
+    const { events } = fakeEvents();
+    const stop = startMotionSync({ store, document: doc, events });
+
+    events.emit("hibot.theme");
+    expect(attrs.has("data-motion")).toBe(false);
+
+    events.emit(null);
+    expect(attrs.get("data-motion")).toBe("reduced");
+
+    stop();
+  });
+
+  it("退订之后不再跟着变（监听不许泄漏）", () => {
+    const store = fakeStore();
+    const { doc, attrs } = fakeDocument();
+    const { events, count } = fakeEvents();
+    const stop = startMotionSync({ store, document: doc, events });
+    expect(count()).toBe(1);
+
+    stop();
+    expect(count()).toBe(0);
+    writeMotionPreference(store, "reduced");
+    events.emit(MOTION_STORAGE_KEY);
+    expect(attrs.has("data-motion")).toBe(false);
+  });
+});
+

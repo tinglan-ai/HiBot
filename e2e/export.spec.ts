@@ -61,8 +61,13 @@ async function stubOpenDialog(app: ElectronApplication, filePath: string): Promi
   }, filePath);
 }
 
-/** 手工构造一个导出包：导入侧只依赖格式，不依赖它是不是我们导出来的 */
-function handcraftedBundle(): unknown {
+/**
+ * 手工构造一个导出包：导入侧只依赖格式，不依赖它是不是我们导出来的。
+ *
+ * taskRuns 里带着步骤与产物（内联，和 messages[].parts 同一个形状）：
+ * 换台机器导入之后，任务中心点开详情要能看见"这一轮做了什么、留下了哪个文件"。
+ */
+function handcraftedBundle(reportPath: string): unknown {
   return {
     meta: {
       formatVersion: 1,
@@ -131,7 +136,40 @@ function handcraftedBundle(): unknown {
         parts: [{ kind: "text", ordinal: 1, content: "包里的回复", createdAt: 5 }],
       },
     ],
-    taskRuns: [],
+    taskRuns: [
+      {
+        sessionId: "s-from-bundle",
+        botName: "HiBot",
+        command: "npm test",
+        status: "done",
+        createdAt: 6,
+        startedAt: 6,
+        finishedAt: 9,
+        exitCode: 1,
+        outputBytes: 128,
+        steps: [
+          {
+            seq: 1,
+            toolName: "write_file",
+            label: "写文件 · report.md",
+            status: "ok",
+            startedAt: 6_000,
+            finishedAt: 6_200,
+            note: null,
+          },
+          {
+            seq: 2,
+            toolName: "run_command",
+            label: "运行命令 · npm test",
+            status: "error",
+            startedAt: 6_200,
+            finishedAt: 6_900,
+            note: "退出码 1",
+          },
+        ],
+        artifacts: [{ path: reportPath, bytes: 42, createdAt: 6_300 }],
+      },
+    ],
     approvals: [],
     audit: [],
     usage: [],
@@ -197,6 +235,9 @@ test("导出全部：JSON 里没有任何密钥，格式版本是 1", async () =
     expect(bundle.bots.some((bot) => bot.name === "HiBot")).toBe(true);
     expect(bundle.messages.length).toBeGreaterThan(0);
     expect(bundle.meta.counts["messages"]).toBe(bundle.messages.length);
+    // 任务的步骤/产物也在 counts 里（这次新加的两项）：它们是"包有多全"的一部分
+    expect(bundle.meta.counts["taskSteps"]).toBe(0);
+    expect(bundle.meta.counts["taskArtifacts"]).toBe(0);
 
     // 审计 CSV 也走同一条通道：只有表头也算导出了（这张库这次没调过工具）
     const csvTarget = join(home, "audit.csv");
@@ -212,10 +253,12 @@ test("导出全部：JSON 里没有任何密钥，格式版本是 1", async () =
   }
 });
 
-test("导入：同名 Bot 跳过且人格不变，包里的对话照样进来", async () => {
+test("导入：同名 Bot 跳过且人格不变，包里的对话与任务步骤/产物照样进来", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-export-import-"));
   const bundlePath = join(home, "incoming.json");
-  writeFileSync(bundlePath, JSON.stringify(handcraftedBundle()), "utf8");
+  // 产物记的是"产出它的那台机器上的绝对路径"：这里用本机的临时目录，界面会把它原样列出来
+  const reportPath = join(home, "workspace", "report.md");
+  writeFileSync(bundlePath, JSON.stringify(handcraftedBundle(reportPath)), "utf8");
   let app: ElectronApplication | null = null;
   try {
     const launched = await launch(home);
@@ -261,6 +304,31 @@ test("导入：同名 Bot 跳过且人格不变，包里的对话照样进来", 
       return body.sessions.map((session) => session.title);
     });
     expect(titles).toContain("包里的旧对话");
+
+    /*
+     * 任务台账与它的步骤/产物也要一起进来。
+     *
+     * 这是这次要修的那件事：只导任务行、不导两张新表的话，任务列表在、点开详情是空的，
+     * 用户会以为数据丢了。关掉设置进任务中心，按"看得见的东西"验一遍。
+     */
+    await win.keyboard.press("Escape");
+    await expect(win.locator("[data-testid=settings-panel]")).toHaveCount(0, { timeout: 10_000 });
+    await win.locator("[data-testid=open-jobs]").click();
+    await expect(win.locator("[data-testid=job-item]")).toHaveCount(1, { timeout: 15_000 });
+    await win.locator("[data-testid=job-view]").first().click();
+
+    const steps = win.locator("[data-testid=task-step]");
+    await expect(steps).toHaveCount(2, { timeout: 15_000 });
+    await expect(steps.nth(0)).toContainText("写文件 · report.md");
+    await expect(steps.nth(0)).toHaveAttribute("data-status", "ok");
+    await expect(steps.nth(1)).toContainText("运行命令 · npm test");
+    // 失败那一步进来之后仍然是 error，没被"导入"这件事抹平成成功
+    await expect(steps.nth(1)).toHaveAttribute("data-status", "error");
+
+    const artifacts = win.locator("[data-testid=task-artifact]");
+    await expect(artifacts).toHaveCount(1);
+    await expect(artifacts.first()).toContainText(reportPath);
+    await expect(artifacts.first()).toContainText("42 B");
   } finally {
     await app?.close().catch(() => {});
     cleanup(home);

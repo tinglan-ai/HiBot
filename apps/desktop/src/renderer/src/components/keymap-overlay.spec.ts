@@ -79,7 +79,7 @@ describe("KeymapOverlay", () => {
     }
   });
 
-  it("全局组来自注册表：六行（四颗直达键并成一行）外加 Esc", () => {
+  it("全局组来自注册表：七行（四颗直达键并成一行）外加 Esc", () => {
     const entries = groups().find((group) => group.title === "全局")?.entries ?? [];
     // 速查表里四颗直达键并成一行：并排记比记四次好扫读，也不会把表撑出滚动条
     expect(entries.map((entry) => entry.label)).toEqual([
@@ -87,6 +87,7 @@ describe("KeymapOverlay", () => {
       "直达：对话 / 任务 / 需要你 / 设置",
       "打开设置",
       "新建一个对话",
+      "开一扇新窗口",
       "切换浅色 / 深色",
       "打开 / 关闭这张速查表",
       "关闭最上层的浮层",
@@ -101,9 +102,9 @@ describe("KeymapOverlay", () => {
     }
   });
 
-  it("全局组里每个默认键都写进去了：Ctrl+K / Ctrl+, / Ctrl+N / Ctrl+1~4 / Ctrl+/", () => {
+  it("全局组里每个默认键都写进去了：Ctrl+K / Ctrl+, / Ctrl+N / Ctrl+Shift+N / Ctrl+1~4 / Ctrl+/", () => {
     const written = shortcutsOf("全局");
-    for (const key of ["Ctrl+K", "Ctrl+,", "Ctrl+N", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+/", "Esc"]) {
+    for (const key of ["Ctrl+K", "Ctrl+,", "Ctrl+N", "Ctrl+Shift+N", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+/", "Esc"]) {
       expect(written, key).toContain(key);
     }
     // 面板里显示的是同一份写法：逗号键不能被当成分隔符吃掉
