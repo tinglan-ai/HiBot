@@ -54,8 +54,14 @@ export interface ResumeRouteDeps {
    * （比如只给列表加了新字段，续跑返回的还是老形状）。
    */
   toTaskDto: (row: TaskRunRow, agentName: string | null, liveOutputBytes?: number) => TaskSummary;
-  /** 当前权限档。只读档下不许起进程，见下面的守卫 */
-  tier: PermissionTier;
+  /**
+   * 当前的全局权限档。给的是读取器而不是值。
+   *
+   * 档位现在能在设置里当场改（设置 → 权限），所以这个守卫必须在**点下按钮的那一刻**判：
+   * 拿启动时的快照会让"刚把全局改成只读"的人照样保住一条起进程的路——
+   * 而只读是宿主对用户的一句承诺，见下面的守卫。
+   */
+  tier: () => PermissionTier;
   logger: Logger;
 }
 
@@ -73,7 +79,7 @@ export interface ResumeRouteDeps {
  * - 宿主不会自己起任何进程——必须有人点那一下。
  */
 export function createResumeRoutes(deps: ResumeRouteDeps): Hono {
-  const { tasks, jobs, agents, workspaceRoot, toTaskDto, tier, logger } = deps;
+  const { tasks, jobs, agents, workspaceRoot, toTaskDto, tier: currentTier, logger } = deps;
   const routes = new Hono();
 
   routes.post(`${API_PREFIX}/tasks/:id/resume`, async (c) => {
@@ -116,7 +122,7 @@ export function createResumeRoutes(deps: ResumeRouteDeps): Hono {
      * 那个按钮存在的意义是"接着把 Bot 没跑完的活跑完"，而只读档下这种活本来就不该有；
      * 中途切到只读的用户点到这里，应该被告知原因，而不是让一条命令悄悄跑起来。
      */
-    if (tier === "readonly") {
+    if (currentTier() === "readonly") {
       return c.json(
         makeProblem("TASK_NOT_RESUMABLE", {
           detail: "现在是只读档，宿主不会执行命令。要续跑请先在设置里放宽权限。",

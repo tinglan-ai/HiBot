@@ -103,14 +103,37 @@ export type UpdateAgentInput = z.infer<typeof UpdateAgentInput>;
  * （app.ts effectiveTier）。默认全局是「工作区」，于是用户选了「完全」什么都不会变，
  * 而界面上一个字都不提——那是对用户撒谎。有了 ceiling，表单就能说清"选它不会生效，上限是工作区"。
  *
+ * 光说清还不够：说清"你改不动它"等于承认这台机器上没有出口。所以设置里另有一段「权限」
+ * 能改 global（PUT /v1/settings/permission，立刻生效、不用重启），代价写在档位旁边。
+ *
  * global 与 ceiling 今天恒等（全局档位就是硬上限），分开是因为语义不同：
  * global 是"宿主配的档"，ceiling 是"这只 Bot 实际能到哪"，界面只该读后者。
  */
 export const PermissionSettings = z.object({
   global: z.enum(["readonly", "workspace", "full"]),
   ceiling: z.enum(["readonly", "workspace", "full"]),
+  /**
+   * 这个 global 从哪来：config = 用户在设置里自己设的（落 <HIBOT_HOME>/permission.json）；
+   * default = 没设过，或者配置文件坏了退回了启动默认值。
+   *
+   * 为什么值得单独一个字段：这两件事的结果可能一模一样（都是工作区），但用户有权知道
+   * "这是我要的"还是"这是它自己挑的"。少了它，界面只能说"当前档位"，说不清一半的真话。
+   */
+  source: z.enum(["config", "default"]),
 });
 export type PermissionSettings = z.infer<typeof PermissionSettings>;
+
+/**
+ * 改全局档位（宿主的硬上限）。
+ *
+ * 只认三个枚举值：这是安全边界，别的字符串一步都不许落进 permission.json。
+ * 坏值虽然有"退回默认档"兜着，但兜底再稳也不如不让脏值进盘——
+ * 一旦进了盘，用户下次看到的就是"我设的东西怎么自己没了"。
+ */
+export const SavePermissionInput = z.object({
+  global: z.enum(["readonly", "workspace", "full"]),
+});
+export type SavePermissionInput = z.infer<typeof SavePermissionInput>;
 
 /**
  * 工具词表与「动作 · 目标」描述搬到了 ./pure.ts：渲染器也要用它们，而这里 import 了 zod，

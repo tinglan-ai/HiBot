@@ -23,6 +23,7 @@ import { createJobService, type PermissionTier } from "@hibot/tools";
 import { createFailOnceProvider, createMockProvider, createScriptedToolProvider, type LlmProvider } from "@hibot/llm";
 import { buildApp, newToken } from "./app.js";
 import { createAvatarStore } from "./avatars.js";
+import { readGlobalTier } from "./config.js";
 import { planStuckToolRepairs, type StuckToolPart } from "./crash-safety.js";
 import { createEventBus } from "./events.js";
 import { createLogger, type Logger } from "./logger.js";
@@ -64,7 +65,12 @@ export interface StartHostOptions {
   systemPrompt?: string;
   /** 工具的文件边界。默认 <dataDir>/workspace */
   workspaceRoot?: string;
-  /** 权限档位快照。默认工作区档（可读可写工作区，越界要审批） */
+  /**
+   * 启动默认档位。默认工作区档（可读可写工作区，越界要审批）。
+   *
+   * 它只是"没配置时的兜底"：用户在设置 → 权限 里改过之后，以 permission.json 为准，
+   * 而那边改完当场生效、连重启都不用（见 buildApp 里的全局档位）。
+   */
   tier?: PermissionTier;
   /**
    * 密钥加解密能力。
@@ -245,6 +251,15 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const workspaceRoot = options.workspaceRoot ?? join(dataDir, "workspace");
   mkdirSync(workspaceRoot, { recursive: true });
 
+  /**
+   * 全局档位：配置文件优先，没有（或文件坏了）才用启动参数。默认仍是「工作区」——
+   * 升级上来的用户不会因为这次改动被悄悄放宽到「完全」。
+   *
+   * 这里读一遍只是为了下面那条启动日志说真话；真正生效的值由 buildApp 自己再读，
+   * 这样它被单独构造（单测）时行为也一样，不必依赖调用方先算好。
+   */
+  const startupTier = readGlobalTier(dataDir) ?? options.tier ?? "workspace";
+
   // 密钥库跟着数据目录走；没有注入盒时用内存盒（密钥不落盘，重启后重配）
   const secretBox = options.secretBox ?? createMemorySecretBox();
   const secrets = createSecretStore({ dataDir, box: secretBox });
@@ -302,7 +317,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
     workspaceRoot,
     dataDir,
-    tier: options.tier ?? "workspace",
+    tier: startupTier,
     ...(agentsFailures > 0 ? { agentsFailures } : {}),
   });
 
@@ -322,7 +337,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     version,
     dataDir,
     workspaceRoot,
-    tier: options.tier ?? "workspace",
+    tier: startupTier,
     // 只说"用哪种模型来源"，绝不记 baseURL 以外的东西，更不记密钥
     modelSource: injected ? "injected" : "user-config",
   });

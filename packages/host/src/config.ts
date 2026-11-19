@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { PermissionTier } from "@hibot/tools";
 
 /**
  * 模型接入配置。落 `<dataDir>/config.json`，与密钥分开：
@@ -154,4 +155,51 @@ export function writeModelConfig(dataDir: string, config: ModelConfig): void {
     providers: index === -1 ? [next, ...providers] : providers.map((p) => (p.id === id ? next : p)),
     defaultProviderId: id,
   });
+}
+
+/**
+ * 全局权限档位。落 `<dataDir>/permission.json`，与网关配置分开：
+ * 网关回答"它能连谁"，这一格回答"它能动我多少东西"——混在一份文件里，
+ * 换网关时顺手把权限一起改掉的概率不是零（而这是个只该由用户主动改的值）。
+ */
+export function permissionPath(dataDir: string): string {
+  return join(dataDir, "permission.json");
+}
+
+/**
+ * 读全局档位。null = 没配过，或者这份文件不可信（坏 JSON / 值不认识）。
+ *
+ * **永远不抛，也永远不猜**：调用方拿到 null 就退回启动参数（默认工作区）。
+ * 于是坏配置的后果只有一个方向——回到更严的那一档，绝不会因为文件里写了半截
+ * `"ful"` 就把它当成「完全」。降级方向必须是"更严"，这是这一整件事的安全底线。
+ */
+export function readGlobalTier(dataDir: string): PermissionTier | null {
+  const path = permissionPath(dataDir);
+  if (!existsSync(path)) return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+
+  const value = (parsed as Record<string, unknown>)["global"];
+  // 用三个字面量逐个比，不用 "in TIERS" 之类的集合判断：
+  // 这样"值是不是可用的档位"这件事在类型层面也被收窄到 PermissionTier
+  return value === "readonly" || value === "workspace" || value === "full" ? value : null;
+}
+
+/**
+ * 写全局档位。先写临时文件再 rename，和网关配置同一套：进程在写到一半被杀时，
+ * 旧档位仍然完整可读——半截 JSON 读出来是 null，也就是"退回默认档"，
+ * 用户看到的是"我设的档没了"，而不是一次没人授权的放权。
+ */
+export function writeGlobalTier(dataDir: string, tier: PermissionTier): void {
+  mkdirSync(dataDir, { recursive: true });
+  const path = permissionPath(dataDir);
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ global: tier }, null, 2)}\n`, "utf8");
+  renameSync(tmp, path);
 }

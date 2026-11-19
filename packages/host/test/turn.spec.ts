@@ -753,7 +753,8 @@ describe("权限档位现状", () => {
     const { app, db } = makeHost();
     const res = await app.request("/v1/settings/permission", { headers: auth });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ global: "workspace", ceiling: "workspace" });
+    // source=default：这一档不是用户设的，是兜底默认值（设置里能改全局档位之后新增的字段）
+    expect(await res.json()).toEqual({ global: "workspace", ceiling: "workspace", source: "default" });
     db.close();
   });
 
@@ -763,7 +764,7 @@ describe("权限档位现状", () => {
       global: string;
       ceiling: string;
     };
-    expect(body).toEqual({ global: "full", ceiling: "full" });
+    expect(body).toEqual({ global: "full", ceiling: "full", source: "default" });
     db.close();
   });
 });
