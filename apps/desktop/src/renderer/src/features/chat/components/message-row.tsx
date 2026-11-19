@@ -341,6 +341,11 @@ export function PendingRow({
             data-testid="pending-text"
             onClick={onFocusError}
             title="这条没发出去，点一下看原因"
+            /*
+             * 按钮的正文就是那句话本身，读屏只会念出内容——它不知道这里"出事了"、更不知道
+             * 点下去会发生什么。名字里补上状态与动作，键盘用户才听得出这是一颗能点的失败提示。
+             */
+            aria-label={`${pending.text}（没发出去，点一下看原因）`}
           >
             {pending.text}
           </button>
