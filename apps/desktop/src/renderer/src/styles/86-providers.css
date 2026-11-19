@@ -90,6 +90,44 @@
   flex: 0 0 auto;
 }
 
+/* ---------- 模型能力徽章（工具调用） ---------- */
+/*
+ * 结论用文字说，颜色只做辅助：三枚徽章分别是「支持工具」「不支持工具（只能纯对话）」
+ * 「未检测」，看不见颜色也读得懂。底色只用语义 token，不拿 --n-* 当背景。
+ */
+.model-capability {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.model-capability__badge {
+  padding: 1px 8px;
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* 支持：绿。这一枚是"你可以放心用工具"的唯一正面信号 */
+.model-capability__badge--ok {
+  background: var(--color-ok-bg);
+  color: var(--color-ok-fg);
+}
+
+/* 不支持：红。用户要据此换模型，不能只是一句灰色小字 */
+.model-capability__badge--bad {
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+}
+
+/* 未检测/测不出来：中性。灰色是"不知道"，不是"不行"——把它染红等于替网关下结论 */
+.model-capability__badge--unknown {
+  background: var(--color-raised);
+  color: var(--color-text-secondary);
+}
+
 .provider-form__title {
   margin: var(--space-3) 0 var(--space-1);
   color: var(--color-text-secondary);

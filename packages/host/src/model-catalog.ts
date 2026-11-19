@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { ModelCapabilities } from "@hibot/protocol";
+import { capabilityCacheKey, classifyProbe, probeRequestBody } from "./capability.js";
 import { readProvidersConfig, type ProviderConfig } from "./config.js";
 import type { SecretStore } from "./secrets.js";
 
@@ -44,6 +46,14 @@ export interface ModelCatalog {
    * 否则 TTL 内直接回缓存。同一个 providerId + 地址 + 密钥的并发请求共享一次网络调用。
    */
   listModels(providerId: string, options?: { refresh?: boolean }): Promise<ModelList>;
+  /**
+   * 探测这个网关+模型支不支持工具调用。
+   *
+   * 会真的发一次 chat/completions（约 1 token），所以只由用户点「检测」触发，
+   * 24 小时内的结论直接回缓存（refresh=true 强制重测）。
+   * 探测失败一律回 unknown，不抛错——"测不出来"不是一个需要用户处理的错误。
+   */
+  probeCapabilities(providerId: string, options?: { refresh?: boolean }): Promise<ModelCapabilities>;
 }
 
 export interface ModelCatalogOptions {
@@ -56,12 +66,16 @@ export interface ModelCatalogOptions {
   timeoutMs?: number;
   /** 缓存有效期，默认 1 小时 */
   ttlMs?: number;
+  /** 能力探测结论的有效期，默认 24 小时：换模型/换网关会被缓存键隔开，不会串味 */
+  probeTtlMs?: number;
   /** 测试注入；默认 Date.now */
   now?: () => number;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_TTL_MS = 60 * 60 * 1000;
+/** 探测结论比模型清单更"贵"（真的花了一次请求），缓存久一点，用户重开设置不必再花钱 */
+const DEFAULT_PROBE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** 缓存文件名。与 config.json 同目录：备份 dataDir 时一起带走 */
 export const MODELS_CACHE_FILE = "models-cache.json";
@@ -79,6 +93,13 @@ interface CacheEntry {
 interface CacheFile {
   version: 1;
   entries: Record<string, CacheEntry>;
+  /**
+   * 能力探测结论，键带 `probe:` 前缀（见 capabilityCacheKey）。
+   *
+   * 与模型清单同一份文件、不同分区：清单写入时整份重写文件，两边各写一个键
+   * 才不会互相覆盖；也省得再多一个"这份缓存是什么"的文件要备份/清理。
+   */
+  probes: Record<string, ModelCapabilities>;
 }
 
 /** 缓存键包含 providerId + baseURL + keyId 尾号：改地址、换密钥都会自动失效 */
@@ -87,23 +108,49 @@ function cacheKeyOf(providerId: string, baseURL: string, keySuffix: string): str
   return `${providerId}|${baseURL}|${keySuffix}`;
 }
 
-function keySuffixOf(provider: ProviderConfig): string {
+/**
+ * 缓存键里的密钥指纹：换密钥自动失效，但文件里看不到明文。
+ *
+ * 导出给 model-runtime 用：它要在发请求前按同一把键查探测结论，
+ * 两边各写一份切片规则迟早会不一致，然后缓存就永远命中不了。
+ */
+export function keySuffixOf(provider: ProviderConfig): string {
   return provider.keyId === null ? "" : provider.keyId.slice(-8);
 }
 
+const emptyCache = (): CacheFile => ({ version: 1, entries: {}, probes: {} });
+
+/** 一条坏结论只丢自己：别的网关的探测结果照样能用 */
+function parseProbes(raw: unknown): Record<string, ModelCapabilities> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+  const probes: Record<string, ModelCapabilities> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value !== "object" || value === null) continue;
+    const item = value as Record<string, unknown>;
+    const tools = item["tools"];
+    const reason = item["reason"];
+    const probedAt = item["probedAt"];
+    if (tools !== true && tools !== false && tools !== "unknown") continue;
+    if (typeof reason !== "string" || typeof probedAt !== "number" || !Number.isFinite(probedAt)) continue;
+    probes[key] = { tools: tools === true || tools === false ? tools : "unknown", reason, probedAt };
+  }
+  return probes;
+}
+
 function readCache(path: string): CacheFile {
-  if (!existsSync(path)) return { version: 1, entries: {} };
+  if (!existsSync(path)) return emptyCache();
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
   } catch {
     // 坏 JSON（写到一半被强杀、用户手改坏）当成空缓存：不因为一份缓存起不来
-    return { version: 1, entries: {} };
+    return emptyCache();
   }
-  if (typeof parsed !== "object" || parsed === null) return { version: 1, entries: {} };
+  if (typeof parsed !== "object" || parsed === null) return emptyCache();
+  const probes = parseProbes((parsed as Record<string, unknown>)["probes"]);
   const rawEntries = (parsed as Record<string, unknown>)["entries"];
   if (typeof rawEntries !== "object" || rawEntries === null || Array.isArray(rawEntries)) {
-    return { version: 1, entries: {} };
+    return { version: 1, entries: {}, probes };
   }
 
   const entries: Record<string, CacheEntry> = {};
@@ -123,7 +170,18 @@ function readCache(path: string): CacheFile {
       fetchedAt,
     };
   }
-  return { version: 1, entries };
+  return { version: 1, entries, probes };
+}
+
+/**
+ * 同步读探测结论（不访问网络、不花钱）。
+ *
+ * 为什么必须同步：model-runtime 的 resolve() 是同步的，而"要不要带 tools"
+ * 得在发请求之前定下来。探测本身（异步、花钱）只能由用户点「检测」触发，
+ * 这里只是把已经测好的结论捞出来。
+ */
+export function readProbeCache(dataDir: string): Record<string, ModelCapabilities> {
+  return readCache(join(dataDir, MODELS_CACHE_FILE)).probes;
 }
 
 /**
@@ -178,8 +236,38 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
   const doFetch = options.fetchImpl ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
+  const probeTtlMs = options.probeTtlMs ?? DEFAULT_PROBE_TTL_MS;
   const now = options.now ?? Date.now;
   const cachePath = join(dataDir, MODELS_CACHE_FILE);
+
+  /**
+   * 一次真实但极小的工具探测。
+   *
+   * 判结论的是 capability.ts 里的纯函数，这里只负责"把请求发出去、把响应体拿回来"，
+   * 顺手擦掉可能被网关回显的密钥（有的网关真会把请求头写进错误页）。
+   */
+  async function fetchCapabilities(baseURL: string, apiKey: string, model: string): Promise<ModelCapabilities> {
+    let res: Response;
+    try {
+      res = await doFetch(`${baseURL}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify(probeRequestBody(model)),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      // 没有响应就没有状态码：交给分类函数按 "status: 0" 判成 unknown 并给出人话原因
+      if (error instanceof Error && error.name === "TimeoutError") {
+        const limit = timeoutMs < 1000 ? `${timeoutMs} 毫秒` : `${Math.round(timeoutMs / 1000)} 秒`;
+        return classifyProbe({ status: 0, bodyText: `网关没有响应（超过 ${limit}）` }, now());
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      return classifyProbe({ status: 0, bodyText: sanitizeDetail(`连不上网关：${detail}`, apiKey) }, now());
+    }
+    const bodyText = sanitizeDetail(await res.text().catch(() => ""), apiKey);
+    return classifyProbe({ status: res.status, bodyText }, now());
+  }
+
   /**
    * 同一个缓存键的飞行中请求。
    *
@@ -259,7 +347,8 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
           models,
           fetchedAt,
         };
-        writeCache(cachePath, { version: 1, entries: nextEntries });
+        // 清单与探测结论同一份文件：写清单时把探测分区原样带回去，否则点一次「刷新」就把探测结果抹了
+        writeCache(cachePath, { version: 1, entries: nextEntries, probes: file.probes });
         return { models, fetchedAt };
       })();
 
@@ -270,6 +359,42 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
       } finally {
         inFlight.delete(key);
       }
+    },
+
+    async probeCapabilities(providerId, probeOptions = {}) {
+      const config = readProvidersConfig(dataDir);
+      const provider = config.providers.find((p) => p.id === providerId);
+      if (provider === undefined) throw new ModelCatalogError("not_found", "找不到这个网关");
+      const at = now();
+      // 配置不全不是"探测失败"，是一个还得先补的前提：说清楚缺哪一项，别让用户以为网关坏了
+      if (provider.baseURL === "") {
+        return { tools: "unknown", reason: "还没填网关地址", probedAt: at };
+      }
+      const apiKey = provider.keyId === null ? null : secrets.get(provider.keyId);
+      if (apiKey === null) return { tools: "unknown", reason: "还没填 API Key", probedAt: at };
+
+      const key = capabilityCacheKey(providerId, provider.baseURL, keySuffixOf(provider), provider.model);
+      if (probeOptions.refresh !== true) {
+        const cached = readCache(cachePath).probes[key];
+        if (cached !== undefined && at - cached.probedAt < probeTtlMs) return cached;
+      }
+
+      const capabilities = await fetchCapabilities(provider.baseURL, apiKey, provider.model);
+      /*
+       * 只缓存确定的结论。
+       *
+       * unknown（限流、超时、5xx）写进缓存的话，用户把额度充上之后仍会在 24 小时里
+       * 看到"未检测"，而这类结论对降级没有任何用处——它本来就等于"照旧带 tools"。
+       */
+      if (capabilities.tools !== "unknown") {
+        const file = readCache(cachePath);
+        writeCache(cachePath, {
+          version: 1,
+          entries: file.entries,
+          probes: { ...file.probes, [key]: capabilities },
+        });
+      }
+      return capabilities;
     },
   };
 }
