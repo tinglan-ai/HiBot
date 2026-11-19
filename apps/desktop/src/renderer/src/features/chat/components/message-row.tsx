@@ -2,7 +2,13 @@ import { useEffect, useState } from "react";
 import { Markdown } from "../../../components/markdown.js";
 import { type MessageView } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
-import { messageReasoning, messageText, parseToolCard } from "../../../state/chat.js";
+import {
+  messageReasoning,
+  messageText,
+  parseToolCard,
+  PENDING_STATUS_LABEL,
+  type PendingMessage,
+} from "../../../state/chat.js";
 import { BotAvatar } from "../../bots/components/bot-avatar.js";
 import { ToolCardView } from "./tool-card.js";
 import "./message-row.css";
@@ -291,6 +297,58 @@ export function MessageRow({
 
         {/* 流式光标：回合结束就消失，E2E 靠 .caret 归零判断"回完了" */}
         {streaming ? <span className="caret" aria-hidden="true" /> : null}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * 一条还没送出去的消息（§4.4）：和用户消息同款，多一枚状态徽标。
+ * 不在 .thread 里——那条列表每行都参与虚拟滚动的行高测量，而这条随时会消失。
+ */
+export function PendingRow({
+  pending,
+  onFocusError,
+}: {
+  pending: PendingMessage;
+  /** 失败时点它去看错误条；重发不在这里（那边才带着原因与判断） */
+  onFocusError: () => void;
+}): React.JSX.Element {
+  const failed = pending.status === "failed";
+  return (
+    <li
+      className={`msg msg--user msg--pending msg--pending-${pending.status}`}
+      data-testid="pending-bubble"
+      data-pending-status={pending.status}
+    >
+      <div className="msg__content">
+        <div className="msg__head">
+          <span className="msg__pending" data-testid="pending-status">
+            {PENDING_STATUS_LABEL[pending.status]}
+          </span>
+          {/* 时间是入队那一刻，不是渲染这一刻 */}
+          {pending.createdAt === null ? null : (
+            <time className="msg__time" dateTime={new Date(pending.createdAt).toISOString()}>
+              {clockOf(pending.createdAt)}
+            </time>
+          )}
+        </div>
+        {failed ? (
+          // 整块是按钮：键盘够得到，读屏也念得出名字
+          <button
+            type="button"
+            className="msg__body msg__text msg__pending-body"
+            data-testid="pending-text"
+            onClick={onFocusError}
+            title="这条没发出去，点一下看原因"
+          >
+            {pending.text}
+          </button>
+        ) : (
+          <div className="msg__body msg__text" data-testid="pending-text">
+            {pending.text}
+          </div>
+        )}
       </div>
     </li>
   );

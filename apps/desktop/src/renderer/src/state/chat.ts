@@ -1,5 +1,6 @@
 import type { DomainEvent } from "@hibot/protocol";
 import type { ApprovalView, MessageView } from "../lib/client.js";
+import type { OutboxItem } from "../lib/outbox.js";
 
 /**
  * 会话状态 + 事件折叠。
@@ -393,4 +394,63 @@ export function parseToolCard(content: string): ToolCard | null {
   } catch {
     return null;
   }
+}
+
+/** 一条还没送出去的消息在界面上的样子（§4.4） */
+export type PendingStatus = "queued" | "sending" | "failed";
+
+/** 徽标上的字：状态得自己说得清，颜色只是第二层 */
+export const PENDING_STATUS_LABEL: Record<PendingStatus, string> = {
+  queued: "待发送",
+  sending: "正在发送…",
+  failed: "发送失败",
+};
+
+export interface PendingMessage {
+  /** 幂等键当行 id：与库里消息的 id 不会撞 */
+  id: string;
+  text: string;
+  /** 入队时刻；拿不到就是 null，不编一个"刚才" */
+  createdAt: number | null;
+  status: PendingStatus;
+}
+
+export interface PendingOptions {
+  /** 只看当前会话：在 A 里排的话不该出现在 B 的消息流里 */
+  sessionId: string | null;
+  /** 入队时刻表，键是幂等键 */
+  enqueuedAt: ReadonlyMap<string, number>;
+  /** 正在发的那条（队列逐条发，永远只有队首在飞） */
+  sendingId?: string | null;
+  failedId?: string | null;
+}
+
+/**
+ * 待发队列 → 消息流末尾那几条，保持入队顺序。
+ *
+ * 不进 ChatState.messages：那里每条都对应库里真有的行，分页游标、虚拟滚动行高与
+ * 「加载更早」的锚点全按它算，混进还没落库的话会让这三处都算错。
+ */
+export function pendingMessages(
+  items: readonly OutboxItem[],
+  options: PendingOptions,
+): PendingMessage[] {
+  const { sessionId, enqueuedAt, sendingId = null, failedId = null } = options;
+  if (sessionId === null) return [];
+  return items
+    .filter((item) => item.sessionId === sessionId)
+    .map(
+      (item): PendingMessage => ({
+        id: item.clientMessageId,
+        text: item.text,
+        createdAt: enqueuedAt.get(item.clientMessageId) ?? null,
+        // 失败优先：已经确定发不出去的，不该再显示"正在发送"
+        status:
+          item.clientMessageId === failedId
+            ? "failed"
+            : item.clientMessageId === sendingId
+              ? "sending"
+              : "queued",
+      }),
+    );
 }

@@ -203,3 +203,83 @@
   background: color-mix(in srgb, var(--color-bad-fg) 12%, var(--color-surface));
 }
 
+
+/* ---------- 待发队列（还没送出去的话） ---------- */
+/*
+ * 摆在消息流之外、输入框之上：它不属于 .thread——那条列表的每一行都参与虚拟滚动的
+ * 行高测量与翻页锚点，而这几条还没落库、随时会少一条。
+ * 但视觉上要"接在最后一条消息下面"，所以宽度、左右内边距、行距都跟 .thread 对齐。
+ */
+.pending {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 760px;
+  /* 上限就 5 条（lib/outbox.ts 的 OUTBOX_LIMIT）；再多也不该把输入框挤出窗口，所以自己滚 */
+  max-height: 40vh;
+  overflow-y: auto;
+  margin: 0 auto;
+  padding: 0 var(--space-6) var(--space-3);
+  list-style: none;
+}
+
+/* 与上一条真实消息挨近一点：这几句是"接着刚才说的" */
+.pending .msg {
+  padding-top: var(--space-3);
+}
+
+/*
+ * 状态徽标：这条气泡唯一的新信息，做成描边小胶囊贴在署名行上。
+ * 中性色——待发送不是错误，用警示色会让用户以为已经出事了。
+ */
+.msg__pending {
+  flex: 0 0 auto;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
+
+/*
+ * 压暗一档：气泡还在，但底色比"真的发出去了"那种淡一层，描边换成中性色。
+ *
+ * 用复合选择器（.msg--user.msg--pending）压过 message-row.css 里的 .msg--user .msg__body：
+ * 靠"两个文件谁后加载"来决胜，一改打包顺序就翻车。
+ */
+.msg--user.msg--pending .msg__body {
+  background: color-mix(in srgb, var(--brand-500) 4%, var(--color-surface));
+  box-shadow: inset 0 0 0 1px var(--color-border);
+}
+
+.msg--pending .msg__text {
+  color: var(--color-text-secondary);
+}
+
+/* 失败那条：徽标与气泡转成警示色。文字自己已经写着「发送失败」，颜色不是唯一载体 */
+.msg--pending-failed .msg__pending {
+  border-color: color-mix(in srgb, var(--color-bad-fg) 40%, transparent);
+  color: var(--color-bad-fg);
+}
+
+.msg--user.msg--pending-failed .msg__body {
+  background: var(--color-bad-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-bad-fg) 32%, transparent);
+}
+
+.msg--pending-failed .msg__text {
+  color: var(--color-bad-fg);
+}
+
+/* 失败那条整块是按钮：抹掉 <button> 的默认外观，只留气泡那一层（点它去看错误条） */
+.msg__pending-body {
+  border: none;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.msg__pending-body:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
