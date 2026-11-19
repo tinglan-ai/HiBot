@@ -25,11 +25,126 @@
         :root:not([data-theme]) { background: #130e0c; color-scheme: dark; }
         :root:not([data-theme]) body { background: #130e0c; }
       }
+
+      /*
+       * 首屏静态骨架（HIB-141「LCP 攻坚」）。
+       *
+       * 为什么写在这里而不是 styles/05-base.css：它必须在入口包（886KB raw）下载、解析、
+       * 执行之前就画出来，而 styles.css 是打进那个包的——骨架等包，就等于没骨架。
+       * 几何按真实布局抄（顶栏 52px / 左栏 232px / 列表项 40px，见 styles/05-base.css
+       * 与 10-layout.css），摘掉骨架交给 React 时界面不跳版。
+       *
+       * 底色刻意不画：窗口自己的 backgroundColor 就是当前主题的底色
+       * （main/index.ts 的 WINDOW_BACKGROUND，值来自 ui.json）。骨架再铺一层底色就变成
+       * "用系统偏好猜主题"——用户手动选了深色而系统是浅色时，这一屏会白闪，
+       * 那正是 M2 修过的缺陷。灰块用半透明中性色，深浅两套主题下都成立。
+       *
+       * pointer-events: none 是安全阀：骨架万一没被摘掉（React 首次提交失败），
+       * 它盖住界面但不会吃掉点击。
+       */
+      .boot-skeleton {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        pointer-events: none;
+      }
+      .boot-skeleton__topbar {
+        display: flex;
+        flex: 0 0 auto;
+        align-items: center;
+        height: 52px;
+        padding: 0 16px;
+        border-bottom: 1px solid rgb(127 118 112 / 18%);
+      }
+      /* 顶栏的字标：真实界面第一帧里也有这四个字母，这里只是提前画出来，不是假内容 */
+      .boot-skeleton__brand {
+        font: 600 14px/1 ui-sans-serif, system-ui, sans-serif;
+        letter-spacing: -0.02em;
+        /* --n-700 / --n-400：这里还没有 token，两个值和浅/深两套主题里的一级提示色一致 */
+        color: #706762;
+      }
+      .boot-skeleton__body { display: flex; flex: 1 1 auto; min-height: 0; }
+      .boot-skeleton__sidebar {
+        flex: 0 0 232px;
+        padding: 12px 8px;
+        border-right: 1px solid rgb(127 118 112 / 18%);
+      }
+      /* 4 条 40px 的行 = 真实列表项高度，摘骨架时左栏不跳 */
+      .boot-skeleton__row {
+        height: 40px;
+        margin: 0 8px 2px;
+        border-radius: 8px;
+        background: rgb(127 118 112 / 14%);
+      }
+      .boot-skeleton__main {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        gap: 16px;
+        min-width: 0;
+        padding: 24px;
+      }
+      .boot-skeleton__block {
+        border-radius: 12px;
+        background: rgb(127 118 112 / 12%);
+      }
+      /* 三段对应真实界面：标题行、对话区、输入区（输入区约 88px 高，见 35-composer.css） */
+      .boot-skeleton__block--head { flex: 0 0 auto; width: 40%; height: 28px; }
+      .boot-skeleton__block--body {
+        display: flex;
+        flex: 1 1 auto;
+        align-items: center;
+        justify-content: center;
+        min-height: 120px;
+      }
+      .boot-skeleton__block--foot { flex: 0 0 auto; height: 88px; }
+      /*
+       * 启动状态的这两行是骨架里唯一"看得懂"的东西，也是首屏最大的一块内容
+       * （LCP 就是它，见 e2e/lcp.spec.ts）。字号/行高按 --text-lg 抄；
+       * 颜色同样只能用字面量，深浅两套主题各一份，取的是 --n-700 / --n-400（5.5:1 以上）。
+       */
+      .boot-skeleton__status {
+        margin: 0;
+        color: #706762;
+        font: 400 20px/1.5 ui-sans-serif, system-ui, sans-serif;
+        text-align: center;
+      }
+      @media (prefers-color-scheme: dark) {
+        .boot-skeleton__brand,
+        .boot-skeleton__status { color: #d7cfcb; }
+      }
     </style>
     <title>HiBot</title>
   </head>
   <body>
     <div id="root"></div>
+    <!--
+      静态骨架：纯 HTML 节点，不依赖任何脚本（内联 script 被 CSP 挡住），
+      所以在 886KB 的入口包下载完之前就已经画出来了。
+      main.tsx 在 React 第一次提交后把它摘掉（见 components/boot-skeleton.tsx）。
+      role="status" 让读屏把这两行当成"正在启动"的进展；灰块是装饰。
+    -->
+    <div id="boot-skeleton" class="boot-skeleton" role="status">
+      <div class="boot-skeleton__topbar" aria-hidden="true">
+        <span class="boot-skeleton__brand">HiBot</span>
+      </div>
+      <div class="boot-skeleton__body">
+        <div class="boot-skeleton__sidebar" aria-hidden="true">
+          <div class="boot-skeleton__row"></div>
+          <div class="boot-skeleton__row"></div>
+          <div class="boot-skeleton__row"></div>
+          <div class="boot-skeleton__row"></div>
+        </div>
+        <div class="boot-skeleton__main">
+          <div class="boot-skeleton__block boot-skeleton__block--head" aria-hidden="true"></div>
+          <div class="boot-skeleton__block boot-skeleton__block--body">
+            <p class="boot-skeleton__status">正在打开 HiBot…<br />正在读取你的工作区</p>
+          </div>
+          <div class="boot-skeleton__block boot-skeleton__block--foot" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>
