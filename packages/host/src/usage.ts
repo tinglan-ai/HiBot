@@ -247,7 +247,8 @@ export function summarizeByProvider(
         promptTokens: prompt,
         completionTokens: completion,
         requests,
-        costUsd: known ? cost : 0,
+        // 与合并分支同一套算法：金额始终给数，未知价按默认中档估（见下方 costUsd 的注释）
+        costUsd: cost,
         priceKnown: known,
       });
       continue;
@@ -255,8 +256,10 @@ export function summarizeByProvider(
     bucket.promptTokens += prompt;
     bucket.completionTokens += completion;
     bucket.requests += requests;
-    if (known) bucket.costUsd += cost;
-    else bucket.priceKnown = false;
+    // 始终累加：未知价按默认中档价估，与页头的 total.costUsd 同一套算法，
+    // 否则"各组加起来"永远对不上总数（这正是这次修的那处不一致）
+    bucket.costUsd += cost;
+    if (!known) bucket.priceKnown = false;
     // 同请求数时保留先来的那条：仓储已按请求数降序给出，不靠运气
     if (requests > bucket.modelRequests) {
       bucket.model = sample.model;
@@ -273,13 +276,23 @@ export function summarizeByProvider(
     totalTokens: bucket.promptTokens + bucket.completionTokens,
     requests: bucket.requests,
     // 价不知道就不给数：0 会被读成"这家免费"。界面写「≈ 未知」，这里只如实标记
-    costUsd: bucket.priceKnown ? roundUsd(bucket.costUsd) : 0,
+    /*
+     * 金额**始终给数**，哪怕组里有型号不在价表里（那种按默认中档估，与页头的
+     * `total.costUsd` 用的是同一套估算）。
+     *
+     * 以前这里是"只要有一个未知价型号，整组归 0"。那会造成一个自相矛盾的界面：
+     * 页头写「总计 ≈ $5.50」，而按网关那张表各组加起来只有 $2.50 —— 用户会以为
+     * 有一笔账没记上。分组是同一个总数的另一种切法，**加起来必须对得上**。
+     * 不确定性由 `estimated` 表达（那一行带星号并在下面解释一句），不用归零表达。
+     */
+    costUsd: roundUsd(bucket.costUsd),
     estimated: bucket.priceKnown,
   }));
 
+  // 纯按金额降序：用户看这张表就是想知道"谁最贵"。金额现在对每组都有意义，
+  // 不再需要"未知价沉底"那条特殊规则（沉底本来是给"没有数"的行用的）。
   return rows.toSorted((a, b) => {
-    if (a.estimated !== b.estimated) return a.estimated ? -1 : 1;
-    const diff = a.estimated ? b.costUsd - a.costUsd : b.requests - a.requests;
+    const diff = b.costUsd - a.costUsd;
     return diff !== 0 ? diff : a.providerName.localeCompare(b.providerName);
   });
 }

@@ -340,7 +340,7 @@ describe("用量接口：按网关", () => {
     }
   });
 
-  it("价表里没有的模型：该组 estimated=false、costUsd=0，量再大也沉到最后", async () => {
+  it("价表里没有的模型：该组 estimated=false、金额按默认中档估（与页头同一套），行序仍按金额降序", async () => {
     const { app, db, usage, sessionId } = await usageHost();
     try {
       const base = { sessionId, agentId: "default", completionTokens: 0 };
@@ -363,23 +363,35 @@ describe("用量接口：按网关", () => {
       expect(known?.estimated).toBe(true);
       expect(known?.costUsd).toBe(0.25);
       expect(unknown?.estimated).toBe(false);
-      // 不给数而不是给 0：0 会被读成"这家免费"，界面据此写「≈ 未知」
-      expect(unknown?.costUsd).toBe(0);
-      expect(unknown?.totalTokens).toBe(15_000_000);
-      expect(unknown?.requests).toBe(3);
-
-      // 沉的依据是"能不能比"，不是量：未知价那组大 60 倍仍然在最后
-      expect(body.byProvider.map((g) => g.providerId)).toEqual(["p-known", "p-unknown"]);
-
-      // 已知的口径差异，先钉住现状：页头 total 把未知价模型按默认中档价算了进去，
-      // byProvider 那一行却是 0 —— 所以有未知价模型时"各组之和"对不上页头总数
+      /*
+       * 金额照给（按默认中档价估），**不归零**。
+       *
+       * 归零那一版会造成一个自相矛盾的界面：页头「总计」把未知价算进去（>0），
+       * 而按网关这张表整行是 0，"各组加起来"永远对不上页头——用户会以为有一笔账没记上。
+       * 不确定性由 `estimated=false` + 界面上的星号表达，不用 0 表达。
+       */
       const guessed = estimateCost({
         model: "self-hosted-llama-3-70b",
         promptTokens: 15_000_000,
         completionTokens: 0,
       });
+      expect(unknown?.costUsd).toBeCloseTo(guessed, 5);
+      expect(unknown?.totalTokens).toBe(15_000_000);
+      expect(unknown?.requests).toBe(3);
+
+      /*
+       * 行序按金额降序：未知价那组大 60 倍，估出来的钱也就更多，所以它排**前面**。
+       * （以前"未知价沉底"是为了把"没有数"的行放到最后；现在每组都有数，
+       * 那张表就是"谁最贵"，按金额排才对。）
+       */
+      expect(body.byProvider.map((g) => g.providerId)).toEqual(["p-unknown", "p-known"]);
+
+      // 一致性：各组之和 = 页头总数（这次修改就是为了这一条）
+      const groupSum = body.byProvider.reduce((sum, g) => sum + g.costUsd, 0);
+      expect(body.total.costUsd).toBeCloseTo(groupSum, 5);
       expect(body.total.costUsd).toBeCloseTo(0.25 + guessed, 5);
-      expect(body.byProvider.reduce((sum, g) => sum + g.costUsd, 0)).toBeCloseTo(0.25, 5);
+      // 第 393 行以前钉的是"各组之和只有 0.25"（= 那处不一致的现场证据）；现在它等于总数
+      expect(groupSum).toBeCloseTo(0.25 + guessed, 5);
     } finally {
       db.close();
     }
@@ -454,21 +466,30 @@ describe("用量接口：按网关", () => {
     }
   });
 
-  it("同一个网关里混着未知价模型：整行不给金额，连已知价那部分也不显示", async () => {
+  it("同一个网关里混着未知价模型：金额照给（含默认中档估算）并标 estimated=false，各组之和仍等于页头总数", async () => {
     const { app, db, usage, sessionId } = await usageHost();
     try {
       const base = { sessionId, agentId: "default", providerId: "p-partial", completionTokens: 0 };
-      usage.record({ ...base, model: "gpt-4o", promptTokens: 1_000_000 }); // 这 $2.50 本来是确定的
+      usage.record({ ...base, model: "gpt-4o", promptTokens: 1_000_000 }); // 这一笔是确定的 $2.50
       usage.record({ ...base, model: "definitely-not-in-price-table", promptTokens: 3_000_000 });
 
       const body = await readUsage(app);
       const partial = body.byProvider.find((g) => g.providerId === "p-partial");
-      // 组里只要有一个模型不知道单价，整行就只能说「≈ 未知」：给一个部分和会被当成全部
+      /*
+       * 这里曾经断言"整行不给金额（costUsd 0）"。那条断言把一个自相矛盾的界面钉住了：
+       * 页头总计把未知价按默认中档价算进去（> 0），而按网关那张表整行归 0，
+       * 于是"各组加起来"永远对不上页头——用户会以为有一笔账没记上。
+       *
+       * 现在两边同一套估算：金额照给，`estimated` 只表达"这数里含估的"，
+       * 界面在数字后打星号并解释一句。**分组是同一个总数的另一种切法，加起来必须对得上。**
+       */
       expect(partial?.estimated).toBe(false);
-      expect(partial?.costUsd).toBe(0);
       expect(partial?.totalTokens).toBe(4_000_000);
-      // 页头总数是另一套口径（未知价按默认中档价计入），所以它不为 0
-      expect(body.total.costUsd).toBeGreaterThan(0);
+      // 至少把确定的那 $2.50 算进去了，且因为含估算而比它大
+      expect(partial?.costUsd).toBeGreaterThanOrEqual(2.5);
+      // 关键一致性：分组之和 = 页头总数（这条是这次修改的目的）
+      const groupSum = body.byProvider.reduce((sum, g) => sum + g.costUsd, 0);
+      expect(groupSum).toBeCloseTo(body.total.costUsd, 2);
     } finally {
       db.close();
     }

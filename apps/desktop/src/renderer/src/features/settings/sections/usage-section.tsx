@@ -390,11 +390,14 @@ export function UsageProviderTable({ rows }: { rows: readonly UsageProviderGroup
                 {formatUsageTokens(row.totalTokens)}
               </td>
               {/*
-                价不知道就写「≈ 未知」而不是 0：0 读起来是"这家免费"，而真相是
-                "我们不知道它多少钱"。量是真的、钱不敢估，这跟顶层的「估算」不是一回事。
+                金额始终显示。组里只要有型号不在价表里，就在数字后打一个星号，
+                并在表下解释一句 —— **不把整组归零**：那样"各组加起来"就对不上
+                页头的总计，用户会以为有一笔账没记上。不确定性用星号表达，不用 0。
               */}
               <td className="usage__provider-cost" data-testid="usage-provider-cost">
-                {row.estimated ? `≈ ${formatUsageCost(row.costUsd)}` : "≈ 未知"}
+                {row.estimated
+                  ? `≈ ${formatUsageCost(row.costUsd)}`
+                  : `≈ ${formatUsageCost(row.costUsd)}*`}
               </td>
               <td className="usage__provider-requests" data-testid="usage-provider-requests">
                 {row.requests}
@@ -404,9 +407,10 @@ export function UsageProviderTable({ rows }: { rows: readonly UsageProviderGroup
         </tbody>
       </table>
       {rows.some((row) => !row.estimated) ? (
-        // 出现「≈ 未知」时当面解释一句：不解释的话它看起来像加载失败
+        // 带星号的行要当面解释一句：不解释的话用户不知道那个星号算不算数
         <p className="settings__hint">
-          「≈ 未知」表示这个模型的单价不在内置价格表里，量是真的、钱不敢估，以供应商账单为准。
+          带 * 的那一行里有型号不在内置价格表里，金额按默认中档单价估的（与上面总计同一套算法），
+          以供应商账单为准。
         </p>
       ) : null}
     </>
