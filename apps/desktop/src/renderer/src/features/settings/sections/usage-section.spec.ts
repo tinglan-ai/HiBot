@@ -24,17 +24,20 @@ const group = (overrides: Partial<UsageProviderGroup> = {}): UsageProviderGroup 
 });
 
 describe("UsageProviderTable", () => {
-  it("价不知道的那一行写「≈ 未知」，不给一个看起来确定的 0", () => {
+  it("价不知道的那一行照样给金额，但打星号并当面解释一句", () => {
     const html = renderToStaticMarkup(
       createElement(UsageProviderTable, {
-        rows: [group({ providerName: "自建网关", model: "my-own-model", costUsd: 0, estimated: false })],
+        rows: [group({ providerName: "自建网关", model: "my-own-model", costUsd: 2.5, estimated: false })],
       }),
     );
 
-    expect(html).toContain("≈ 未知");
-    // 0 会被读成"这家免费"；未知必须和免费长得不一样
-    expect(html).not.toContain("$0");
-    // 出现未知时要当面解释一句，否则它看起来像加载失败
+    /*
+     * 以前这里写「≈ 未知」并把金额归零。归零会让"各组加起来"对不上页头的总计
+     * （页头把未知价按默认中档估了进去），用户会以为有一笔账没记上。
+     * 现在照给金额、只在数字后打星号表达不确定。
+     */
+    expect(html).toContain("≈ $2.50*");
+    // 星号必须解释，否则用户不知道它算不算数
     expect(html).toContain("不在内置价格表里");
   });
 
