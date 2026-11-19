@@ -12,6 +12,7 @@ import {
   type DeepLinkTarget,
 } from "./deep-link.js";
 import { createStartupLog } from "./startup-log.js";
+import { formatException, symbolizeStack, type ExceptionDetailsLike } from "./renderer-stack.js";
 import { AUTOSTART_ARG, isAutostartEnabled, setAutostart } from "./autostart.js";
 import { createTray } from "./tray.js";
 import {
@@ -78,6 +79,17 @@ const shouldRegisterProtocol = process.argv.includes("--register-protocol");
  * 与真正注册用的是同一份计算，所以"打印对了、注册却不对"只可能出在注册表那一侧。
  */
 const printProtocol = process.argv.includes("--print-protocol");
+
+/**
+ * 渲染进程的堆栈要不要符号化（详见 main/renderer-stack.ts）。**默认关，显式置 HIBOT_SYMBOLIZE=1 才开。**
+ *
+ * 为什么不做成"开发时默认开"：符号化要从 CDP 拿结构化堆栈，而一个 WebContents 只能挂
+ * 一个调试器——挂上之后 DevTools 就打不开了（那是开发时更常用的东西）。
+ * 所以让需要它的人自己开，别把"顺手能开 DevTools"这个日常动作弄坏。
+ *
+ * 打包产物里也不开：没有随包分发的 .map，符号化只会空转。
+ */
+const symbolizeRendererStacks = process.env.HIBOT_SYMBOLIZE === "1";
 
 /** 崩溃详情进日志前截断：一个超长堆栈不该把启动日志撑成几 MB */
 const CRASH_TEXT_MAX = 4000;
@@ -286,6 +298,33 @@ function registerDeepLinkProtocol(): void {
 }
 
 /**
+ * 把渲染进程的未捕获异常连堆栈一起打到主进程终端，能还原的帧附上源码位置。
+ *
+ * 走 CDP 而不是 `console-message`：实测 console-message 的 message 只有第一行
+ * （`Uncaught Error: xxx`）、sourceId 是空串，**没有堆栈可还原**；
+ * `Runtime.exceptionThrown` 才带 callFrames（url + 行列），这是"用现成能力、
+ * 不装依赖"里唯一拿得到结构化位置的路径。
+ *
+ * 失败一律让它失败得安静：调试器被占（DevTools 开着）就留一行提示，不影响启动。
+ */
+function attachRendererExceptionLog(contents: Electron.WebContents): void {
+  try {
+    contents.debugger.attach("1.3");
+  } catch (error) {
+    console.warn("[hibot] 渲染器堆栈符号化没挂上（调试器已被占用，比如 DevTools 已打开）：", error instanceof Error ? error.message : String(error));
+    return;
+  }
+  contents.debugger.on("message", (_event, method, params) => {
+    if (method !== "Runtime.exceptionThrown") return;
+    const details = (params as { exceptionDetails?: ExceptionDetailsLike }).exceptionDetails;
+    if (details === undefined) return;
+    // 没有 .map 时 symbolizeStack 原样返回：原堆栈照打，不会因为缺 map 就丢信息
+    console.error("[hibot] 渲染器未捕获异常:\n" + symbolizeStack(formatException(details)));
+  });
+  void Promise.resolve(contents.debugger.sendCommand("Runtime.enable")).catch(() => undefined);
+}
+
+/**
  * 开一扇窗口。第一次调用是启动那扇，之后是 Ctrl+Shift+N 与托盘「新建窗口」。
  *
  * 位置三选一（优先级从高到低）：这个槽位记住的矩形 → 最近那扇窗口往右下级联 32px →
@@ -397,6 +436,9 @@ function createWindow(): BrowserWindow | undefined {
     void shell.openExternal(url);
     return { action: "deny" };
   });
+
+  // 渲染器崩溃时把压缩位置还原成源码位置（只影响调试；默认关，见 symbolizeRendererStacks）
+  if (symbolizeRendererStacks) attachRendererExceptionLog(win.webContents);
 
   // 这扇窗就绪后补发攒给它的深链（首启带链接、或窗口重建后又来链接）
   win.webContents.on("did-finish-load", () => {
