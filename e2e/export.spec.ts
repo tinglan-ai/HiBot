@@ -350,7 +350,9 @@ test("导入坏 JSON：400 且库里的行数一条都没变", async () => {
     const countsOf = async (): Promise<Record<string, number>> =>
       await win.evaluate(async () => {
         const res = await fetch(`${window.hibot.origin}/v1/export?scope=full`, {
-          headers: { authorization: `${window.hibot.token}` },
+          // 必须是 "Bearer <token>"：这条以前写成裸 token 也能过，因为导出接口
+          // 曾经挂在鉴权中间件之前（那是漏洞，已修）。现在它要真的过鉴权。
+          headers: { authorization: `Bearer ${window.hibot.token}` },
         });
         const body = (await res.json()) as { meta: { counts: Record<string, number> } };
         return body.meta.counts;

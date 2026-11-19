@@ -184,7 +184,25 @@ export function createMessagesRepo(db: Db) {
      * 10 万条之后会明显变慢。把模式报出来，用户与我们都不用去猜"为什么搜索变卡了"。
      * 只读——真正的探测/建表仍发生在第一次搜索里（见 search.ts 的 resolveMode）。
      */
-    searchMode: (): "fts5" | "like" => searchIndex.mode,
+    searchMode: (): "fts5" | "like" => {
+      /*
+       * 健康检查专用：**绝不能因为库被锁住而卡住**。
+       *
+       * 第一次读 mode 会查 `message_search_queue` 与 `pragma_module_list`——是库操作。
+       * 而健康检查是渲染器探活唯一的快速通道：库被别的进程锁住时（崩溃测试里就有
+       * 一个用例故意 `BEGIN IMMEDIATE`），这次查询要等满 busy_timeout，
+       * 健康检查超时 → 界面判定"离线" → 消息进排队队列发不出去。
+       * 用户看到的是一句"未连接"，而真相是"库被锁了、但网络好得很"。
+       *
+       * 所以这里吞掉异常并退回 like：报错只是让徽标说"走的是全表扫"，
+       * 而阻塞会让整个界面以为断网。宁可少报一点，也不能堵。
+       */
+      try {
+        return searchIndex.mode;
+      } catch {
+        return "like";
+      }
+    },
 
     /**
      * 索引状态：模式 + 存量回填进度（见 search.ts 的 indexState）。

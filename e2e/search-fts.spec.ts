@@ -35,6 +35,15 @@ async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-search-"))) 
     return {
       win,
       async say(text: string): Promise<void> {
+        /*
+         * 先等"这一回合真的结束"再发下一句。
+         *
+         * 单聊同一时刻只允许一个回合在跑：上一句的回声出现了，并不代表回合已经收尾，
+         * 此时 composer 还是 disabled —— fill 照样能把字写进去，回车却什么都不做，
+         * 于是失败信息看起来像"这一句没被回复"。这条用例连发三句，最容易撞上。
+         */
+        await expect(win.locator(".caret")).toHaveCount(0, { timeout: 20_000 });
+        await expect(win.locator("[data-testid=composer]")).toBeEnabled({ timeout: 20_000 });
         await win.locator("[data-testid=composer]").fill(text);
         await win.locator("[data-testid=composer]").press("Enter");
         // 用 last() 而不是 first()：这条用例要发三句，first() 永远是第一句的回声

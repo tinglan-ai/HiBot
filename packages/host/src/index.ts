@@ -348,6 +348,17 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   });
 
   /*
+   * 健康检查会报"搜索走 fts5 还是 like"，而那个值第一次读要查库。
+   * 在这里**同步**先解析一次，把结果塞进仓储自己的缓存：此后再问只是读内存。
+   *
+   * 为什么必须在监听之前把它算完：渲染器一连上就会打 /v1/health，若那时库正被
+   * 别的进程锁着（崩溃测试里就有一个用例故意 BEGIN IMMEDIATE），这次查询要等满
+   * busy_timeout → 健康检查超时 → 界面判"离线" → 消息进排队队列发不出去。
+   * 用户看到"未连接"，而真相是"库被锁了、网络好得很"。
+   */
+  messages.searchMode();
+
+  /*
    * 存量回填挪到空闲时间：宿主已经在监听、窗口能开了，这时候才开始一批一批刷。
    * **故意不 await**——等它跑完等于把那 2 秒挪到启动上，用户感知一样差。
    * 异常已经在 warmUpSearchIndex 里吞成一条 warn，不会影响启动；
