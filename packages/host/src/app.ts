@@ -2385,9 +2385,10 @@ export function buildApp(options: BuildAppOptions): Hono {
   });
 
   /**
-   * 探测这个网关（它配的那个模型）支不支持工具调用。
+   * 探测这个网关（它配的那个模型）支不支持工具调用与流式输出。
    *
-   * 没有标准端点可问，所以这里真的发一次 chat/completions，max_tokens=1，约 1 token。
+   * 没有标准端点可问，所以这里真的发两次极小的 chat/completions（各 max_tokens=1、约 1 token）：
+   * 先探 tools，再探 stream。两次而不是一次，是因为网关拒绝时才能分清是哪一项的问题。
    * **只能由用户点「检测」触发**：自动探测等于悄悄花钱（见 capability.ts 顶部说明）。
    *
    * 探测失败不报 5xx：结论本身就是 unknown + 一句原因，界面照常渲染一枚徽章。

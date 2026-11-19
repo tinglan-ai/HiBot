@@ -59,7 +59,7 @@ export function ModelNameField({
   /** 当前输入框绑定的网关。请求回来时用它判断"等的时候有没有换网关" */
   const activeProvider = useRef(providerId);
 
-  // null = 还没检测过。和清单不同，这里不会自动拉：检测一次要真发请求（约 1 token）
+  // null = 还没检测过。和清单不同，这里不会自动拉：检测一次要真发两次请求（各约 1 token）
   const [capabilities, setCapabilities] = useState<ModelCapabilities | null>(null);
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
@@ -124,10 +124,22 @@ export function ModelNameField({
       : capabilities.tools
         ? { label: "支持工具", tone: "ok" as const }
         : { label: "不支持工具（只能纯对话）", tone: "bad" as const };
+  /*
+   * 流式单独一枚，不和工具合成一句：两项结论可能相反（能调工具、但网关把流式降级了），
+   * 合起来说用户就分不清该换模型还是该换个网关。
+   * 老宿主的结论里没有这一项——缺省当"未检测"，不能显示成"不支持"。
+   */
+  const stream = capabilities === null ? "unknown" : (capabilities.stream ?? "unknown");
+  const streamBadge =
+    stream === "unknown"
+      ? { label: "流式：未检测", tone: "unknown" as const }
+      : stream
+        ? { label: "流式：支持", tone: "ok" as const }
+        : { label: "流式：不支持", tone: "bad" as const };
   const capabilityHint =
     capabilities === null
-      ? "会发一次极小的真实请求（约 1 token），确认这个模型支不支持工具调用。"
-      : `${capabilities.reason} · ${formatModelCacheAge(capabilities.probedAt, Date.now())}检测 · 测的是网关上配的那个模型`;
+      ? "会发两次极小的真实请求（各约 1 token），确认这个模型支不支持工具调用与流式输出。"
+      : `${[capabilities.reason, capabilities.streamReason].filter((line) => typeof line === "string" && line !== "").join("；")} · ${formatModelCacheAge(capabilities.probedAt, Date.now())}检测 · 测的是网关上配的那个模型`;
 
   return (
     <div className="settings__field">
@@ -175,6 +187,12 @@ export function ModelNameField({
             >
               {badge.label}
             </span>
+            <span
+              className={`model-capability__badge model-capability__badge--${streamBadge.tone}`}
+              data-testid="model-capability-stream"
+            >
+              {streamBadge.label}
+            </span>
             <button
               type="button"
               className="btn btn--ghost btn--sm"
@@ -183,7 +201,7 @@ export function ModelNameField({
               title={
                 providerId === null
                   ? disabledHint
-                  : "真的发一次极小的请求（约 1 token），确认这个模型支不支持工具调用"
+                  : "真的发两次极小的请求（各约 1 token），确认这个模型支不支持工具调用与流式输出"
               }
               data-testid="model-probe"
             >

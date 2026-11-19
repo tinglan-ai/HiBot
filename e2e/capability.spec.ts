@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,11 +8,13 @@ import { electronArgs } from "./launch.js";
 /**
  * 模型能力探测与降级（M3「可靠」）。
  *
- * 要证明的是三件用户能感觉到的事：
+ * 要证明的是几件用户能感觉到的事：
  * 1. 探测请求里**真的带了一个 tool**——否则"不支持工具"这个结论毫无意义；
  * 2. 网关说不支持时，Bot 设置里明确写出「不支持工具（只能纯对话）」，而不是让用户
  *    在第一次发消息时看到一句 "tools is not supported"；
- * 3. 降级不把对话弄哑：摘掉 tools 之后同一个网关仍然回得出话。
+ * 3. 降级不把对话弄哑：摘掉 tools 之后同一个网关仍然回得出话；
+ * 4. 网关把流式悄悄降级（收下 stream:true 却回整块 JSON）时，徽标写「流式：不支持」，
+ *    这一轮的请求真的改成非流式，回复照样到——而不是整轮对话失败。
  *
  * 用真网关而不是 HIBOT_MOCK_SCRIPT：降级发生在 model-runtime 的 resolve() 里，
  * 而注入的替身 provider 会绕过那一段——用 mock 就测不到这条路径。
@@ -23,8 +25,54 @@ interface Seen {
   body: string;
 }
 
+/** 一条最小的事件流回包：正常网关在流式模式下就该这么说话 */
+function sse(res: ServerResponse, text: string): void {
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  res.end(
+    `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n` +
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n` +
+      "data: [DONE]\n\n",
+  );
+}
+
 /** 只要请求里带 tools 就 400，不带就正常回一句话：这就是"不支持工具"的网关 */
-async function startGateway(): Promise<{ baseURL: string; requests: Seen[]; close: () => Promise<void> }> {
+function toolsRejectingChat({ body }: Seen, res: ServerResponse): void {
+  if (body.includes('"tools"')) {
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({ error: { message: "invalid request: tools is not supported", type: "invalid_request_error" } }),
+    );
+    return;
+  }
+  sse(res, "这个模型只会说话");
+}
+
+/**
+ * 收得下 tools、也收得下 stream:true，但**从不说话事件流**：整块 JSON 是它唯一的形状。
+ *
+ * 这正是"网关把流式悄悄降级了"的现场——宿主照旧按流式发，边界上拿到的是一块 JSON，
+ * 用户看到的是整轮对话失败，而完全看不出跟能力探测有什么关系。
+ */
+function streamDowngradingChat({ body }: Seen, res: ServerResponse): void {
+  let maxTokens: number | undefined;
+  try {
+    maxTokens = (JSON.parse(body) as { max_tokens?: number }).max_tokens;
+  } catch {
+    maxTokens = undefined;
+  }
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(
+    JSON.stringify({
+      // 探测（max_tokens=1）回一句废话；真对话回一句话，好让断言看得出走的是哪条路
+      choices: [{ message: { content: maxTokens === 1 ? "pong" : "非流式也答得上来" }, finish_reason: "stop" }],
+    }),
+  );
+}
+
+/** 假网关：/models 一律回一个模型，chat/completions 交给 chatHandler（探测和真对话都打到这里） */
+async function startGateway(
+  chatHandler: (seen: Seen, res: ServerResponse) => void = toolsRejectingChat,
+): Promise<{ baseURL: string; requests: Seen[]; close: () => Promise<void> }> {
   const requests: Seen[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -38,19 +86,7 @@ async function startGateway(): Promise<{ baseURL: string; requests: Seen[]; clos
         res.end(JSON.stringify({ data: [{ id: "m-default" }] }));
         return;
       }
-      if (body.includes('"tools"')) {
-        res.writeHead(400, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({ error: { message: "invalid request: tools is not supported", type: "invalid_request_error" } }),
-        );
-        return;
-      }
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      res.end(
-        `data: ${JSON.stringify({ choices: [{ delta: { content: "这个模型只会说话" } }] })}\n\n` +
-          `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n` +
-          "data: [DONE]\n\n",
-      );
+      chatHandler({ path, body }, res);
     });
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -157,6 +193,44 @@ test("探测说这个模型不支持工具：Bot 设置写明「不支持工具�
     });
     // 降级还体现在出网的请求形状上：这一轮没有 tools
     expect(lastChatBody(gateway.requests)?.tools).toBeUndefined();
+
+    await app.close();
+  } finally {
+    await gateway.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("探测说网关把流式降级了：徽标写「流式：不支持」，发消息仍然收得到回复", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-capability-stream-"));
+  const gateway = await startGateway(streamDowngradingChat);
+  try {
+    const { app, win, openBotForm } = await launchWithGateway(gateway, home);
+
+    await openBotForm();
+    await probeCapability(win);
+    /*
+     * 两项结论相反正是这条用例要的：网关收得下 tools（支持），却把流式降级了（不支持）。
+     * 合成一句"部分支持"会让用户不知道该换模型还是该换网关。
+     */
+    await expect(win.locator("[data-testid=model-capability]")).toHaveText("支持工具", { timeout: 20_000 });
+    await expect(win.locator("[data-testid=model-capability-stream]")).toHaveText("流式：不支持");
+    await expect(win.locator("[data-testid=model-capability-hint]")).toContainText("整块 JSON");
+    await win.locator("[data-testid=bot-cancel]").click();
+    await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
+
+    /*
+     * 关键一步：同一个网关，发一句话要有回复。
+     * 宿主按探测结论把这一轮的请求改成非流式，再拿整块回包摊成一个 delta——
+     * 没有这段降级，这里只会看到一个错误气泡。
+     */
+    await win.locator("[data-testid=composer]").fill("你能干什么");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await expect(win.locator("[data-testid=bot-text]").last()).toContainText("非流式也答得上来", {
+      timeout: 20_000,
+    });
+    // 降级也体现在出网请求的形状上：这一轮没有 stream:true
+    expect(lastChatBody(gateway.requests)?.stream).toBe(false);
 
     await app.close();
   } finally {

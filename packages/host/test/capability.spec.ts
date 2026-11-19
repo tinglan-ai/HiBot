@@ -1,11 +1,22 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { LlmEvent } from "@hibot/llm";
-import { NO_TOOLS_NOTE, PROBE_TOOL, capabilityCacheKey, classifyProbe, gateToolsByCapability, probeRequestBody } from "../src/capability.js";
-import { MODELS_CACHE_FILE, ModelCatalogError, createModelCatalog, readProbeCache } from "../src/model-catalog.js";
+import { createOpenAiCompatibleProvider, type LlmEvent, type LlmProvider } from "@hibot/llm";
+import {
+  NO_TOOLS_NOTE,
+  PROBE_TOOL,
+  capabilityCacheKey,
+  classifyProbe,
+  classifyStreamProbe,
+  gateToolsByCapability,
+  nonStreamFetch,
+  probeRequestBody,
+  probeStreamRequestBody,
+} from "../src/capability.js";
+import { readProvidersConfig } from "../src/config.js";
+import { MODELS_CACHE_FILE, ModelCatalogError, createModelCatalog, keySuffixOf, readProbeCache } from "../src/model-catalog.js";
 import { createModelRuntime } from "../src/model-runtime.js";
 import { createMemorySecretBox, createSecretStore } from "../src/secrets.js";
 import { TOKEN, auth, makeHost } from "./helpers.js";
@@ -116,6 +127,9 @@ describe("探测请求体", () => {
   });
 });
 
+/** 只有工具那一项结论的 capabilities：流式一律 unknown（旧条目/没测出来的形状） */
+const TOOLS_ONLY = { stream: "unknown" } as const;
+
 /** 假 provider：把收到的请求原样记下来，不关心内容 */
 function recordingProvider(seen: unknown[]): { id: string; chat: (r: never) => AsyncGenerator<LlmEvent, void, void> } {
   return {
@@ -130,7 +144,7 @@ function recordingProvider(seen: unknown[]): { id: string; chat: (r: never) => A
 describe("gateToolsByCapability：只在确定不支持时降级", () => {
   it("不支持：摘掉 tools，并在系统提示后补一句", async () => {
     const seen: unknown[] = [];
-    const gated = gateToolsByCapability(recordingProvider(seen), { tools: false, reason: "r", probedAt: NOW });
+    const gated = gateToolsByCapability(recordingProvider(seen), { tools: false, ...TOOLS_ONLY, reason: "r", probedAt: NOW });
     for await (const _ of gated.chat({
       model: "m",
       tools: [PROBE_TOOL],
@@ -150,7 +164,7 @@ describe("gateToolsByCapability：只在确定不支持时降级", () => {
 
   it("没有系统提示时补一条在最前面", async () => {
     const seen: unknown[] = [];
-    const gated = gateToolsByCapability(recordingProvider(seen), { tools: false, reason: "r", probedAt: NOW });
+    const gated = gateToolsByCapability(recordingProvider(seen), { tools: false, ...TOOLS_ONLY, reason: "r", probedAt: NOW });
     for await (const _ of gated.chat({ model: "m", messages: [{ role: "user", content: "hi" }] })) {
       // 跑完
     }
@@ -161,8 +175,171 @@ describe("gateToolsByCapability：只在确定不支持时降级", () => {
 
   it("支持与未知都原样放行（宁可赌一次，也不让能用的模型失去能力）", () => {
     const inner = recordingProvider([]);
-    expect(gateToolsByCapability(inner, { tools: true, reason: "r", probedAt: NOW })).toBe(inner);
-    expect(gateToolsByCapability(inner, { tools: "unknown", reason: "r", probedAt: NOW })).toBe(inner);
+    expect(gateToolsByCapability(inner, { tools: true, ...TOOLS_ONLY, reason: "r", probedAt: NOW })).toBe(inner);
+    expect(gateToolsByCapability(inner, { tools: "unknown", ...TOOLS_ONLY, reason: "r", probedAt: NOW })).toBe(inner);
+  });
+});
+
+/**
+ * 流式的判定规则。
+ *
+ * 比工具那条多一条证据：响应头。也正因为如此，"2xx + 整块 JSON"要把判成**不支持**——
+ * 那种网关是把流式悄悄降级了，宿主再按流式发只会拿到一整块 JSON 解析失败，
+ * 也就是"整轮对话失败"那个用户完全看不懂的现象。
+ */
+describe("classifyStreamProbe：事件流是真的，整块 JSON 等于悄悄降级", () => {
+  it("2xx + text/event-stream 判支持", () => {
+    const result = classifyStreamProbe({ status: 200, contentType: "text/event-stream", bodyText: 'data: {"choices":[]}\n\n' });
+    expect(result).toEqual({ stream: true, streamReason: "网关按事件流返回（text/event-stream）" });
+  });
+
+  it("2xx 漏设 content-type，但首字节是 data: 也判支持", () => {
+    const body = `data: ${JSON.stringify({ choices: [{ delta: { content: "pong" } }] })}\n\n`;
+    expect(classifyStreamProbe({ status: 200, contentType: "", bodyText: body }).stream).toBe(true);
+  });
+
+  it("2xx 但回整块 JSON：判不支持（网关收下了 stream 又悄悄降级）", () => {
+    const result = classifyStreamProbe(
+      { status: 200, contentType: "application/json", bodyText: JSON.stringify({ choices: [{ message: { content: "pong" } }] }) },
+    );
+    expect(result.stream).toBe(false);
+    expect(result.streamReason).toContain("整块 JSON");
+  });
+
+  it("400 明确说 stream 不支持 → 不支持", () => {
+    const result = classifyStreamProbe(
+      { status: 400, contentType: "application/json", bodyText: '{"error":{"message":"Unsupported parameter: stream"}}' },
+    );
+    expect(result.stream).toBe(false);
+    expect(result.streamReason).toContain("HTTP 400");
+  });
+
+  it("400 说模型不存在 → unknown：该改的是模型名，不是换网关", () => {
+    const result = classifyStreamProbe(
+      { status: 400, contentType: "application/json", bodyText: '{"error":{"message":"model not found: gpt-9"}}' },
+    );
+    expect(result.stream).toBe("unknown");
+    expect(result.streamReason).toContain("模型名");
+  });
+
+  it("400 只是提到 stream 但没说拒绝，判 unknown", () => {
+    const result = classifyStreamProbe(
+      { status: 400, contentType: "application/json", bodyText: '{"error":{"message":"stream must be a boolean"}}' },
+    );
+    expect(result.stream).toBe("unknown");
+  });
+
+  it("429、5xx、超时、看不懂的 2xx 一律 unknown（unknown 照旧走流式）", () => {
+    for (const response of [
+      { status: 429, contentType: "application/json", bodyText: '{"error":"rate limit exceeded"}' },
+      { status: 500, contentType: "", bodyText: "internal error" },
+      { status: 0, contentType: "", bodyText: "网关没有响应（超过 15 秒）" },
+      { status: 200, contentType: "text/html", bodyText: "<html>gateway ok</html>" },
+    ]) {
+      expect(classifyStreamProbe(response).stream).toBe("unknown");
+    }
+  });
+
+  it("探测请求体：stream 打开、max_tokens=1、不夹工具", () => {
+    const body = probeStreamRequestBody("m-a");
+    expect(body["model"]).toBe("m-a");
+    expect(body["stream"]).toBe(true);
+    expect(body["max_tokens"]).toBe(1);
+    // 带上 tools 会给网关多一个拒绝的理由，把"不支持流式"错判成"不支持工具"
+    expect(body["tools"]).toBeUndefined();
+    expect(body["messages"]).toEqual([{ role: "user", content: "ping" }]);
+  });
+});
+
+/**
+ * 降级的传输层：把 stream:true 改成 false，再把整块回包摊成一条事件流。
+ *
+ * 这里直接拿**真的适配器**去解析转换后的响应：要证明的正是"内核看到的还是同一条通道"，
+ * 自己造一个事件序列去比对等于什么都没证明。
+ */
+/** 一次普通的 JSON 回包（非流式） */
+const reply = (body: unknown): typeof fetch => async () =>
+  new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+
+/** 把 provider 的整个事件序列收下来：降级后"内核拿到的还是同一条通道"要靠它证明 */
+async function collect(provider: LlmProvider): Promise<LlmEvent[]> {
+  const events: LlmEvent[] = [];
+  for await (const event of provider.chat({ model: "m", messages: [{ role: "user", content: "hi" }] })) {
+    events.push(event);
+  }
+  return events;
+}
+
+describe("nonStreamFetch：改发非流式，整块回包变成一个大 delta", () => {
+  it("出网的 stream 被改成 false，文本照样是一串 text_delta", async () => {
+    const seen: string[] = [];
+    const inner: typeof fetch = async (_input, init) => {
+      seen.push(String(init?.body ?? ""));
+      return new Response(JSON.stringify({ choices: [{ message: { content: "一次说完" }, finish_reason: "stop" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    const provider = createOpenAiCompatibleProvider({
+      id: "gw",
+      baseURL: "http://gw/v1",
+      apiKey: "k",
+      fetchImpl: nonStreamFetch(inner),
+    });
+    const events = await collect(provider);
+    expect((JSON.parse(seen[0] ?? "{}") as { stream?: boolean }).stream).toBe(false);
+    expect(events.filter((event) => event.type === "text_delta")).toEqual([{ type: "text_delta", text: "一次说完" }]);
+    expect(events.at(-1)).toEqual({ type: "done", finishReason: "stop" });
+  });
+
+  it("非流式回包里的 tool_calls 照样摊成工具事件（工具循环不用改）", async () => {
+    const provider = createOpenAiCompatibleProvider({
+      id: "gw",
+      baseURL: "http://gw/v1",
+      apiKey: "k",
+      fetchImpl: nonStreamFetch(
+        reply({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [{ id: "c1", function: { name: "read_file", arguments: '{"path":"a"}' } }],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+        }),
+      ),
+    });
+    const events = await collect(provider);
+    expect(events).toContainEqual({ type: "tool_call_start", index: 0, id: "c1", name: "read_file" });
+    expect(events).toContainEqual({ type: "tool_call_delta", index: 0, argumentsDelta: '{"path":"a"}' });
+    expect(events).toContainEqual({ type: "tool_call_end", index: 0 });
+  });
+
+  it("网关无视 stream:false 仍然回事件流时，原样放过去（不重复解析一遍）", async () => {
+    const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: "还是流" } }] })}\n\ndata: [DONE]\n\n`;
+    const provider = createOpenAiCompatibleProvider({
+      id: "gw",
+      baseURL: "http://gw/v1",
+      apiKey: "k",
+      fetchImpl: nonStreamFetch(async () => new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })),
+    });
+    const events = await collect(provider);
+    expect(events.filter((event) => event.type === "text_delta")).toEqual([{ type: "text_delta", text: "还是流" }]);
+  });
+
+  it("非 2xx 原样交给适配器：错误里仍然有状态码", async () => {
+    const provider = createOpenAiCompatibleProvider({
+      id: "gw",
+      baseURL: "http://gw/v1",
+      apiKey: "k",
+      fetchImpl: nonStreamFetch(async () => new Response("nope", { status: 500 })),
+    });
+    const events = await collect(provider);
+    const error = events[0];
+    expect(error?.type).toBe("error");
+    expect(error?.type === "error" ? error.message : "").toContain("500");
   });
 });
 
@@ -255,7 +432,8 @@ describe("探测真的发一次带工具的请求，结论进缓存", () => {
       const { catalog, providerId } = setup(gateway);
       const first = await catalog.probeCapabilities(providerId);
       expect(first.tools).toBe(false);
-      expect(gateway.requests).toHaveLength(1);
+      // 两项能力 = 两次极小请求：先 tools，再 stream
+      expect(gateway.requests).toHaveLength(2);
       expect(gateway.requests[0]?.path).toBe("/v1/chat/completions");
       // 密钥只进请求头（界面永远看不到明文）：这里只确认它真的带上了
       expect(gateway.requests[0]?.authorization).toMatch(/^Bearer sk-/);
@@ -267,13 +445,17 @@ describe("探测真的发一次带工具的请求，结论进缓存", () => {
       expect(sent.tools).toHaveLength(1);
       expect(sent.max_tokens).toBe(1);
       expect(sent.stream).toBe(false);
+      // 第二个请求问的是流式：不带工具，stream 打开
+      const streamSent = JSON.parse(gateway.requests[1]?.body ?? "{}") as { stream?: boolean; tools?: unknown };
+      expect(streamSent.stream).toBe(true);
+      expect(streamSent.tools).toBeUndefined();
 
       const second = await catalog.probeCapabilities(providerId);
       expect(second).toEqual(first);
-      expect(gateway.requests).toHaveLength(1);
+      expect(gateway.requests).toHaveLength(2);
 
       await catalog.probeCapabilities(providerId, { refresh: true });
-      expect(gateway.requests).toHaveLength(2);
+      expect(gateway.requests).toHaveLength(4);
     } finally {
       await gateway.close();
     }
@@ -316,7 +498,8 @@ describe("探测真的发一次带工具的请求，结论进缓存", () => {
       expect(Object.keys(file.probes)).toHaveLength(1);
       // 反向也要成立：写清单不能把探测结果抹掉（这正是"同一份文件分两个区"的代价）
       expect((await catalog.probeCapabilities(providerId)).tools).toBe(false);
-      expect(gateway.requests).toHaveLength(2);
+      // 探测 2 次 + 拉清单 1 次
+      expect(gateway.requests).toHaveLength(3);
     } finally {
       await gateway.close();
     }
@@ -372,7 +555,8 @@ describe("降级：resolve() 按结论决定带不带 tools", () => {
       const { catalog, runtime, providerId } = setup(gateway);
       expect((await catalog.probeCapabilities(providerId)).tools).toBe(false);
       await chatOnce(runtime, providerId);
-      const sent = JSON.parse(gateway.requests[1]?.body ?? "{}") as {
+      // 探测占掉两个请求，最后一条才是这一轮对话
+      const sent = JSON.parse(gateway.requests.at(-1)?.body ?? "{}") as {
         tools?: unknown;
         messages: Array<{ role: string; content: string }>;
       };
@@ -397,8 +581,91 @@ describe("降级：resolve() 按结论决定带不带 tools", () => {
       const { catalog, runtime, providerId } = setup(gateway);
       expect((await catalog.probeCapabilities(providerId)).tools).toBe(true);
       await chatOnce(runtime, providerId);
-      const sent = JSON.parse(gateway.requests[1]?.body ?? "{}") as { tools?: unknown[] };
+      const sent = JSON.parse(gateway.requests.at(-1)?.body ?? "{}") as { tools?: unknown[] };
       expect(sent.tools).toHaveLength(1);
+    } finally {
+      await gateway.close();
+    }
+  });
+});
+
+/**
+ * 收下 tools、也收下 stream:true，但**从不说话事件流**：整块 JSON 是它唯一的形状。
+ *
+ * 这正是"网关把流式悄悄降级了"的现场：宿主照旧按流式发，边界上拿到的是一块
+ * JSON 而不是 data: 帧，用户看到的是整轮对话失败。
+ */
+function streamDowngradingGateway({ body, res }: Seen): void {
+  let maxTokens: number | undefined;
+  try {
+    maxTokens = (JSON.parse(body) as { max_tokens?: number }).max_tokens;
+  } catch {
+    maxTokens = undefined;
+  }
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(
+    JSON.stringify({
+      // 探测（max_tokens=1）回一句废话；真对话回一句话，好让断言看得出走的是哪条路
+      choices: [{ message: { content: maxTokens === 1 ? "pong" : "一次性说完的话" }, finish_reason: "stop" }],
+    }),
+  );
+}
+
+describe("降级：已知不支持流式时，整轮对话仍然有回复", () => {
+  it("结论是 stream:false → 出网请求 stream:false，整块回包变成一个 delta", async () => {
+    const gateway = await startGateway(streamDowngradingGateway);
+    try {
+      const { catalog, runtime, providerId } = setup(gateway);
+      const caps = await catalog.probeCapabilities(providerId);
+      // 两项结论可能相反：能调工具，但流式被降级了
+      expect(caps.tools).toBe(true);
+      expect(caps.stream).toBe(false);
+      expect(caps.streamReason).toContain("整块 JSON");
+      // 结论有依据：第二个探测请求真的是流式的（否则这条结论是瞎判的）
+      expect((JSON.parse(gateway.requests[1]?.body ?? "{}") as { stream?: boolean }).stream).toBe(true);
+
+      const text = await chatOnce(runtime, providerId);
+      expect(text).toBe("一次性说完的话");
+      const sent = JSON.parse(gateway.requests.at(-1)?.body ?? "{}") as { stream?: boolean; tools?: unknown[] };
+      expect(sent.stream).toBe(false);
+      // 流式降级不影响工具那项：tools 支持，照旧带着
+      expect(sent.tools).toHaveLength(1);
+    } finally {
+      await gateway.close();
+    }
+  });
+});
+
+describe("缓存兼容：旧条目只有 tools 一项", () => {
+  it("stream 读成 unknown，出网照旧是流式——没测过就不替用户降级", async () => {
+    const gateway = await startGateway(({ res }) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: "旧结论也照常聊" } }] })}\n\ndata: [DONE]\n\n`,
+      );
+    });
+    try {
+      const { dataDir, runtime, providerId } = setup(gateway);
+      const config = readProvidersConfig(dataDir).providers[0];
+      if (config === undefined) throw new Error("网关没写进配置");
+      const key = capabilityCacheKey(providerId, config.baseURL, keySuffixOf(config), config.model);
+      // 上一版探测只写 tools：把磁盘上的缓存伪造成那个形状
+      writeFileSync(
+        join(dataDir, MODELS_CACHE_FILE),
+        JSON.stringify({
+          version: 1,
+          entries: {},
+          probes: { [key]: { tools: true, reason: "网关接受了带工具的请求", probedAt: NOW } },
+        }),
+      );
+
+      const loaded = readProbeCache(dataDir)[key];
+      expect(loaded?.tools).toBe(true);
+      // 旧条目缺这一项 = 不知道，不是"不支持"
+      expect(loaded?.stream).toBe("unknown");
+
+      await chatOnce(runtime, providerId);
+      expect((JSON.parse(gateway.requests.at(-1)?.body ?? "{}") as { stream?: boolean }).stream).toBe(true);
     } finally {
       await gateway.close();
     }
@@ -421,8 +688,10 @@ describe("POST /v1/settings/providers/:id/probe", () => {
         headers: auth,
       });
       expect(ok.status).toBe(200);
-      const body = (await ok.json()) as { tools: unknown; reason: string; probedAt: number };
+      const body = (await ok.json()) as { tools: unknown; stream: unknown; reason: string; probedAt: number };
       expect(body.tools).toBe(false);
+      // 这一次探测同时带回了流式那一项（这个网关会回事件流）
+      expect(body.stream).toBe(true);
       expect(typeof body.probedAt).toBe("number");
 
       const missing = await host.app.request("/v1/settings/providers/不存在/probe", {
