@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import type { TaskStatus, TaskSummary, UsageResponse } from "@hibot/protocol";
+// 值走 /pure 子路径：主入口带 zod，渲染器只要 import 一个值就会把 50KB 的 zod 拉进首屏
 import {
   formatUsageCost,
   formatUsageTokens,
   MAX_TASK_RESUMES,
   TASK_RESUME_LIMIT_DETAIL,
-  type TaskStatus,
-  type TaskSummary,
-  type UsageResponse,
-} from "@hibot/protocol";
+} from "@hibot/protocol/pure";
 import { type HibotClient } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
 import { errorText } from "../../../lib/error.js";

@@ -1,34 +1,35 @@
-import {
-  // 同一个 schema 既是值（校验入口数据）也是类型（契约类型）。
-  DomainEvent as DomainEventSchema,
-  type AgentSummary,
-  type ApprovalSummary,
-  type AvatarSize,
-  type AvatarUploadInput,
-  type BudgetSettings,
-  type BudgetStatus,
-  type CreateAgentInput,
-  type DomainEvent,
-  type GrantSummary,
-  type HealthResponse,
-  type ImportResult,
-  type ModelSettings,
-  type ModelTestResult,
-  type PermissionSettings,
-  type PersonaVersion,
-  type ProviderModels,
-  type ProviderList,
-  type RewritePersonaInput,
-  type ProviderSettings,
-  type SaveModelSettingsInput,
-  type SaveProviderInput,
-  type SearchHit,
-  type SessionSummary,
-  type TaskOutput,
-  type TaskSummary,
-  type UpdateAgentInput,
-  type UsageResponse,
+// 协议这边只留类型：渲染器不 import 任何 zod 运行时（首屏预算，校验改走 ./event-parse.ts），
+// 值一律用 type 导入，打包时整段被抹掉。
+import type {
+  AgentSummary,
+  ApprovalSummary,
+  AvatarSize,
+  AvatarUploadInput,
+  BudgetSettings,
+  BudgetStatus,
+  CreateAgentInput,
+  DomainEvent,
+  GrantSummary,
+  HealthResponse,
+  ImportResult,
+  ModelSettings,
+  ModelTestResult,
+  PermissionSettings,
+  PersonaVersion,
+  ProviderModels,
+  ProviderList,
+  RewritePersonaInput,
+  ProviderSettings,
+  SaveModelSettingsInput,
+  SaveProviderInput,
+  SearchHit,
+  SessionSummary,
+  TaskOutput,
+  TaskSummary,
+  UpdateAgentInput,
+  UsageResponse,
 } from "@hibot/protocol";
+import { parseDomainEvent } from "./event-parse.js";
 
 /**
  * 宿主客户端。唯一职责：把 HTTP 命令与 SSE 流包成类型安全的方法。
@@ -813,15 +814,17 @@ export function createClient(origin: string, token: string): HibotClient {
                   .join("\n");
 
                 if (data) {
-                  // 入口数据必须过同一个 schema：旧宿主 + 新 UI 的字段错位要在这里被挡住，
-                  // 而不是让 undefined 一路流到渲染器里。
-                  const parsed = DomainEventSchema.safeParse(safeJson(data));
-                  if (parsed.success) {
+                  // 入口数据必须过同一份契约：旧宿主 + 新 UI 的字段错位要在这里被挡住，
+                  // 而不是让 undefined 一路流到渲染器里。校验器是手写的（见 ./event-parse.ts），
+                  // 协议那边的 zod schema 仍归宿主持有，两边靠 event-parse.spec.ts 对表。
+                  const event = parseDomainEvent(safeJson(data));
+                  if (event !== null) {
                     // 只记解析成功事件的 seq：坏帧的 seq 不可信，拿它续传会跳过真事件
-                    lastEventId = parsed.data.seq;
-                    onEvent(parsed.data);
+                    lastEventId = event.seq;
+                    onEvent(event);
                   } else if (import.meta.env.DEV) {
-                    console.warn("[hibot] 丢弃不合契约的事件帧", parsed.error.issues, data.slice(0, 200));
+                    // 手写校验器只给"过没过"，没有字段路径可打；帧头足够定位是哪一条
+                    console.warn("[hibot] 丢弃不合契约的事件帧", data.slice(0, 200));
                   }
                 }
                 boundary = /\r?\n\r?\n/.exec(buffer);

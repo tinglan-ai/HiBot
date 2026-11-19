@@ -113,102 +113,13 @@ export const PermissionSettings = z.object({
 export type PermissionSettings = z.infer<typeof PermissionSettings>;
 
 /**
- * 工具 → 中文动作词。
- *
- * 宿主（审批卡标题）与渲染器（工具卡标题）必须是同一份词表：分头写两份的结果已经见过——
- * 审批卡上写着 `delete_path：keep.txt`，旁边聊天流里的工具卡写着「删除 · keep.txt」，
- * 同一件事在两个地方叫两个名字，用户得先学会两套黑话。
- *
- * 放在 protocol：两端都要用，谁都不该依赖对方的包。渲染器的 tool-card 下一轮改成 import 这里
- * （本轮不动它——它不在本支线的文件范围里）。
+ * 工具词表与「动作 · 目标」描述搬到了 ./pure.ts：渲染器也要用它们，而这里 import 了 zod，
+ * 留在这个文件里就等于让渲染器为首屏多带一份 zod。re-export 保持宿主侧 import 路径不变。
  */
-export const TOOL_ACTION_LABELS: Readonly<Record<string, string>> = {
-  read_file: "读文件",
-  list_dir: "看目录",
-  read_process_output: "读输出",
-  write_file: "写文件",
-  edit_file: "改文件",
-  delete_path: "删除",
-  run_command: "运行命令",
-  kill_process: "结束进程",
-  search_files: "搜索文件",
-  request_tools: "申请工具",
-};
-
-/** 没登记的工具（插件、自定义）给通用动词，不猜它在干什么。 */
-const DEFAULT_ACTION_LABEL = "调用工具";
-
-export function toolActionLabel(toolName: string): string {
-  return TOOL_ACTION_LABELS[toolName] ?? DEFAULT_ACTION_LABEL;
-}
-
-/**
- * 工具 → 类别名词（"删除"、"命令"）。审批中心的合并卡标题用它：「3 个同类操作 · 删除」。
- *
- * 和上面那份动词表是**两个词性、一份词源**：审批卡要说"它要做什么"（「删除 · build」），
- * 合并卡要说"这是哪一类事"（「3 个同类操作 · 删除」）。词性不同不能共用一条字符串，
- * 但账本只能有一本——分头写两份的结果已经见过：delete_path 一处叫「删除」、
- * 另一处叫「删掉」，用户以为在说两件事。
- *
- * 与 TOOL_ACTION_LABELS 的措辞差异是刻意保留的，别顺手"统一"：
- * search_files 的动作是「搜索文件」，塞进合并卡标题会变成「3 个同类操作 · 搜索文件」，
- * 比「· 找文件」长一截，窄面板里标题会被挤断。
- */
-const TOOL_NOUNS: Readonly<Record<string, string>> = {
-  delete_path: "删除",
-  run_command: "命令",
-  write_file: "写文件",
-  edit_file: "改文件",
-  read_file: "读文件",
-  list_dir: "看目录",
-  search_files: "找文件",
-};
-
-/**
- * 没登记名词的工具给通用类别。
- *
- * 导出它是因为调用方要区分"查到了"和"没查到"：合并卡对没查到的工具还会再试一次
- * 描述前缀，把兜底词写死在两处就是又一次可漂移的复制。
- */
-export const UNKNOWN_TOOL_NOUN = "操作";
-
-export function toolNoun(toolName: string): string {
-  return TOOL_NOUNS[toolName] ?? UNKNOWN_TOOL_NOUN;
-}
-
-/** 标题上限：再长就会换行盖住"允许"按钮，用户反而看不见那个要点的东西。 */
-const MAX_DESCRIPTION_CHARS = 400;
-
-/**
- * 从参数里挑出"它要动什么"。
- *
- * run_command 取命令文本本身（它的工作目录由审批卡单独一行显示，标题里塞两个目标谁都读不清）；
- * 其余工具取 path / cwd。取不到就只给动作——不编造一个看不出真假的目标。
- */
-function toolTarget(toolName: string, args: Record<string, unknown>): string | null {
-  for (const key of toolName === "run_command" ? ["command"] : ["path", "cwd"]) {
-    const value = args[key];
-    if (typeof value === "string" && value.trim() !== "") return value.trim();
-  }
-  return null;
-}
-
-/**
- * 「动作 · 目标」的一句话描述。审批卡标题与工具卡标题都该用它。
- *
- * 递归删除单独给一个动词：删一个文件和删掉一整棵目录的后果差一个数量级，
- * 用户点开卡片正是来核对这个区别的，标题写成一模一样等于把差异藏了。
- */
-export function describeToolCall(toolName: string, args: unknown): string {
-  // as: 参数来自模型，形状不可信；不是对象就当作没有参数，别让一张审批卡因为坏 JSON 变成空白
-  const record =
-    typeof args === "object" && args !== null && !Array.isArray(args)
-      ? (args as Record<string, unknown>)
-      : {};
-  const action =
-    toolName === "delete_path" && record["recursive"] === true ? "递归删除" : toolActionLabel(toolName);
-  const target = toolTarget(toolName, record);
-  const text = target === null ? action : `${action} · ${target}`;
-  return text.length > MAX_DESCRIPTION_CHARS ? text.slice(0, MAX_DESCRIPTION_CHARS) : text;
-}
-
+export {
+  describeToolCall,
+  TOOL_ACTION_LABELS,
+  toolActionLabel,
+  toolNoun,
+  UNKNOWN_TOOL_NOUN,
+} from "./pure.js";
