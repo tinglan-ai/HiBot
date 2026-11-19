@@ -47,6 +47,65 @@ function focusComposer(): void {
 ipcRenderer.on(FOCUS_COMPOSER_CHANNEL, focusComposer);
 
 /**
+ * 多窗口（ADR-0012）：本窗口编号 + Ctrl+Shift+N 开新窗口。
+ *
+ * 编号是**同步**问来的（主进程的 hibot:window-id）：渲染器首帧就要把它写进
+ * data-window-id，异步的话这个属性会晚一帧出现，读它的东西（E2E、DevTools）就会抖。
+ * 这是一次几十微秒的往返，只在页面启动时发生一次。
+ */
+const WINDOW_ID_CHANNEL = "hibot:window-id";
+const rawWindowId: unknown = ipcRenderer.sendSync(WINDOW_ID_CHANNEL);
+const windowId: number | null = typeof rawWindowId === "number" ? rawWindowId : null;
+
+/**
+ * 新窗口通道。与 main/index.ts 的 NEW_WINDOW_CHANNEL 一致（理由同上：不跨编译单元 import）。
+ */
+const NEW_WINDOW_CHANNEL = "hibot:new-window";
+
+/**
+ * preload 在 node 那套 tsconfig 下没有 DOM lib（见上面 Focusable 的说明），
+ * 键盘监听只需要这几个成员，自己声明最小形状，而不是为此放开整个 DOM 给主进程代码。
+ */
+interface KeyEventLike {
+  readonly key: string;
+  readonly keyCode: number;
+  readonly isComposing: boolean;
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+  preventDefault(): void;
+}
+
+interface KeyEventTarget {
+  addEventListener(type: "keydown", listener: (event: KeyEventLike) => void, useCapture: boolean): void;
+}
+
+/**
+ * Ctrl+Shift+N（macOS 上是 ⌘⇧N）开一扇新窗口。
+ *
+ * 为什么挂在 preload 而不是 App.tsx：开窗口是外壳行为，而渲染器的快捷键注册表
+ * （lib/keymap.ts）描述的是"界面里能看到的命令"。挂在 preload 还有个实际好处——
+ * React 还没挂载时按下去也不会丢。用捕获阶段：输入框、弹层里的这组键同样是"再开一扇"，
+ * 这是外壳级动作，不该被谁 stopPropagation 吃掉。
+ *
+ * 挂 window 而不是 document：preload 执行时 document 还是初始那个，导航后会被换掉，
+ * 监听跟着一起没；window 对象则一直活着（focusComposer 里那套 setTimeout 也是同一个道理）。
+ */
+function onNewWindowKey(event: KeyEventLike): void {
+  // 输入法组词时的按键属于候选词，不能当快捷键
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.altKey || event.key.toLowerCase() !== "n" || !event.shiftKey) return;
+  // 主修饰键按平台分：Windows/Linux 是 Ctrl，macOS 是 ⌘（与渲染器 lib/keys.ts 同口径）
+  if (!(process.platform === "darwin" ? event.metaKey : event.ctrlKey)) return;
+  event.preventDefault();
+  ipcRenderer.send(NEW_WINDOW_CHANNEL);
+}
+
+const keyTarget = globalThis as unknown as Partial<KeyEventTarget>;
+keyTarget.addEventListener?.("keydown", onNewWindowKey, true);
+
+/**
  * 深链（HIB-148）：hibot://open/... 由主进程解析成目标后从这里进来。
  *
  * 通道名与 main/deep-link.ts 的 DEEP_LINK_CHANNEL 一致（preload 不 import 主进程代码：
@@ -85,6 +144,8 @@ contextBridge.exposeInMainWorld("hibot", {
   origin,
   token,
   platform: process.platform,
+  /** 本窗口的 Electron 编号；多窗口下渲染器靠它在根元素上标 data-window-id */
+  windowId,
   /**
    * 把文本存到用户选的位置（导出对话）。
    *
@@ -153,6 +214,8 @@ export interface HibotBridge {
   readonly origin: string;
   readonly token: string;
   readonly platform: string;
+  /** 本窗口编号（主进程给的 win.id）。多窗口里每个页面各不相同，拿不到时为 null */
+  readonly windowId: number | null;
   saveTextFile(input: HibotSaveTextInput): Promise<{ saved: boolean }>;
   /** 导出包与审计 CSV 的落盘：同样是"只收文本、路径由系统选" */
   saveExportFile(input: HibotSaveTextInput): Promise<{ saved: boolean }>;

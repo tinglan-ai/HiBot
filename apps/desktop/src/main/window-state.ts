@@ -7,7 +7,15 @@
  * 所以恢复只认一条原则：算完的结果必须落在某块真实存在的屏幕工作区里。
  *
  * 这里不 import electron：纯函数才好单测，main/index.ts 负责把真实显示器喂进来。
+ *
+ * 多窗口（ADR-0012）之后多了一件"按窗口序号记住布局"的事：ui.json 里的
+ * `windows: [{...} | null]` 每个槽位存一扇窗口的矩形，槽位号由 main/windows.ts 分配。
+ * 读的时候兼容旧字段 `window`（1.x 只写过单个），直接把那个矩形当 0 号槽位。
  */
+
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { MAX_WINDOWS } from "./windows.js";
 
 /** 记住的窗口状态。尺寸/坐标都是 DIP（Electron 的 getNormalBounds 口径），和 BrowserWindow 选项同源 */
 export interface WindowState {
@@ -152,4 +160,106 @@ export function clampToVisibleScreen(state: WindowState | null, displays: readon
     height,
     maximized: wanted.maximized,
   };
+}
+
+/** 新窗口相对最近那扇往右下挪的距离：32px 是级联的常见步长，挪完标题栏仍然完全露在外面 */
+export const CASCADE_STEP = 32;
+
+/**
+ * 新窗口的位置与尺寸：沿用最近那扇窗口的尺寸，往右下挪一步。
+ *
+ * 为什么不直接兜回"主屏居中"：用户按 Ctrl+Shift+N 是想并排看两件事，叠在原位上
+ * 等于什么都没发生。maximized 一律置 false——新窗口一出生就最大化，用户第一反应是
+ * "我开的窗口呢"。算完必须再过 clampToVisibleScreen：级联两次就可能挪出屏幕，
+ * 那是 P-01（双击没反应）的另一条来路。
+ */
+export function cascade(state: WindowState, step: number = CASCADE_STEP): WindowState {
+  return {
+    x: state.x + step,
+    y: state.y + step,
+    width: state.width,
+    height: state.height,
+    maximized: false,
+  };
+}
+
+/** 按槽位排的窗口布局：索引 = 槽位号（见 main/windows.ts 的 nextSlot），null = 这个槽位没记忆 */
+export type WindowLayout = readonly (WindowState | null)[];
+
+/**
+ * 校验落盘的布局。
+ *
+ * `windows` 存在就以它为准；没有（1.x 写的文件、或者用户手改过）就退回旧字段 `window`
+ * 当 0 号槽位——不兼容的话，升级后用户的第一扇窗口会突然落到屏幕中间，
+ * 看起来就像"位置记忆坏了"。
+ *
+ * 槽位数量封顶 MAX_WINDOWS：同时活着的窗口不会超过这个数，而一个被手改成几十万项的
+ * 数组没必要整份解析进内存。
+ */
+export function parseWindowLayout(raw: unknown): (WindowState | null)[] {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return [];
+  const record = raw as Record<string, unknown>;
+  if (Array.isArray(record.windows)) {
+    return record.windows.slice(0, MAX_WINDOWS).map((entry) => parseWindowState(entry));
+  }
+  const legacy = parseWindowState(record.window);
+  return legacy === null ? [] : [legacy];
+}
+
+function readRawUi(file: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    return parsed as Record<string, unknown>;
+  } catch {
+    // 文件不存在是首次启动的常态；坏 JSON 也只是"这次用默认位置"，不值得记日志
+    return {};
+  }
+}
+
+/** 读窗口布局。file 是 ui.json 的完整路径（调用方从 ui-prefs.ts 的 uiPrefsFile 拿） */
+export function readWindowLayout(file: string): (WindowState | null)[] {
+  return parseWindowLayout(readRawUi(file));
+}
+
+/**
+ * 原子写：先写同目录的临时文件再 rename。
+ *
+ * 这里有一份和 ui-prefs.ts 同形的实现：那边的 writeAtomic 是私有的，而它只收
+ * Partial<UiPrefs>（五个偏好键），把窗口数组硬塞进去会让类型说谎。两处守的是同一条：
+ * 写到一半崩溃不能留下一个被截断的 ui.json——下次启动会把主题、托盘选择一起丢。
+ */
+function writeAtomic(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = file + ".tmp";
+  try {
+    writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (error) {
+    // 临时文件不能留在数据目录里：下次 rename 拿到半个文件会一起坏掉
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // 删不掉就算了，值得说的失败在上面那个 throw 里
+    }
+    throw error;
+  }
+}
+
+/**
+ * 写回布局。
+ *
+ * 同时把 0 号槽位写进旧字段 `window`：还没升级的旧版本只认它，至少记得主窗口位置。
+ * 文件里其余键原样保留（偏好都在这个文件里）。
+ *
+ * 失败不报：这是关窗/退出路径上的收尾动作，弹不出任何东西，记了也没人看得见。
+ */
+export function writeWindowLayout(file: string, layout: WindowLayout): void {
+  const current = readRawUi(file);
+  const slots = layout.slice(0, MAX_WINDOWS).map((state) => state ?? null);
+  try {
+    writeAtomic(file, JSON.stringify({ ...current, window: slots[0] ?? null, windows: slots }, null, 2) + "\n");
+  } catch {
+    // 忽略：记不住只是下次窗口开在默认位置
+  }
 }

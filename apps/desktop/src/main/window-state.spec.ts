@@ -1,11 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { MAX_WINDOWS } from "./windows.js";
 import {
+  CASCADE_STEP,
   DEFAULT_HEIGHT,
   DEFAULT_WIDTH,
   MIN_HEIGHT,
   MIN_WIDTH,
+  cascade,
   clampToVisibleScreen,
+  parseWindowLayout,
   parseWindowState,
+  readWindowLayout,
+  writeWindowLayout,
   type DisplayLike,
   type WindowState,
 } from "./window-state.js";
@@ -109,3 +118,99 @@ describe("恢复窗口位置", () => {
     expect(restored.width).toBeGreaterThan(0);
   });
 });
+
+describe("多窗口布局记忆", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  function uiFileWith(record: Record<string, unknown>): string {
+    const dir = mkdtempSync(join(tmpdir(), "hibot-window-state-"));
+    dirs.push(dir);
+    const file = join(dir, "ui.json");
+    writeFileSync(file, JSON.stringify(record), "utf8");
+    return file;
+  }
+
+  it("新窗口从最近那扇级联出来：尺寸照抄，往右下挪一步，不以最大化出生", () => {
+    const next = cascade(state({ maximized: true }));
+    expect(next).toEqual({
+      x: 100 + CASCADE_STEP,
+      y: 80 + CASCADE_STEP,
+      width: 1280,
+      height: 820,
+      maximized: false,
+    });
+  });
+
+  it("级联挪出屏幕的那一步会被 clampToVisibleScreen 拉回来（副屏拔掉也碰不到）", () => {
+    // 贴着工作区右下角再挪 +32 就出界了：标题栏还抓得到，但宽度会被压回工作区
+    const buried = cascade(state({ x: 1900, y: 1030, width: 1280, height: 820 }));
+    const restored = clampToVisibleScreen(buried, [primary]);
+    expect(restored.x + restored.width).toBeLessThanOrEqual(1920);
+    expect(restored.y).toBeGreaterThanOrEqual(0);
+    expect(restored.width).toBe(1280);
+  });
+
+  it("没有 windows 字段时退回旧字段 window，当作 0 号槽位", () => {
+    expect(parseWindowLayout({ window: { x: 10, y: 20, width: 1280, height: 820, maximized: false } })).toEqual([
+      { x: 10, y: 20, width: 1280, height: 820, maximized: false },
+    ]);
+  });
+
+  it("windows 存在时以它为准：旧字段是给没升级的版本写的，不该盖过新形状", () => {
+    const layout = parseWindowLayout({
+      window: { x: 10, y: 20, width: 1280, height: 820 },
+      windows: [null, { x: 300, y: 200, width: 800, height: 600 }],
+    });
+    expect(layout).toEqual([null, { x: 300, y: 200, width: 800, height: 600, maximized: false }]);
+  });
+
+  it("坏槽位只影响自己：那一格当没记忆，别的槽位照常恢复", () => {
+    const layout = parseWindowLayout({ windows: [{ x: null, y: 1, width: 1, height: 1 }, state()] });
+    expect(layout[0]).toBeNull();
+    expect(layout[1]).toMatchObject({ x: 100, y: 80 });
+  });
+
+  it("不是对象、槽位太多、根本没有字段时都安全落地", () => {
+    expect(parseWindowLayout(null)).toEqual([]);
+    expect(parseWindowLayout("{}")).toEqual([]);
+    expect(parseWindowLayout([])).toEqual([]);
+    expect(parseWindowLayout({})).toEqual([]);
+    // 被手改成一个几十万项的数组时只解析前 MAX_WINDOWS 格
+    const many = Array.from({ length: MAX_WINDOWS + 50 }, () => ({ x: 0, y: 0, width: 900, height: 700 }));
+    expect(parseWindowLayout({ windows: many })).toHaveLength(MAX_WINDOWS);
+  });
+
+  it("落盘再读回：布局能取回，冲突的偏好键原样保留，旧字段同步成 0 号槽位", () => {
+    const file = uiFileWith({ theme: "dark", closeToTray: false });
+    writeWindowLayout(file, [state(), null, state({ x: 400, y: 300 })]);
+
+    expect(readWindowLayout(file)).toEqual([state(), null, state({ x: 400, y: 300 })]);
+    const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    // 偏好不能被这次写布局擦掉
+    expect(raw.theme).toBe("dark");
+    expect(raw.closeToTray).toBe(false);
+    // 旧版本只认 window：它必须是 0 号槽位
+    expect(raw.window).toMatchObject({ x: 100, y: 80 });
+  });
+
+  it("关掉「记住窗口」时写空布局：旧字段也一起抹掉，下次启动是真·默认位置", () => {
+    const file = uiFileWith({ window: state() });
+    writeWindowLayout(file, []);
+    expect(readWindowLayout(file)).toEqual([]);
+    const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    expect(raw.window).toBeNull();
+    expect(raw.windows).toEqual([]);
+  });
+
+  it("文件不存在 / 坏 JSON 时不抛：当成没有记忆", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hibot-window-state-"));
+    dirs.push(dir);
+    expect(readWindowLayout(join(dir, "ui.json"))).toEqual([]);
+    const broken = join(dir, "broken.json");
+    writeFileSync(broken, "{ not json", "utf8");
+    expect(readWindowLayout(broken)).toEqual([]);
+  });
+});
+
