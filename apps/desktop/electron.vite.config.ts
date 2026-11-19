@@ -20,6 +20,22 @@ export default defineConfig({
     plugins: [react()],
     build: {
       minify: "oxc",
+      /**
+       * 隐藏式 sourcemap（HIB 渲染器可调试性）。
+       *
+       * 打开 minify 之后（2026-11-20）首屏 215.9 → 105.7KB gzip，代价是渲染进程一报错，
+       * 堆栈只有 `index-xxx.js:1:284517`——这个文件只有一行，等于没有堆栈。
+       *
+       * 为什么是 "hidden" 而不是 true：true 会在产物末尾写 `//# sourceMappingURL=` 注释，
+       * 每个用户的 DevTools 都会因此去拉一份几百 KB 的 map（即使没人看）。
+       * hidden 只生成 `.map` 文件、不写注释，符号化由外壳按需做
+       * （见 src/main/renderer-stack.ts，用 Node 自带的 module.SourceMap，不装依赖）。
+       *
+       * 体积：.map 不进首屏（bundle-budget 只数 index.html 引到的 .js），实测首屏不变。
+       * 取舍：**有 map、但只有开发/调试路径会用它**。生产（打包后）不做符号化——
+       * 那需要把 map 一起分发才有意义，而分发 map 会把源码交给用户，是另一个决定。
+       */
+      sourcemap: "hidden",
       rollupOptions: { input: { index: resolve(__dirname, "src/renderer/index.html") } },
     },
   },

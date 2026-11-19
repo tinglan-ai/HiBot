@@ -92,6 +92,105 @@ async function measureVisible(app: ElectronApplication): Promise<VisibleAt> {
   });
 }
 
+/**
+ * 诊断用 trace（HIBOT_LCP_TRACE=1 才开）。
+ *
+ * 为什么要做成开关而不是默认：tracing 自己有开销（几十毫秒级的主线程采样），
+ * **带 trace 的样本不能和无 trace 的批混着算中位数**——那会把"改了什么"和
+ * "这次开没开 trace"混成同一个变量。默认关，要归因那 269ms 时单独开一批。
+ *
+ * 对齐方式刻意选了最简单的：不依赖 trace 的绝对时钟（它和 performance.now 不是
+ * 同一个基准，之前试图反推一直差个几十分钟），而是拿 trace 里的
+ * firstContentfulPaint 当 0 点，所有事件报"首绘前 −Nms"。够回答
+ * "DOM 就位到画出来这段时间主线程在干什么"，又不会有对齐误差。
+ */
+const TRACE_ENABLED = process.env.HIBOT_LCP_TRACE === "1";
+
+interface RawTraceEvent {
+  name: string;
+  ph: string;
+  ts: number;
+  dur?: number;
+  pid: number;
+  tid: number;
+  cat?: string;
+  args?: Record<string, unknown>;
+}
+
+interface TraceSummary {
+  /** 以首次内容绘制为 0 点：负数 = 首绘之前 */
+  zero: "first-contentful-paint";
+  /** 渲染器主线程上 ≥2ms 的任务 */
+  mainTasks: Array<{ at: number; ms: number; name: string }>;
+  /** 帧/合成侧的关键时刻 */
+  frames: Array<{ at: number; name: string }>;
+}
+
+/**
+ * 把 trace 压成"首绘前发生了什么"。
+ *
+ * 只留两类东西：主线程上 ≥2ms 的任务（长任务、强制布局、文本塑形都在这），
+ * 和合成侧的首绘/提交/上屏时刻（判断"渲染器画完了但没上屏"）。
+ * 原始 trace 动辄几十 MB，存下来没人看，也不该进仓库。
+ */
+function summarizeTrace(events: RawTraceEvent[]): TraceSummary | null {
+  const fcp = events.find((event) => event.name === "firstContentfulPaint");
+  if (fcp === undefined) return null;
+  const at = (ts: number): number => Math.round((ts - fcp.ts) / 1000);
+  const main = events.find((event) => event.name === "thread_name" && (event.args as { name?: string } | undefined)?.name === "CrRendererMain");
+  const mainTasks =
+    main === undefined
+      ? []
+      : events
+          .filter((event) => event.pid === main.pid && event.tid === main.tid && event.ph === "X" && (event.dur ?? 0) >= 2000)
+          .filter((event) => at(event.ts) >= -700 && at(event.ts) <= 50)
+          .map((event) => ({ at: at(event.ts), ms: Math.round((event.dur ?? 0) / 100) / 10, name: event.name }))
+          .toSorted((left, right) => left.at - right.at);
+  const frameNames = new Set(["firstPaint", "firstContentfulPaint", "Display::DrawAndSwap", "Commit", "CompositeLayers", "BeginMainFrame"]);
+  const frames = events
+    .filter((event) => frameNames.has(event.name))
+    .map((event) => ({ at: at(event.ts), name: event.name }))
+    .filter((event) => event.at >= -700 && event.at <= 100)
+    .toSorted((left, right) => left.at - right.at)
+    .slice(0, 80);
+  return { zero: "first-contentful-paint", mainTasks, frames };
+}
+
+/** 开一段 trace；返回 collector，落数据时调它。失败一律返回 null——诊断不许把测量搞挂 */
+async function startTrace(app: ElectronApplication): Promise<{ stop: () => Promise<TraceSummary | null> } | null> {
+  try {
+    const browser = app.context().browser();
+    const session =
+      browser === null
+        ? await app.context().newCDPSession(await app.firstWindow())
+        : await browser.newBrowserCDPSession();
+    const events: RawTraceEvent[] = [];
+    session.on("Tracing.dataCollected" as never, (payload: unknown) => {
+      const value = (payload as { value?: RawTraceEvent[] }).value;
+      if (Array.isArray(value)) events.push(...value);
+    });
+    const done = new Promise<void>((resolve) => session.on("Tracing.tracingComplete" as never, () => resolve()));
+    await session.send("Tracing.start" as never, {
+      categories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "blink.user_timing", "toplevel", "blink", "cc", "viz"].join(","),
+      // ReportEvents：边采边回传，避免 Tracing.end 一次性吐一个几十 MB 的字符串
+      transferMode: "ReportEvents",
+    } as never);
+    return {
+      stop: async () => {
+        try {
+          await session.send("Tracing.end" as never, {});
+          await done;
+          return summarizeTrace(events);
+        } catch {
+          return null;
+        }
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
 interface BootStages {
   /** boot:enter 的绝对时刻（Date.now 口径，用来和 procStart 相减） */
   enterAt: number | null;
@@ -162,6 +261,19 @@ interface BootSample {
   interactiveToVisibleMs: number | null;
   /** 窗口可见 → LCP：首帧渲染量那一项 */
   visibleToLcpMs: number | null;
+  /**
+   * 可交互 → 首次内容绘制。**这是本轮要拆的那一段**：
+   * §13 里它和「可见 → LCP」混在同一个数里，看不出到底是"没画"还是"画了没上屏"。
+   */
+  interactiveToFcpMs: number | null;
+  /** 首次内容绘制 → LCP 候选：> 0 说明最大的一块是"后画的"，不是首帧 */
+  fcpToLcpMs: number | null;
+  /** 主线程上的长任务（buffered，挂得晚也能拿到历史；headless 下常为空） */
+  longTasks: Array<{ at: number; ms: number }>;
+  /** 长动画帧（LoAF）：比长任务更能说明"这一帧为什么花了这么久" */
+  loaf: Array<{ at: number; ms: number; blockMs: number }>;
+  /** HIBOT_LCP_TRACE=1 时的 trace 摘要，平时是 null */
+  trace: TraceSummary | null;
   lcp: LcpSample | null;
   marks: Record<string, number>;
   /** 主进程启动日志各阶段（相对 boot:enter） */
@@ -184,6 +296,8 @@ async function bootOnce(run: number): Promise<BootSample> {
   });
   try {
     const win = await app.firstWindow();
+    // trace 必须尽早开：要覆盖的正是"文档创建之后"这一段
+    const trace = TRACE_ENABLED ? await startTrace(app) : null;
     const visibleAt = measureVisible(app);
     await win.waitForLoadState("domcontentloaded");
     const skeletonAtDcl = await win.evaluate(() => document.getElementById("boot-skeleton") !== null);
@@ -192,14 +306,6 @@ async function bootOnce(run: number): Promise<BootSample> {
     await win.locator("[data-testid=composer]").waitFor({ state: "visible", timeout: 30_000 });
     // 骨架必须在真界面可交互时已经退场，否则它会一直盖着界面（pointer-events 已兜底，但那是兜底不是设计）
     const skeletonGoneAtInteractive = await win.evaluate(() => document.getElementById("boot-skeleton") === null);
-
-    const renderer = await win.evaluate(() => {
-      const marks: Record<string, number> = {};
-      for (const entry of performance.getEntriesByType("mark")) marks[entry.name] = entry.startTime;
-      const paints: Record<string, number> = {};
-      for (const entry of performance.getEntriesByType("paint")) paints[entry.name] = entry.startTime;
-      return { timeOrigin: performance.timeOrigin, marks, paints };
-    });
 
     // LCP：buffered 观测 + 300ms 缓冲，与 perf.spec.ts 的取值窗口一致
     const lcp = await win.evaluate(
@@ -234,6 +340,53 @@ async function bootOnce(run: number): Promise<BootSample> {
         }),
     );
 
+    /**
+     * marks/paints **必须在 LCP 落定之后再读**。
+     *
+     * 这里原来是在 waitFor(composer) 之后读的，于是 FCP 恒为 null：首次内容绘制
+     * 发生在输入框进 DOM 之后约 250ms（本文这一段），读早了它还不存在。
+     * 那时候报出来的 "FCP null" 是读取时机的问题，不是"没有首绘"。
+     */
+    const renderer = await win.evaluate(() => {
+      const marks: Record<string, number> = {};
+      for (const entry of performance.getEntriesByType("mark")) marks[entry.name] = entry.startTime;
+      const paints: Record<string, number> = {};
+      for (const entry of performance.getEntriesByType("paint")) paints[entry.name] = entry.startTime;
+      return { timeOrigin: performance.timeOrigin, marks, paints };
+    });
+
+    /**
+     * 长任务 / LoAF 用 buffered 观测**事后**取：挂得晚也能拿到历史，不会因为
+     * "观测器装得比事件晚"而漏掉最关键的那几帧（这正是 FCP 那次踩的坑）。
+     * 拿不到（headless 不产帧、或版本不支持）就是空数组，不编数。
+     */
+    const diagnostics = await win.evaluate(
+      () =>
+        new Promise<{ longTasks: Array<{ at: number; ms: number }>; loaf: Array<{ at: number; ms: number; blockMs: number }> }>((resolve) => {
+          const longTasks: Array<{ at: number; ms: number }> = [];
+          const loaf: Array<{ at: number; ms: number; blockMs: number }> = [];
+          try {
+            new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) longTasks.push({ at: Math.round(entry.startTime), ms: Math.round(entry.duration) });
+            }).observe({ type: "longtask", buffered: true });
+          } catch {
+            // 不支持就空着：报告里写"没测到"，而不是假装 0 个
+          }
+          try {
+            new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) {
+                const frame = entry as PerformanceEntry & { blockingDuration?: number };
+                loaf.push({ at: Math.round(entry.startTime), ms: Math.round(entry.duration), blockMs: Math.round(frame.blockingDuration ?? 0) });
+              }
+            }).observe({ type: "long-animation-frame", buffered: true });
+          } catch {
+            // 同上
+          }
+          setTimeout(() => resolve({ longTasks, loaf }), 200);
+        }),
+    );
+
+    const traceSummary = trace === null ? null : await trace.stop();
     const visible = await visibleAt;
     const stages = readBootStages(home);
     const logStages = stages.relative;
@@ -263,6 +416,14 @@ async function bootOnce(run: number): Promise<BootSample> {
         visible.ms === null || lcp === null || at("hibot:first-interactive") === null
           ? null
           : renderer.timeOrigin + lcp.startTime - procStart - visible.ms,
+      interactiveToFcpMs:
+        fcp === undefined || at("hibot:first-interactive") === null
+          ? null
+          : round1(renderer.timeOrigin + fcp - procStart - at("hibot:first-interactive")!),
+      fcpToLcpMs: fcp === undefined || lcp === null ? null : round1(lcp.startTime - fcp),
+      longTasks: diagnostics.longTasks.map((task) => ({ at: round1(renderer.timeOrigin + task.at - procStart), ms: task.ms })),
+      loaf: diagnostics.loaf.map((frame) => ({ at: round1(renderer.timeOrigin + frame.at - procStart), ms: frame.ms, blockMs: frame.blockMs })),
+      trace: traceSummary,
       lcp,
       marks: renderer.marks,
       logStages,
@@ -290,8 +451,17 @@ function report(label: string, samples: BootSample[]): void {
         "（骨架@DCL " + String(sample.skeletonAtDcl) + "；元素 " +
           (lcp === null ? "无" : lcp.tagName + "." + lcp.className + " " + String(lcp.size) + "px²") +
         "；可交互→可见 " + String(sample.interactiveToVisibleMs) +
-        "，可见→LCP " + String(sample.visibleToLcpMs) + "）",
+        "，可见→LCP " + String(sample.visibleToLcpMs) +
+        "，可交互→FCP " + String(sample.interactiveToFcpMs) +
+        "，FCP→LCP " + String(sample.fcpToLcpMs) + "）",
     );
+    // 长任务 / LoAF 只在有东西可报时才单独打一行：headless 下它们一般都是空的
+    if (sample.longTasks.length > 0 || sample.loaf.length > 0) {
+      console.log("      长任务 " + JSON.stringify(sample.longTasks) + "  LoAF " + JSON.stringify(sample.loaf));
+    }
+    if (sample.trace !== null) {
+      console.log("      trace 主线程≥2ms 任务（相对首次内容绘制）" + JSON.stringify(sample.trace.mainTasks.slice(0, 8)));
+    }
   }
 }
 
@@ -307,10 +477,20 @@ test((REAL_WINDOW ? "真窗口" : "headless") + "首屏 LCP：3 次冷启动", a
   const fcp = samples.map((s) => s.procToFcpMs).filter((v): v is number => v !== null);
   const interactiveToVisible = samples.map((s) => s.interactiveToVisibleMs).filter((v): v is number => v !== null);
   const visibleToLcp = samples.map((s) => s.visibleToLcpMs).filter((v): v is number => v !== null);
+  const interactiveToFcp = samples.map((s) => s.interactiveToFcpMs).filter((v): v is number => v !== null);
+  const fcpToLcp = samples.map((s) => s.fcpToLcpMs).filter((v): v is number => v !== null);
   const summary = {
     realWindow: REAL_WINDOW,
+    /** 带 trace 的批不能和无 trace 的批比中位数，落盘时要看得出来 */
+    traceEnabled: TRACE_ENABLED,
     at: new Date().toISOString(),
     runs: samples,
+    interactiveToFcpMs: {
+      values: interactiveToFcp.map(round1),
+      median: interactiveToFcp.length === 0 ? null : round1(median(interactiveToFcp)),
+      note: "可交互 → 首次内容绘制：本轮要拆的那一段（§14）",
+    },
+    fcpToLcpMs: { values: fcpToLcp.map(round1), median: fcpToLcp.length === 0 ? null : round1(median(fcpToLcp)) },
     procToLcpMs: { values: lcp.map(round1), median: lcp.length === 0 ? null : round1(median(lcp)) },
     procToShownMs: { values: shown.map(round1), median: shown.length === 0 ? null : round1(median(shown)) },
     procToVisibleMs: {
@@ -335,6 +515,11 @@ test((REAL_WINDOW ? "真窗口" : "headless") + "首屏 LCP：3 次冷启动", a
       "ms／FCP " + String(summary.procToFcpMs.median) +
       "ms／LCP " + String(summary.procToLcpMs.median) +
       "ms（预算 " + String(LCP_BUDGET_MS) + "ms，最大 " + String(lcp.length === 0 ? null : round1(Math.max(...lcp))) + "ms）",
+  );
+  console.log(
+    "[perf/lcp] 拆分：可交互→FCP 中位 " + String(summary.interactiveToFcpMs.median) +
+      "ms／FCP→LCP 中位 " + String(summary.fcpToLcpMs.median) +
+      "ms（trace " + (TRACE_ENABLED ? "开" : "关") + "）",
   );
   /**
    * 这里**不做预算断言**，也不把断言搬进 perf.spec.ts：三次复测都没进线
