@@ -49,6 +49,11 @@ export {
   type UsageEventRow,
 } from "./usage.js";
 export {
+  createGroupSummariesRepo,
+  type GroupSummaryInput,
+  type GroupSummaryRow,
+} from "./group-summary.js";
+export {
   createTransferRepo,
   type AuditRowWithBot,
   type ImportInput,

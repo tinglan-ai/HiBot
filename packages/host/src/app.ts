@@ -35,6 +35,7 @@ import type { LlmProvider } from "@hibot/llm";
 import type {
   AgentRow,
   ApprovalRow,
+  createGroupSummariesRepo,
   createTransferRepo,
   JournalRow,
   MessageRow,
@@ -45,6 +46,7 @@ import type {
 } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import { createBudgetRoutes, readBudgetSettings } from "./routes/budget.js";
+import { createGroupSummaryRoutes } from "./routes/group-summary.js";
 import { createBudgetGate } from "./budget.js";
 import { createResumeRoutes, TASK_RESUMABLE } from "./routes/resume.js";
 import { createTaskStepsRoutes } from "./routes/task-steps.js";
@@ -153,6 +155,13 @@ export interface BuildAppOptions {
    * 那种失效在界面上看不出来，必填至少让接线错误在类型检查这一关炸出来。
    */
   transfer: ReturnType<typeof createTransferRepo>;
+  /**
+   * 群聊摘要（M3）。
+   *
+   * 和 avatars 一样可选：不注入时摘要接口整体不挂载。没接库的一侧硬塞一个空仓储，
+   * 会让"摘要在重启后消失"这种事到重启之后才暴露；不挂载至少是当场就能发现的缺失。
+   */
+  groupSummaries?: ReturnType<typeof createGroupSummariesRepo>;
 }
 
 /** 审批等不到决定时的兜底（与 turn.ts 的 TTL 一致） */
@@ -950,6 +959,29 @@ export function buildApp(options: BuildAppOptions): Hono {
       }),
     ),
   );
+
+  /**
+   * 群聊摘要（M3）：读/生成各一个接口。
+   *
+   * **必须挂在上面那段鉴权中间件之后**。Hono 按注册顺序跑处理函数：先把路由挂上、
+   * 再 `use('/v1/*')`，那个处理器会先跑完并直接返回，中间件根本没机会拦——
+   * 实测就是这么个结果（无令牌请求拿到 200）。摘要接口会花用户的模型额度，
+   * 敞开在 127.0.0.1 上等于同一个局域网里谁都能替他把钱花了。
+   *
+   * 生成不挂在发消息那条链路上：摘要失败绝不能影响对话。
+   */
+  if (options.groupSummaries) {
+    app.route(
+      "/",
+      createGroupSummaryRoutes({
+        sessions,
+        messages,
+        agents,
+        summaries: options.groupSummaries,
+        pickModel,
+      }),
+    );
+  }
 
   // ── 头像 ───────────────────────────────────────────────────
   if (avatars) {
