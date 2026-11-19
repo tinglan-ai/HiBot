@@ -96,3 +96,61 @@ export const ResumeTaskResult = z.object({
   task: TaskSummary,
 });
 export type ResumeTaskResult = z.infer<typeof ResumeTaskResult>;
+
+/**
+ * 一步 = 这一轮里的一次工具调用（HIB-068 后半截）。
+ *
+ * 判据只取已经发生的事实：工具名、一句人话标签、结局 ok/error/denied、耗时。
+ * 宿主不猜"这一步属于哪个多步骤任务"——那需要读心，而读错一次就会把两条不相干的
+ * 命令串成一条假时间线。
+ */
+export const TaskStepStatus = z.enum(["ok", "error", "denied"]);
+export type TaskStepStatus = z.infer<typeof TaskStepStatus>;
+
+export const TaskStep = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  /** 同一任务内从 1 递增，就是发生顺序 */
+  seq: z.number().int(),
+  /** 这一轮落账的 assistant 消息；历史数据可能没有 */
+  messageId: z.string().nullable(),
+  toolName: z.string(),
+  /** 一句人话（「写文件 · notes/todo.md」），界面直接显示 */
+  label: z.string(),
+  status: TaskStepStatus,
+  startedAt: z.number().int(),
+  finishedAt: z.number().int(),
+  /** 工具卡上那句结果摘要（「退出码 1」），悬停才看得到 */
+  note: z.string().nullable(),
+});
+export type TaskStep = z.infer<typeof TaskStep>;
+
+/**
+ * 产物 = 这一轮 write_file / edit_file 成功写下的文件。
+ *
+ * run_command 不产生产物：命令到底碰了哪些文件我们并不知道，编一个出来就是在骗人。
+ */
+export const TaskArtifact = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  /** 绝对路径：界面点一下就把这个字符串复制走，不做跳转、不打开文件 */
+  path: z.string(),
+  /** 写入那一刻的大小。之后文件可能又被改过，这个数只说明"这一步产出了多大" */
+  bytes: z.number().int(),
+  createdAt: z.number().int(),
+  messageId: z.string().nullable(),
+});
+export type TaskArtifact = z.infer<typeof TaskArtifact>;
+
+/**
+ * GET /v1/tasks/:id/steps 的响应。
+ *
+ * 步骤与产物一次给全：界面上它们是同时出现的两块，分两次请求只是多一次往返。
+ * 进行中的任务照常返回（此刻可能只有几步）：空数组不是错误，用户正在看它跑。
+ */
+export const TaskSteps = z.object({
+  steps: TaskStep.array(),
+  artifacts: TaskArtifact.array(),
+});
+export type TaskSteps = z.infer<typeof TaskSteps>;
+

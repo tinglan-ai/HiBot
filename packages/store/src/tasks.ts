@@ -1,5 +1,6 @@
 import { allRows, getRow, type Db } from "./db.js";
 import { newId } from "./ids.js";
+import { createTaskStepsRepo } from "./task-steps.js";
 
 /**
  * 任务中心的一行：一次真正转到后台的 run_command。
@@ -73,7 +74,12 @@ export interface TaskRunInput {
 }
 
 export function createTaskRunsRepo(db: Db) {
+  // 步骤与产物（HIB-068）是任务台账的另一半：同一个库、同一份连接，
+  // 宿主只接一个仓储。分成两个 port 只会让调用方多记一个参数、多一条可能接错的线。
+  const taskSteps = createTaskStepsRepo(db);
   return {
+    ...taskSteps,
+
     /**
      * 落一条正在跑的任务。
      *

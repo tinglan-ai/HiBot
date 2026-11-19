@@ -36,6 +36,14 @@ export {
   type TaskRunTerminalStatus,
 } from "./tasks.js";
 export {
+  createTaskStepsRepo,
+  type TaskArtifactInput,
+  type TaskArtifactRow,
+  type TaskStepInput,
+  type TaskStepRow,
+  type TaskStepStatus,
+} from "./task-steps.js";
+export {
   createUsageRepo,
   type UsageEventInput,
   type UsageEventRow,
