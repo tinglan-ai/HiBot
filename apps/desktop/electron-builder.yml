@@ -1,0 +1,60 @@
+# HiBot 桌面端打包配置（electron-builder）
+#
+# 为什么放在这里而不是 package.json 的 "build" 字段：
+# 这个文件里的每一行都要能被 reviewer 读到"为什么"，JSON 没有注释。
+# 脚本（apps/desktop/package.json 的 package:win）只负责调用顺序，配置只在这里。
+#
+# 本轮（M3 收尾）只补齐"能出目录产物、且产物里没有 .map"的最小集合，
+# 不配签名/公证（仓库里没有证书，配了只会让打包失败），也不发明产品信息。
+
+# 与 apps/desktop/src/main/index.ts:117 的 app.setAppUserModelId("com.hibot.app") 保持一致。
+# 两处必须同值：Windows 的通知、任务栏分组、跳转列表都按 AppUserModelID 归属。
+appId: com.hibot.app
+productName: HiBot
+
+directories:
+  output: dist
+
+# 只打这三个入口产物 + package.json（electron 的 app 入口是 package.json 的 "main"）。
+# 用白名单而不是黑名单：node_modules 里任何新依赖的调试文件（.map/.ts/_test）
+# 都不会因为"没人想到要排除"而混进安装包。
+# asar 里的路径都是相对 app 目录（也就是 store 里的 apps/desktop 根）的。
+files:
+  - out/**/*
+  - package.json
+  # 本行就是本轮的决定：渲染器 build.sourcemap = "hidden" 会产出 10 个 .map（约 2.1MB），
+  # 它们只服务本地排查（src/main/renderer-stack.ts 的 HIBOT_SYMBOLIZE=1 路径，
+  # 按"同目录同名 .map"去找）。用户机器上没有那条路径，所以：
+  #   1) 不进包：省掉 ~2.1MB，且 map 里的 sourcesContent 会把渲染器源码整份带出去；
+  #   2) 留在 out/ 里：本地排查、CI 归档照旧可用。
+  # 换言之——map 是开发期的产物，不是分发物。
+  - "!**/*.map"
+  # 同一件事的第二半：工作区包是 pnpm 的 link 依赖，electron-builder 会把整个包目录拷进来，
+  # 于是 src/*.ts、tsconfig.json、tsdown.config.ts、.d.mts 全都进了 asar（实测 84 个文件、约 790KB）。
+  # 那和 .map 里的 sourcesContent 是一个问题：源码不该随包发给用户。
+  # 只排 @hibot/*，不碰第三方——第三方保留 .d.ts 之类的文件不影响运行，也不值得冒"删错一个就跑不起来"的风险。
+  - "!node_modules/@hibot/*/src/**"
+  - "!node_modules/@hibot/*/*.d.mts"
+  - "!node_modules/@hibot/*/tsconfig.json"
+  - "!node_modules/@hibot/*/tsdown.config.ts"
+
+# 打进 asar：Windows 上安装慢的主因是文件数（杀毒软件逐个扫描），见《04-构建打包与发布》§2.3。
+asar: true
+
+# 原生 .node 不能放进 asar（dlopen 打不开 asar 内的路径）。当前依赖树里还没有，
+# 留着是为了将来加 node-pty 这类原生模块时不必再想起这条规则。
+asarUnpack:
+  - "**/*.node"
+
+# 只声明 Windows 的 NSIS 安装器目标；--dir 时 electron-builder 忽略 target，只解出 win-unpacked 目录。
+# 图标（build/icon.ico 等）暂不配置：仓库里还没有 build/ 资源目录，
+# 配一条指向不存在文件的 icon 会让打包直接报错；补图标时连这个路径一起加。
+win:
+  target:
+    - nsis
+  # 不能改成 requireAdministrator：提权后 DPAPI 的加密上下文跟着管理员用户走，
+  # 普通启动就解不开自己写的密钥（见《04-构建打包与发布》§3.1）。
+  requestedExecutionLevel: asInvoker
+
+# 不配 protocols：hibot:// 由应用启动时 app.setAsDefaultProtocolClient 自己注册
+# （见 src/main/index.ts:269），安装器再声明一遍是同一个键写两次，没有收益。
