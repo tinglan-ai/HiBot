@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { ProviderModels } from "@hibot/protocol";
+import type { ModelCapabilities, ProviderModels } from "@hibot/protocol";
 import { type HibotClient } from "../../../lib/client.js";
 import { errorText } from "../../../lib/error.js";
-import { modelCatalogLabel, modelOptions } from "../../../lib/models.js";
+import { formatModelCacheAge, modelCatalogLabel, modelOptions, probeProviderCapabilities } from "../../../lib/models.js";
 
 /**
  * 模型名输入 + 「获取模型列表」。
@@ -26,6 +26,7 @@ export function ModelNameField({
   fieldError = null,
   hint,
   disabledHint = "先选择网关，再获取模型列表",
+  showCapability = false,
 }: {
   client: HibotClient;
   /** 用哪个网关的清单；null = 还没保存/还没选到网关，按钮禁用 */
@@ -42,6 +43,13 @@ export function ModelNameField({
   hint?: string;
   /** 按钮为什么灰着；两个入口的原因不同（设置里是新网关还没保存） */
   disabledHint?: string;
+  /**
+   * 是否显示「工具调用能力」这一行（含检测按钮）。
+   *
+   * 默认关：启动向导里门关着的原因和这里一样——那时网关还没保存，检测必然失败，
+   * 摆一枚灰徽章只会让首次配置更难看懂。目前只有 Bot 设置打开它。
+   */
+  showCapability?: boolean;
 }): React.JSX.Element {
   // null = 还没拉过。不能用空数组代替：那会让"没拉过"显示成"拉到了 0 个模型"
   const [catalog, setCatalog] = useState<ProviderModels | null>(null);
@@ -51,11 +59,19 @@ export function ModelNameField({
   /** 当前输入框绑定的网关。请求回来时用它判断"等的时候有没有换网关" */
   const activeProvider = useRef(providerId);
 
+  // null = 还没检测过。和清单不同，这里不会自动拉：检测一次要真发请求（约 1 token）
+  const [capabilities, setCapabilities] = useState<ModelCapabilities | null>(null);
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
+
   // 换网关后旧清单不属于新网关：留着会让用户点一个那个网关根本没有的模型
   useEffect(() => {
     activeProvider.current = providerId;
     setCatalog(null);
     setLoadError(null);
+    // 探测结论同理：换了网关还说"不支持工具"就是在说另一个网关的事
+    setCapabilities(null);
+    setProbeError(null);
   }, [providerId]);
 
   async function load(refresh: boolean): Promise<void> {
@@ -76,7 +92,42 @@ export function ModelNameField({
     }
   }
 
+  /**
+   * 检测工具调用能力。
+   *
+   * 第二次点带上 refresh：按钮在已经测过时文案是「重新检测」，用户点它就是想
+   * "现在再试一次"（换了模型、充了额度），而不是再看一遍 24 小时前的旧结论。
+   */
+  async function probe(): Promise<void> {
+    if (providerId === null) return;
+    const requestedFor = providerId;
+    setProbeBusy(true);
+    setProbeError(null);
+    try {
+      const result = await probeProviderCapabilities(requestedFor, capabilities !== null);
+      // 等的时候换了网关：这份结论属于上一个网关，丢掉
+      if (activeProvider.current !== requestedFor) return;
+      setCapabilities(result);
+    } catch (error) {
+      if (activeProvider.current !== requestedFor) return;
+      setProbeError(errorText(error));
+    } finally {
+      setProbeBusy(false);
+    }
+  }
+
   const options = catalog === null ? [] : modelOptions(catalog.models);
+  /** 三态徽章的文案与配色。配色只是辅助：三句话本身就说得清结论，看不见颜色也不会误读 */
+  const badge =
+    capabilities === null || capabilities.tools === "unknown"
+      ? { label: "未检测", tone: "unknown" as const }
+      : capabilities.tools
+        ? { label: "支持工具", tone: "ok" as const }
+        : { label: "不支持工具（只能纯对话）", tone: "bad" as const };
+  const capabilityHint =
+    capabilities === null
+      ? "会发一次极小的真实请求（约 1 token），确认这个模型支不支持工具调用。"
+      : `${capabilities.reason} · ${formatModelCacheAge(capabilities.probedAt, Date.now())}检测 · 测的是网关上配的那个模型`;
 
   return (
     <div className="settings__field">
@@ -115,6 +166,40 @@ export function ModelNameField({
           {loadError}
         </span>
       )}
+      {showCapability ? (
+        <>
+          <div className="model-capability">
+            <span
+              className={`model-capability__badge model-capability__badge--${badge.tone}`}
+              data-testid="model-capability"
+            >
+              {badge.label}
+            </span>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() => void probe()}
+              disabled={disabled || probeBusy || providerId === null}
+              title={
+                providerId === null
+                  ? disabledHint
+                  : "真的发一次极小的请求（约 1 token），确认这个模型支不支持工具调用"
+              }
+              data-testid="model-probe"
+            >
+              {probeBusy ? "检测中…" : capabilities === null ? "检测能力" : "重新检测"}
+            </button>
+          </div>
+          <span className="settings__hint" data-testid="model-capability-hint">
+            {capabilityHint}
+          </span>
+          {probeError === null ? null : (
+            <span className="settings__error" data-testid="model-probe-error">
+              {probeError}
+            </span>
+          )}
+        </>
+      ) : null}
       {fieldError === null ? null : <span className="settings__error">{fieldError}</span>}
       {hint === undefined ? null : <span className="settings__hint">{hint}</span>}
       <datalist id={listId}>

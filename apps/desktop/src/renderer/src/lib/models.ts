@@ -1,4 +1,4 @@
-import type { ProviderModels } from "@hibot/protocol";
+import type { ModelCapabilities, ProviderModels } from "@hibot/protocol";
 
 /**
  * 「缓存于 X 分钟前」的相对时间。
@@ -20,6 +20,30 @@ export function modelCatalogLabel(catalog: ProviderModels, now: number): string 
   const age = formatModelCacheAge(catalog.fetchedAt, now);
   const prefix = catalog.fromCache ? `缓存于 ${age}` : age === "刚刚" ? "刚刚获取" : `获取于 ${age}`;
   return `${prefix} · ${catalog.models.length} 个模型`;
+}
+
+/**
+ * 让宿主探测这个网关支不支持工具调用。
+ *
+ * 这一步会真的发一次 chat/completions（约 1 token），所以只有用户点「检测」时才调用，
+ * 绝不放进入场逻辑——自动探测等于悄悄花钱。
+ *
+ * 为什么在这里直接 fetch 而不是加一个 client 方法：client.ts 不归这条支线改，
+ * 而这里要的只是"把一个宿主 POST 包成 Promise"。拿不到 window.hibot（组件单测在
+ * Node 里跑）就抛错，由调用方显示成一行红字。
+ */
+export async function probeProviderCapabilities(providerId: string, refresh = false): Promise<ModelCapabilities> {
+  const hibot = typeof window === "undefined" ? undefined : window.hibot;
+  if (typeof hibot?.origin !== "string" || typeof hibot.token !== "string") {
+    throw new Error("拿不到宿主地址，无法检测");
+  }
+  const suffix = refresh ? "?refresh=1" : "";
+  const res = await fetch(`${hibot.origin}/v1/settings/providers/${encodeURIComponent(providerId)}/probe${suffix}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${hibot.token}` },
+  });
+  if (!res.ok) throw new Error(`检测失败（HTTP ${res.status}）`);
+  return (await res.json()) as ModelCapabilities;
 }
 
 /**

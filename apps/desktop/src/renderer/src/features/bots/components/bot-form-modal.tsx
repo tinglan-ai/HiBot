@@ -427,6 +427,7 @@ export function BotFormModal({
           disabled={busy}
           maxLength={200}
           testId="bot-model"
+          showCapability
         />
 
         <div className="settings__field">

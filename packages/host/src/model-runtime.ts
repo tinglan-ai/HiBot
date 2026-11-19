@@ -8,6 +8,7 @@ import type {
   SaveModelSettingsInput,
   SaveProviderInput,
 } from "@hibot/protocol";
+import { capabilityCacheKey, gateToolsByCapability } from "./capability.js";
 import {
   DEFAULT_PROVIDER_ID,
   DEFAULT_PROVIDER_NAME,
@@ -16,6 +17,7 @@ import {
   type ProviderConfig,
   type ProvidersConfig,
 } from "./config.js";
+import { keySuffixOf, readProbeCache } from "./model-catalog.js";
 import type { SecretStore } from "./secrets.js";
 
 export interface ResolvedModel {
@@ -318,7 +320,18 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
         provider = createOpenAiCompatibleProvider({ id: "gateway", baseURL: target.baseURL, apiKey });
         cached.set(cacheKey, provider);
       }
-      return { provider, model };
+
+      /*
+       * 已知不支持工具就摘掉 tools（M3「降级」）。
+       *
+       * 只在确定 false 时动手：unknown（没测过、限流、超时）照旧带 tools——
+       * 宁可让网关再报一次 400，也不能让一个其实支持工具的模型白白失去能力。
+       * 探测结论按"网关+密钥+模型"缓存，键在这里重算一次，和探测那边同一把钥匙。
+       */
+      const capabilities = readProbeCache(dataDir)[
+        capabilityCacheKey(target.id, target.baseURL, keySuffixOf(target), model)
+      ];
+      return { provider: capabilities === undefined ? provider : gateToolsByCapability(provider, capabilities), model };
     },
   };
 }

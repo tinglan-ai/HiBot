@@ -87,6 +87,32 @@ export const ModelTestResult = z.object({
 export type ModelTestResult = z.infer<typeof ModelTestResult>;
 
 /**
+ * 一次模型能力探测的结论（POST /settings/providers/:id/probe）。
+ *
+ * 为什么要探测：用户填的是"一个网关 + 一个模型名"，但有些模型/网关根本不接受
+ * `tools` 参数，发过去就是 400 invalid request。界面必须能说出"换个模型"，
+ * 而不能把上游那句看不懂的英文原样甩给用户。
+ *
+ * 没有标准端点可问，所以结论来自一次**极小的真实请求**（约 1 token），
+ * 也因此只能由用户点「检测」触发，绝不自动探测（自动探测 = 悄悄花钱）。
+ */
+export const ModelCapabilities = z.object({
+  /**
+   * true = 确认支持工具调用；false = 确认不支持；"unknown" = 不知道。
+   *
+   * 三态而不是布尔：限流、鉴权失败、网关 5xx、超时这些"探测本身没成功"的情况
+   * 一律是 unknown，**不能连坐成"不支持"**——那会让一个其实能调工具的模型
+   * 白白失去能力（宿主只在确定 false 时才摘掉 tools）。
+   */
+  tools: z.union([z.boolean(), z.literal("unknown")]),
+  /** 给人看的一句话：为什么是这个结论。探测失败时这里就是失败原因 */
+  reason: z.string(),
+  /** 这次结论是什么时候拿到的（epoch ms）。界面用它显示"几分钟前测的" */
+  probedAt: z.number(),
+});
+export type ModelCapabilities = z.infer<typeof ModelCapabilities>;
+
+/**
  * 某个网关能看到的模型清单。
  *
  * fetchedAt 与 fromCache 一起给界面：用户要知道"这是刚问网关要的，还是本机一小时前的"，

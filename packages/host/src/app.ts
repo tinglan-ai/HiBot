@@ -11,6 +11,7 @@ import {
   DecideApprovalInput,
   HealthResponse,
   PROTOCOL_VERSION,
+  ModelCapabilities,
   type PermissionSettings,
   ProviderModels,
   RenameSessionInput,
@@ -2320,6 +2321,28 @@ export function buildApp(options: BuildAppOptions): Hono {
       // 502 = 上游网关那侧出错。用独立错误码而不是复用 MODEL_UNAVAILABLE（映射 503）：
       // 那个码在别处表示"模型服务暂时不可用"，这里要区分"宿主代拉清单被网关拒绝"。
       return c.json(makeProblem("MODEL_GATEWAY_FAILED", { detail: error.message, retryable: true }), 502);
+    }
+  });
+
+  /**
+   * 探测这个网关（它配的那个模型）支不支持工具调用。
+   *
+   * 没有标准端点可问，所以这里真的发一次 chat/completions，max_tokens=1，约 1 token。
+   * **只能由用户点「检测」触发**：自动探测等于悄悄花钱（见 capability.ts 顶部说明）。
+   *
+   * 探测失败不报 5xx：结论本身就是 unknown + 一句原因，界面照常渲染一枚徽章。
+   * 只有"找不到这个网关"才 404——那是调用方拿错了 id，不是能力问题。
+   */
+  app.post(`${API_PREFIX}/settings/providers/:id/probe`, async (c) => {
+    const raw = c.req.query("refresh");
+    try {
+      const capabilities = await modelCatalog.probeCapabilities(c.req.param("id"), {
+        refresh: raw === "1" || raw === "true",
+      });
+      return c.json(ModelCapabilities.parse(capabilities));
+    } catch (error) {
+      if (!(error instanceof ModelCatalogError)) throw error;
+      return c.json(makeProblem("NOT_FOUND", { detail: error.message }), 404);
     }
   });
 
