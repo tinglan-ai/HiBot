@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
+import { removeBootSkeletonOnFirstRender } from "./components/boot-skeleton.js";
 import { applyMotionPreference, readMotionPreference } from "./lib/motion.js";
 import { currentBridge, saveTheme } from "./lib/prefs.js";
 import { getTheme, initTheme, subscribeTheme } from "./lib/theme.js";
@@ -107,6 +108,15 @@ createRoot(el).render(
     <App />
   </StrictMode>,
 );
+
+/**
+ * index.html 里那块静态骨架到这里才退场（HIB-141）。
+ *
+ * 必须在 render() 之后调：它挂的观察者等的是"React 第一次提交"。
+ * 不在这里直接 remove() 的原因见 components/boot-skeleton.tsx 顶部——
+ * render() 只是排队，那一刻 DOM 还没变，早摘就是给用户看一帧空白。
+ */
+removeBootSkeletonOnFirstRender(document);
 
 // 渲染已经排队：从这一帧起数到输入框出现的那一帧
 markFirstInteractive();

@@ -338,13 +338,33 @@ function createWindow(): BrowserWindow | undefined {
 
   if (restored.maximized) win.maximize();
 
-  // 自启带 --hidden 时第一扇窗只进托盘；无头模式（E2E/截图）也不弹窗，但页面照常渲染
+  /*
+   * 窗口显示时机（HIB-141）：建完就显示，**不再等 ready-to-show**。
+   *
+   * 以前是 show: false + once("ready-to-show", show)。那一等等的是"渲染器已经产出了第一帧"，
+   * 而隐藏窗口产帧被 Chromium 压得极慢（《07-性能实测报告》§2.3：无头模式 1.2 秒只有 2 帧），
+   * 于是窗口出现在"可交互之后"：《07》§12 的桌面值是 114ms，2026-11-20 真窗口重复量到
+   * 90–155ms（e2e/lcp.spec.ts，12 次）。这段时间用户在盯着桌面，屏幕上什么都没有。
+   *
+   * 现在建完就 show：窗口底色由 backgroundColor 定（ui.json 里的主题色，见 ui-prefs.ts），
+   * 内容由渲染器随后补上。实测窗口显示从 925ms 提前到 490ms（中位；真窗口 12 次，
+   * boot:shown 打点 vs isVisible 轮询），而"可交互"没有变慢（785→770ms，噪声内）。
+   * 代价是这段约 500ms 里窗口只有一块底色，而不是"等第一帧就位再整块弹出来"——
+   * 注意首帧本身就落在 React 首次提交之后，所以 index.html 的静态骨架也是在同一帧里
+   * 被真界面顶掉的（它兜的是"提交晚于首帧"的尾巴），LCP 因此没有变化（《07》§13）。
+   *
+   * 两种情况仍然不显示：无头模式（E2E / 截图）与开机自启的 --hidden（只进托盘）。
+   */
   const showNow = !headless && !pendingHiddenStart;
   pendingHiddenStart = false;
   if (showNow) {
-    win.once("ready-to-show", () => {
-      if (!win.isDestroyed()) win.show();
-    });
+    win.show();
+    /**
+     * 打点而不是让测量端轮询 isVisible()：窗口显示之后就绪即显示，
+     * 测量脚本拿到窗口句柄时它往往已经可见，"轮询到的时刻"只能是上界。
+     * 这里记的是 show() 真的执行了的那一刻（误差 = 一次同步 fs 追加）。
+     */
+    startupLog.stage("shown", { mode: "eager" });
   }
 
   /*
