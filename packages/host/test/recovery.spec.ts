@@ -461,3 +461,193 @@ describe("档位现算", () => {
     expect(tiers, "两趟各按当下的档位跑").toEqual(["workspace", "readonly"]);
   });
 });
+
+describe("会话忙只挡住这个会话", () => {
+  it("会话 A 被回合占着：B 的断点照常续跑，A 的断点写明为什么没执行", async () => {
+    const host = makeHost();
+    const agent = host.agents.create({ name: "小蓝" }).id;
+    const busySession = host.sessions.create({ agentId: agent });
+    const idleSession = host.sessions.create({ agentId: agent });
+    const busyOne = seedApprovedCheckpoint(host, {
+      sessionId: busySession.id,
+      agentId: agent,
+      ...seedAssistant(host, busySession.id, agent),
+    });
+    const idleOne = seedApprovedCheckpoint(host, {
+      sessionId: idleSession.id,
+      agentId: agent,
+      ...seedAssistant(host, idleSession.id, agent),
+    });
+
+    const h = harness(host);
+    // 用户在 A 里抢先发了一条消息：那个回合占着 A，B 跟它毫无关系
+    h.deps.running.set(busySession.id, new AbortController());
+    // 不传 sessionId = 启动时那次全库扫描
+    const scan = h.recovery.recoverApprovedCheckpoints();
+    const chains = [
+      h.deps.sessionRecoveryChains.get(busySession.id),
+      h.deps.sessionRecoveryChains.get(idleSession.id),
+    ];
+    await Promise.all(chains);
+
+    expect(scan, "两个会话都排进了恢复链").toEqual({ resumed: 2, failed: 0 });
+    expect(h.resumeCalls.map((call) => call.row.approvalId), "A 忙不等于 B 也不能跑").toEqual([
+      idleOne.approvalId,
+    ]);
+    expect(host.approvals.get(idleOne.approvalId)?.resumeError).toBeNull();
+    expect(host.approvals.get(busyOne.approvalId)?.resumeError, "A 那条要说实话").toContain(
+      "还在回复另一条消息",
+    );
+    expect(host.journal.get(busyOne.row.id), "忙不等于作废：A 的断点留着").toBeDefined();
+  });
+
+  it("同会话三条断点且会话忙：每条都写明原因，但每条只判一次（不空转重试）", async () => {
+    const host = makeHost();
+    const agent = host.agents.create({ name: "小蓝" }).id;
+    const session = host.sessions.create({ agentId: agent });
+    const ids: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      // listBySession 按 created_at 升序：同一毫秒的几条顺序不确定，先把时钟挪开
+      if (index > 0) await sleep(3);
+      const seeded = seedAssistant(host, session.id, agent);
+      ids.push(seedApprovedCheckpoint(host, { sessionId: session.id, agentId: agent, ...seeded }).approvalId);
+    }
+
+    // 记账次数就是"这个断点被判了几次"：这里要同时证明"每条都判到"和"没有反复试"
+    const writes = new Map<string, number>();
+    const h = harness(host, {
+      approvals: {
+        ...host.approvals,
+        setResumeError: (id, reason) => {
+          writes.set(id, (writes.get(id) ?? 0) + 1);
+          host.approvals.setResumeError(id, reason);
+        },
+      },
+    });
+    h.deps.running.set(session.id, new AbortController());
+    h.recovery.recoverApprovedCheckpoints(session.id);
+    await h.deps.sessionRecoveryChains.get(session.id);
+
+    expect(h.resumeCalls, "会话忙：一条都不抢").toHaveLength(0);
+    expect([...writes.keys()].toSorted(), "三条都要写明原因（return 只会写第一条）").toEqual(ids.toSorted());
+    expect([...writes.values()], "每条只判一次：这一趟是对快照的一次遍历").toEqual([1, 1, 1]);
+    for (const id of ids) {
+      expect(host.approvals.get(id)?.resumeError).toContain("自动重试");
+    }
+    expect(host.journal.listBySession(session.id), "忙不等于作废：三条断点全留着").toHaveLength(3);
+  });
+});
+
+describe("续跑收尾的补跑失败", () => {
+  it("补跑群聊计划炸了：记一条 warn，不产生 unhandled rejection", async () => {
+    const host = makeHost();
+    const blue = host.agents.create({ name: "小蓝" }).id;
+    const zhou = host.agents.create({ name: "小周" }).id;
+    const session = host.sessions.create({ agentId: blue, participantIds: [zhou] });
+    const seeded = seedAssistant(host, session.id, blue);
+    const { row } = seedApprovedCheckpoint(host, { sessionId: session.id, agentId: blue, ...seeded });
+    // 一轮没跑完的群聊计划：名单里没有小蓝，所以"续跑完成记账"不会把它标掉，
+    // 它一定会落进续跑收尾那次补跑
+    const user = host.messages.append({ sessionId: session.id, role: "user" }).message;
+    host.messages.appendPart({ messageId: user.id, kind: "text", content: "两个人都说说" });
+    host.turnPlans.create({ sessionId: session.id, userMessageId: user.id, responderIds: [zhou] });
+
+    const logged: string[] = [];
+    const h = harness(host, {
+      logger: {
+        ...host.logger,
+        warn: (msg: string) => logged.push("warn:" + msg),
+        error: (msg: string) => logged.push("error:" + msg),
+      },
+      // 补跑要读原始用户消息：让它在这里炸——那一步在 resumeTurnPlan 自己的 try 之外
+      messages: {
+        ...host.messages,
+        get: (id: string) => {
+          if (id === user.id) throw new Error("库坏了：读消息失败");
+          return host.messages.get(id);
+        },
+      },
+    });
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    // 监听必须摘掉：留着它会把后面用例的噪声也算到这个用例头上
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const started = h.recovery.resumeApproval(row, "once");
+      if (!started.ok) throw new Error("这条断点该能续跑");
+      await started.done;
+      // 等"这次失败留下了痕迹"：修好之后它是那条 warn；没修时它就是一条 unhandled rejection。
+      // 两种都让等待立刻结束，断言才能指出到底是哪一种
+      await until(
+        () => logged.some((line) => line.startsWith("warn:")) || unhandled.length > 0,
+        "补跑失败留下痕迹",
+      );
+      // unhandledRejection 是微任务清空之后才判定的：再让出几轮，别让断言跑在事件前面
+      await sleep(30);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+
+    expect(unhandled, "丢掉的那个 Promise 不能变成 unhandled rejection").toEqual([]);
+    expect(logged.filter((line) => line.startsWith("warn:")), "失败要留一条日志，而不是静默").toHaveLength(
+      1,
+    );
+    expect(logged.find((line) => line.startsWith("warn:"))).toContain("补跑群聊计划失败");
+    expect(h.deps.planPumps.size, "失败的补跑也要把并发闸擦干净").toBe(0);
+    expect(h.deps.running.size).toBe(0);
+  });
+});
+
+describe("启动扫描把结果回给调用方", () => {
+  it("扫描失败：返回 failed:1 且不抛（启动不能因为恢复失败而中断）", () => {
+    const host = makeHost();
+    const checkpointScan = harness(host, {
+      journal: {
+        ...host.journal,
+        listAll: () => {
+          throw new Error("库坏了");
+        },
+      },
+    }).recovery.recoverApprovedCheckpoints();
+    const planScan = harness(host, {
+      turnPlans: {
+        ...host.turnPlans,
+        listRunning: () => {
+          throw new Error("库坏了");
+        },
+      },
+    }).recovery.recoverTurnPlans();
+
+    expect(checkpointScan, "扫不成也要回话，不能让调用方靠日志猜").toEqual({ resumed: 0, failed: 1 });
+    expect(planScan).toEqual({ resumed: 0, failed: 1 });
+  });
+
+  it("计划扫描按会话回数：一个会话两份计划只排一条链", async () => {
+    const host = makeHost();
+    const blue = host.agents.create({ name: "小蓝" }).id;
+    const zhou = host.agents.create({ name: "小周" }).id;
+    const one = host.sessions.create({ agentId: blue, participantIds: [zhou] });
+    const two = host.sessions.create({ agentId: blue });
+    for (const sessionId of [one.id, one.id, two.id]) {
+      const user = host.messages.append({ sessionId, role: "user" }).message;
+      host.messages.appendPart({ messageId: user.id, kind: "text", content: "说说" });
+      host.turnPlans.create({ sessionId, userMessageId: user.id, responderIds: [blue] });
+    }
+
+    const h = harness(host);
+    const scan = h.recovery.recoverTurnPlans();
+    const chains = [h.deps.sessionRecoveryChains.get(one.id), h.deps.sessionRecoveryChains.get(two.id)];
+    await Promise.all(chains);
+    await until(() => h.deps.planPumps.size === 0, "补跑收尾");
+
+    expect(scan, "resumed 数的是会话，不是计划条数").toEqual({ resumed: 2, failed: 0 });
+    expect(h.turnCalls.map((call) => call.agentId), "两份计划都补完，一个会话只排一条链").toEqual([
+      blue,
+      blue,
+      blue,
+    ]);
+  });
+});
