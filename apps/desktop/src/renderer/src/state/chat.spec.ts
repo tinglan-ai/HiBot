@@ -1,7 +1,20 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { DomainEvent } from "@hibot/protocol";
 import type { MessageView } from "../lib/client.js";
-import { chatReducer, humanArgs, initialChatState, messageText, parseToolCard } from "./chat.js";
+import type { OutboxItem } from "../lib/outbox.js";
+import {
+  chatReducer,
+  humanArgs,
+  initialChatState,
+  messageText,
+  parseToolCard,
+  pendingMessages,
+  PENDING_STATUS_LABEL,
+  type PendingMessage,
+} from "./chat.js";
+import { PendingRow } from "../features/chat/components/message-row.js";
 
 let seq = 0;
 function ev<T extends DomainEvent["type"]>(
@@ -463,3 +476,120 @@ describe("工具卡参数给人看", () => {
     expect(humanArgs('{"command":"rm -rf bu')).toBe('{"command":"rm -rf bu');
   });
 });
+
+/** 一条排队中的消息。id 与 text 同源，断言"哪一条"时不用再对照一张表 */
+function queued(n: number, sessionId = "s1"): OutboxItem {
+  return { clientMessageId: `id-${n}`, sessionId, text: `第 ${n} 句` };
+}
+
+const at = (ids: Record<string, number>): ReadonlyMap<string, number> => new Map(Object.entries(ids));
+
+describe("待发消息（排队中的话）", () => {
+  it("顺序与入队顺序一致，默认都是「待发送」", () => {
+    const rows = pendingMessages([queued(1), queued(2), queued(3)], {
+      sessionId: "s1",
+      enqueuedAt: at({ "id-1": 100, "id-2": 200, "id-3": 300 }),
+    });
+    expect(rows.map((r) => r.text)).toEqual(["第 1 句", "第 2 句", "第 3 句"]);
+    expect(rows.map((r) => r.status)).toEqual(["queued", "queued", "queued"]);
+    // 时间是入队那一刻，不是渲染这一刻
+    expect(rows.map((r) => r.createdAt)).toEqual([100, 200, 300]);
+  });
+
+  it("只给当前会话的：在 A 里排的话不能出现在 B 的消息流里", () => {
+    const rows = pendingMessages([queued(1, "sA"), queued(2, "sB"), queued(3, "sA")], {
+      sessionId: "sA",
+      enqueuedAt: new Map(),
+    });
+    expect(rows.map((r) => r.id)).toEqual(["id-1", "id-3"]);
+  });
+
+  it("还没选中会话时一条都不画：没有落点的气泡会让人以为发错了地方", () => {
+    expect(pendingMessages([queued(1)], { sessionId: null, enqueuedAt: new Map() })).toEqual([]);
+  });
+
+  it("队首在飞时标「正在发送…」，其余仍是「待发送」", () => {
+    const rows = pendingMessages([queued(1), queued(2)], {
+      sessionId: "s1",
+      enqueuedAt: new Map(),
+      // 队列逐条发：在飞的那条永远是队首
+      sendingId: "id-1",
+    });
+    expect(rows.map((r) => r.status)).toEqual(["sending", "queued"]);
+    // 徽标上的字也对得上（状态是给程序看的，字是给用户看的）
+    expect(PENDING_STATUS_LABEL[rows[0]?.status ?? "queued"]).toBe("正在发送…");
+  });
+
+  it("失败那条标「发送失败」，而且压过「在飞」", () => {
+    const rows = pendingMessages([queued(1), queued(2)], {
+      sessionId: "s1",
+      enqueuedAt: new Map(),
+      sendingId: "id-1",
+      failedId: "id-1",
+    });
+    expect(rows[0]?.status).toBe("failed");
+    expect(PENDING_STATUS_LABEL[rows[0]?.status ?? "queued"]).toBe("发送失败");
+    // 剩下那条不该跟着变成失败：它是被"逐条发、失败即停"留在队里的，还没轮到它
+    expect(rows[1]?.status).toBe("queued");
+  });
+
+  it("拿不到入队时刻就给 null：界面不显示时间，也不编一个「刚才」", () => {
+    const rows = pendingMessages([queued(1)], { sessionId: "s1", enqueuedAt: new Map() });
+    expect(rows[0]?.createdAt).toBeNull();
+  });
+
+  it("行 id 用幂等键：与库里消息的 id 不会撞，重渲染也不变", () => {
+    const rows = pendingMessages([queued(7)], { sessionId: "s1", enqueuedAt: new Map() });
+    expect(rows[0]?.id).toBe("id-7");
+  });
+});
+
+/** 2026-01-02 09:05 本地时间：气泡上的时间是"几点说的"，按本地时钟显示 */
+const QUEUED_AT = new Date(2026, 0, 2, 9, 5).getTime();
+
+/** 画一条待发气泡。createdAt 默认给一个具体时刻，专门测"没有时刻"时传 null */
+const renderPending = (
+  status: PendingMessage["status"],
+  createdAt: number | null = QUEUED_AT,
+): string =>
+  renderToStaticMarkup(
+    createElement(PendingRow, {
+      pending: { id: "id-1", text: "断网时写的这句", createdAt, status },
+      onFocusError: () => undefined,
+    }),
+  );
+
+describe("待发气泡的渲染", () => {
+  it("带状态徽标与入队时刻，正文就是那句话", () => {
+    const html = renderPending("queued");
+    expect(html).toContain("待发送");
+    expect(html).toContain("断网时写的这句");
+    expect(html).toContain("09:05");
+    // 状态也写给机器看：E2E 靠它断言顺序与状态，不用解析中文文案
+    expect(html).toContain('data-pending-status="queued"');
+  });
+
+  it("正在发的那条写「正在发送…」", () => {
+    expect(renderPending("sending")).toContain("正在发送…");
+  });
+
+  it("失败那条是一颗真按钮：键盘也够得到，点了去看错误条", () => {
+    const html = renderPending("failed");
+    expect(html).toContain("发送失败");
+    // 只有失败这条可点：其余几条点下去没有任何事发生，做成按钮只会骗人去点
+    expect(html).toContain("<button");
+    expect(html).toContain('data-testid="pending-text"');
+  });
+
+  it("发出去了的一条（queued/sending）不可点", () => {
+    expect(renderPending("queued")).not.toContain("<button");
+    expect(renderPending("sending")).not.toContain("<button");
+  });
+
+  it("拿不到入队时刻就不画时间，不编一个「刚才」", () => {
+    const html = renderPending("queued", null);
+    expect(html).not.toContain("<time");
+  });
+});
+
+

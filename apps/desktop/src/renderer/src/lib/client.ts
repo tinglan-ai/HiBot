@@ -32,6 +32,7 @@ import type {
   UsageResponse,
 } from "@hibot/protocol";
 import { parseDomainEvent } from "./event-parse.js";
+import { classifyProbe, PROBE_INTERVAL_MS, PROBE_TIMEOUT_MS, shouldProbe } from "./health-probe.js";
 
 /**
  * 宿主客户端。唯一职责：把 HTTP 命令与 SSE 流包成类型安全的方法。
@@ -290,7 +291,14 @@ function reconnectDelayMs(attempt: number): number {
  * 没有它，TCP 半开时 read() 会永久挂起——既不报错也不重连，界面显示"已连接"却什么都收不到。
  */
 const HEARTBEAT_TIMEOUT_MS = 30_000;
-const HEARTBEAT_CHECK_MS = 5_000;
+
+/**
+ * 看门狗与静默探测共用的这一拍（原来的名字是 HEARTBEAT_CHECK_MS，5 秒）。
+ *
+ * 为什么改成 0.5 秒：探测要在"安静满 3 秒"之后尽快发出去，5 秒的粒度会把 3 秒
+ * 实际拖成 5 秒——用户要的那几秒就被这只表吃掉了。代价是每秒两次 Date.now() 比较。
+ */
+const WATCHDOG_TICK_MS = 500;
 
 /**
  * 从 SSE 帧里取宿主的实例 id：宿主连接后先发一帧注释 `: connected <instanceId>`。
@@ -758,6 +766,14 @@ export function createClient(origin: string, token: string): HibotClient {
       void (async () => {
         /** 本次连接的空闲检查定时器；断开/结束时必须清掉，否则会攒一堆 */
         let idleCheck: ReturnType<typeof setInterval> | undefined;
+        /**
+         * 现在这条连接还有效吗。
+         *
+         * 探测是异步的，回来时连接可能已经断了、甚至已经换了下一条；那一下的结果
+         * 不能再拿旧连接去判，更不能对旧 reader 动手。放在这一层是因为 finally
+         * 要清它，而 finally 在 try 的块作用域外面。
+         */
+        let live = false;
 
         // 用 for + 循环内判退：订阅一旦结束就该立刻退出，
         // 而 closedByUs 只在 return 之前被改，写成 while 条件 lint 会以为它是死循环
@@ -789,16 +805,65 @@ export function createClient(origin: string, token: string): HibotClient {
             const decoder = new TextDecoder();
             let buffer = "";
 
-            // 半开连接看门狗：cancel() 会让 read() 以 done 结束，走正常的断开重连分支
+            // 看门狗 + 静默探测。lastChunkAt 只由真收到的字节推进（30 秒兜底读它），
+            // lastAliveAt 由字节或探测成功推进（决定下一次什么时候探）。两者不能合并：
+            // 探测成功不该续 30 秒兜底的命，否则"读不动但 HTTP 还通"的连接永远等不到兜底。
+            live = true;
             let lastChunkAt = Date.now();
+            let lastAliveAt = lastChunkAt;
+            let probing = false;
+
+            // 探一次 /v1/health：超时、断网、宿主没起来都算"这一下没探通"
+            const probeHealth = async (startedAt: number): Promise<void> => {
+              let ok = false;
+              try {
+                const probe = await fetch(`${origin}/v1/health`, {
+                  headers: { authorization: `Bearer ${token}` },
+                  // 1.5 秒超时；退订时（controller 被 abort）一起停
+                  signal: AbortSignal.any([controller.signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]),
+                });
+                ok = probe.ok;
+              } catch {
+                ok = false;
+              }
+              probing = false;
+              if (closedByUs || !live) return;
+              const decision = classifyProbe({ ok, startedAt, finishedAt: Date.now(), lastByteAt: lastAliveAt });
+              lastAliveAt = decision.aliveAt;
+              if (decision.verdict !== "down") return;
+              if (import.meta.env.DEV) console.warn("[hibot] 健康探测不通，判定断线");
+              // 和心跳超时同一条路：cancel() 后主循环照常报错、退避、重连
+              void reader.cancel("health probe failed");
+            };
+
             idleCheck = setInterval(() => {
-              if (Date.now() - lastChunkAt > HEARTBEAT_TIMEOUT_MS) void reader.cancel("heartbeat timeout");
-            }, HEARTBEAT_CHECK_MS);
+              const now = Date.now();
+              // 兜底：探测都探不出来的时候，30 秒读超时还在
+              if (now - lastChunkAt > HEARTBEAT_TIMEOUT_MS) {
+                void reader.cancel("heartbeat timeout");
+                return;
+              }
+              if (
+                !shouldProbe({
+                  lastAliveAt,
+                  now,
+                  intervalMs: PROBE_INTERVAL_MS,
+                  inflight: probing,
+                  // 单测跑在 node 里（没有 document），那里也没有窗口可见性可言
+                  hidden: typeof document === "undefined" ? false : document.hidden,
+                })
+              ) {
+                return;
+              }
+              probing = true;
+              void probeHealth(now);
+            }, WATCHDOG_TICK_MS);
 
             for (;;) {
               const { done, value } = await reader.read();
               if (done) break;
               lastChunkAt = Date.now();
+              lastAliveAt = lastChunkAt;
               buffer += decoder.decode(value, { stream: true });
 
               let boundary = /\r?\n\r?\n/.exec(buffer);
@@ -848,6 +913,8 @@ export function createClient(origin: string, token: string): HibotClient {
             if (closedByUs) return;
             failure = error instanceof Error ? error.message : String(error);
           } finally {
+            // 这次连接到此为止：还在飞的探测回来之后不许再动 reader（它可能已经被下一条连接接手）
+            live = false;
             if (idleCheck !== undefined) {
               clearInterval(idleCheck);
               idleCheck = undefined;

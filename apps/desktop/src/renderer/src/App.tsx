@@ -23,7 +23,7 @@ import { canRetryAgain, planSendFailure, retryLabel, type RetryAction } from "./
 import { sessionTitle } from "./lib/sessions.js";
 import { onOpen } from "./lib/ui-events.js";
 import { formatLastActive } from "./lib/time.js";
-import { chatReducer, initialChatState } from "./state/chat.js";
+import { chatReducer, initialChatState, pendingMessages } from "./state/chat.js";
 import { ArchiveIcon } from "./components/ui/icons.js";
 import { DelayedSkeleton, EmptyState, ErrorState, Skeleton } from "./components/feedback.js";
 import { OfflineBanner, type OfflinePhase } from "./components/offline-banner.js";
@@ -60,7 +60,7 @@ import { ApprovalCard } from "./features/approvals/components/approval-card.js";
 import { BotAvatar } from "./features/bots/components/bot-avatar.js";
 import { ArchiveConfirm } from "./features/bots/components/archive-confirm.js";
 import type { BotFormTarget } from "./features/bots/components/bot-form-modal.js";
-import { MessageRow } from "./features/chat/components/message-row.js";
+import { MessageRow, PendingRow } from "./features/chat/components/message-row.js";
 import { TypingIndicator } from "./features/chat/components/typing-indicator.js";
 
 /**
@@ -140,6 +140,19 @@ export function App(): React.JSX.Element {
    * 用户会以为它可靠，而它只是"有时候会记得"。
    */
   const [outbox, setOutbox] = useState<Outbox>(EMPTY_OUTBOX);
+  /**
+   * 待发气泡上的"入队时刻"。
+   *
+   * 不塞进 OutboxItem：那个类型连同 enqueue/drain 的语义在 lib/outbox.ts 里被单测钉住了，
+   * 为了界面上的一个时间戳去改它，等于让纯逻辑替渲染背一笔账。
+   */
+  const outboxAtRef = useRef<Map<string, number>>(new Map());
+  /**
+   * 上一次补发停在哪一条（null = 没卡住）。
+   *
+   * 只有这一条标「发送失败」，后面那几条仍是「待发送」——它们只是排在后面，还没轮到。
+   */
+  const [outboxFailedId, setOutboxFailedId] = useState<string | null>(null);
   /**
    * 恢复提示（绿条）里那个"已发出几条"。null = 不显示。
    *
@@ -334,6 +347,13 @@ export function App(): React.JSX.Element {
   /** 每个会话离开时的 scrollTop 与是否贴底，切回来原样恢复 */
   const scrollMemoryRef = useRef<Map<string, { scrollTop: number; atBottom: boolean }>>(new Map());
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  /**
+   * 错误条外面的焦点落点。
+   *
+   * 待发气泡点「发送失败」要"去看为什么"，而错误条自己不可聚焦、还躺在滚动区底部。
+   * 给它套一个 tabIndex=-1 的壳，focus() 会顺手把它滚进视野，读屏也会念出原因。
+   */
+  const errorBarRef = useRef<HTMLDivElement>(null);
   /** 抽屉容器与顶栏那颗开关：焦点在两者之间往返（见下面的 effect） */
   const sidebarRef = useRef<HTMLElement>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
@@ -1420,6 +1440,22 @@ export function App(): React.JSX.Element {
   }, [captureAnchor, client, hasMore, oldestSeq]);
 
   const sending = sessionId !== null && sendingFor === sessionId;
+  /**
+   * 消息流末尾那几条"还没送出去"的话（《03-交互》§4.4）。
+   *
+   * 与 state.messages 完全分开：那里每一条都对应库里真有的行，分页游标、虚拟滚动的
+   * 行高、翻更早的锚点全按它算。这里只是把队列映射成几行可画的视图，落库之后自然由
+   * 真实消息接上（drain 送到一条，这里就少一条）。
+   */
+  const pendingRows = pendingMessages(outbox.items, {
+    sessionId,
+    enqueuedAt: outboxAtRef.current,
+    // 队列是逐条发的，所以"正在发"的永远是队首
+    sendingId: sendingFor === null ? null : (outbox.items[0]?.clientMessageId ?? null),
+    failedId: outboxFailedId,
+  });
+  /** 失败的那条点一下就去看错误条：重发不在这里做，原因和动作都在那条红字上 */
+  const focusErrorBar = (): void => errorBarRef.current?.focus();
   const runningTasks = tasks.filter((task) => task.status === "running").length;
   // 动作与当前这条错误对得上才显示：旧错误的重试按钮挂在新错误上是更糟的误导
   const visibleRetry = retryPlan !== null && retryPlan.error === state.error ? retryPlan : null;
@@ -1570,16 +1606,29 @@ export function App(): React.JSX.Element {
       return;
     }
     void (async () => {
+      // 新的一次补发开始了：上一条的「发送失败」先让开，等这一轮的结论
+      setOutboxFailedId(null);
       /*
        * 逐条发，用 deliver 而不是裸 client.sendMessage：
        * "发送中"的停止按钮、左栏活跃时间、输入框焦点与手工发送完全一致，
        * 恢复后用户看到的界面不该因为这条消息是排队来的而少点什么。
        */
-      const result = await drain(outbox, (item) =>
-        deliver(item.sessionId, item.text, item.clientMessageId),
-      );
+      const result = await drain(outbox, async (item) => {
+        const outcome = await deliver(item.sessionId, item.text, item.clientMessageId);
+        if (outcome.ok) {
+          // 送到一条就从队列里摘一条：待发气泡跟着消失，用户看到的是"我的话一条条上路了"。
+          // 等整队发完才一起跳没的话，那时已经分不清哪句走了、哪句还在。
+          setOutbox((queue) => ({
+            ...queue,
+            items: queue.items.filter((one) => one.clientMessageId !== item.clientMessageId),
+          }));
+        }
+        return outcome;
+      });
       setOutbox(result.queue);
       if (result.failure !== null) {
+        // 停在哪一条就标哪一条：它不是"排队中"，是"这条没发出去"——两者的下一步不一样
+        setOutboxFailedId(result.failure.item.clientMessageId);
         // 排队的话没送出去不能装作恢复了：给原因，别让用户以为已经发出去了
         dispatch({
           type: "error",
@@ -1601,6 +1650,17 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     if (outbox.dropped > 0) setBannerHidden(false);
   }, [outbox.dropped]);
+
+  /**
+   * 入队时刻只跟着还在排队的那几条走。
+   *
+   * 发出去的、超上限被丢掉的立刻忘掉：这张表没有清理路径的话，
+   * 一个常年在用的窗口会把它攒成一张只增不减的名单。
+   */
+  useEffect(() => {
+    const live = new Set(outbox.items.map((item) => item.clientMessageId));
+    for (const id of outboxAtRef.current.keys()) if (!live.has(id)) outboxAtRef.current.delete(id);
+  }, [outbox]);
 
   /** 绿条自己让开：它是个"刚才通了"的确认，不是常驻状态条 */
   useEffect(() => {
@@ -1627,10 +1687,11 @@ export function App(): React.JSX.Element {
      * 而排队期间用户可能把同一句话又敲一遍再发，那是两句话，各给一个键。
      */
     if (conn === "offline") {
-      setOutbox((queue) =>
-        enqueue(queue, { clientMessageId: crypto.randomUUID(), sessionId: sid, text }, OUTBOX_LIMIT),
-      );
-      // 不跟着滚底：消息还没进库，列表里没有新的一条可看，黄条上的数字才是这一下的反馈
+      const clientMessageId = crypto.randomUUID();
+      // 入队时刻留给气泡上的时间：用户要核对的是"我几点说的"，不是"屏幕上几点画的"
+      outboxAtRef.current.set(clientMessageId, Date.now());
+      setOutbox((queue) => enqueue(queue, { clientMessageId, sessionId: sid, text }, OUTBOX_LIMIT));
+      // 不跟着滚底：消息还没进库，列表里没有新的一条可看——反馈是末尾那条待发气泡（和黄条上的数字）
       return;
     }
     // 同一条草稿重试复用同一个幂等键（见 pendingSendRef 的注释）
@@ -2379,16 +2440,18 @@ export function App(): React.JSX.Element {
 
               {/* role=alert：这条红字是流式/失败状态的变化，读屏用户不会自己"看到"它 */}
               {state.error ? (
-                <ErrorBar
-                  error={state.error}
-                  retryLabel={visibleRetry === null ? null : retryLabel(visibleRetry.action)}
-                  retrying={retrying}
-                  onRetry={() => void retry()}
-                  onClose={() => {
-                    dispatch({ type: "clear_error" });
-                    setRetryPlan(null);
-                  }}
-                />
+                <div ref={errorBarRef} tabIndex={-1}>
+                  <ErrorBar
+                    error={state.error}
+                    retryLabel={visibleRetry === null ? null : retryLabel(visibleRetry.action)}
+                    retrying={retrying}
+                    onRetry={() => void retry()}
+                    onClose={() => {
+                      dispatch({ type: "clear_error" });
+                      setRetryPlan(null);
+                    }}
+                  />
+                </div>
               ) : null}
             </div>
             {/* 上翻时新消息不抢底，用这个漂浮按钮把选择权交回用户 */}
@@ -2410,6 +2473,20 @@ export function App(): React.JSX.Element {
                 <ApprovalCard key={a.id} approval={a} onDecide={decide} />
               ))}
             </div>
+          ) : null}
+
+          {/*
+            排队中的话：摆在消息流之外、输入框之上。
+
+            放进去（.thread 里）会让"库里有几条""一共多高"这两件事一起算错——虚拟滚动按
+            测到的行高推进，而这些行随时会消失。所以单独一列，视觉上接着最后一条消息。
+          */}
+          {pendingRows.length > 0 ? (
+            <ul className="pending" data-testid="pending-queue" aria-label="还没发出去的消息">
+              {pendingRows.map((row) => (
+                <PendingRow key={row.id} pending={row} onFocusError={focusErrorBar} />
+              ))}
+            </ul>
           ) : null}
 
           <footer className="composer">
