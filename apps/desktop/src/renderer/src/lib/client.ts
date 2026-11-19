@@ -25,6 +25,7 @@ import {
   type SearchHit,
   type SessionSummary,
   type TaskOutput,
+  type TaskSteps,
   type TaskSummary,
   type UpdateAgentInput,
   type UsageResponse,
@@ -100,6 +101,13 @@ export interface HibotClient {
   getTask(taskId: string): Promise<TaskSummary>;
   /** 从 offset 开始读任务增量输出；offset 传上一次的 nextOffset */
   readTaskOutput(taskId: string, offset?: number): Promise<TaskOutput>;
+  /**
+   * 一条任务的步骤与产物（HIB-068）。
+   *
+   * 只有"这一轮起了后台任务"才记，所以多数任务有步骤、少数没有——空数组不是错误。
+   * 进行中的任务也照常返回（此刻可能只有几步），面板跟着输出一起轮询它。
+   */
+  getTaskSteps(taskId: string): Promise<TaskSteps>;
   /** 停止任务。幂等：已结束或找不到对应进程返回 false */
   stopTask(taskId: string): Promise<boolean>;
   /**
@@ -476,6 +484,10 @@ export function createClient(origin: string, token: string): HibotClient {
 
     async readTaskOutput(taskId, offset = 0) {
       return await json<TaskOutput>(`/v1/tasks/${encodeURIComponent(taskId)}/output?offset=${offset}`);
+    },
+
+    async getTaskSteps(taskId) {
+      return await json<TaskSteps>(`/v1/tasks/${encodeURIComponent(taskId)}/steps`);
     },
 
     async stopTask(taskId) {

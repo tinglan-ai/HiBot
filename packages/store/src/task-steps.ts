@@ -1,0 +1,200 @@
+import { allRows, getRow, type Db } from "./db.js";
+import { newId } from "./ids.js";
+
+/**
+ * 任务的步骤与产物（HIB-068 后半截）。
+ *
+ * 一条真实的长活是"拉依赖 → 构建 → 跑测试 → 写报告"，而在任务中心里它曾经只是
+ * 四条互不相干的记录：用户看不出它们属于同一件事，也说不出这条任务产出了哪些文件。
+ *
+ * 判据只取**已经发生过的事实**，不做语义猜测：
+ * - 一步 = 这一轮里的一次工具调用（工具名、人话标签、ok/error/denied、耗时）；
+ * - 产物 = 这一轮里 write_file / edit_file **成功**写下的路径。
+ *   run_command 不认产物：它碰了哪些文件我们根本不知道，编一个"产物"就是在骗人。
+ */
+
+/** 一步的结局。和工具卡片的三种终态一一对应，不另起一套状态。 */
+export type TaskStepStatus = "ok" | "error" | "denied";
+
+export interface TaskStepInput {
+  taskId: string;
+  /** 这一轮落账的 assistant 消息；续跑/历史数据可能没有 */
+  messageId: string | null;
+  toolName: string;
+  /** 一句人话（「写文件 · notes/todo.md」）。界面直接显示，不在渲染层再拼一次 */
+  label: string;
+  status: TaskStepStatus;
+  startedAt: number;
+  finishedAt: number;
+  /** 工具卡上那句结果摘要，界面上鼠标悬停才看 */
+  note: string | null;
+}
+
+export interface TaskStepRow extends TaskStepInput {
+  id: string;
+  /** 同一任务内从 1 递增 */
+  seq: number;
+}
+
+export interface TaskArtifactInput {
+  taskId: string;
+  /** 绝对路径：界面要能直接复制到终端里用 */
+  path: string;
+  bytes: number;
+  messageId: string | null;
+  createdAt?: number;
+}
+
+export interface TaskArtifactRow {
+  id: string;
+  taskId: string;
+  path: string;
+  bytes: number;
+  createdAt: number;
+  messageId: string | null;
+}
+
+interface RawTaskStep {
+  id: string;
+  task_id: string;
+  seq: number;
+  message_id: string | null;
+  tool_name: string;
+  label: string;
+  status: TaskStepStatus;
+  started_at: number;
+  finished_at: number;
+  note: string | null;
+}
+
+interface RawTaskArtifact {
+  id: string;
+  task_id: string;
+  path: string;
+  bytes: number;
+  created_at: number;
+  message_id: string | null;
+}
+
+const toStepRow = (r: RawTaskStep): TaskStepRow => ({
+  id: r.id,
+  taskId: r.task_id,
+  seq: r.seq,
+  messageId: r.message_id ?? null,
+  toolName: r.tool_name,
+  label: r.label,
+  status: r.status,
+  startedAt: r.started_at,
+  finishedAt: r.finished_at,
+  note: r.note ?? null,
+});
+
+const toArtifactRow = (r: RawTaskArtifact): TaskArtifactRow => ({
+  id: r.id,
+  taskId: r.task_id,
+  path: r.path,
+  bytes: r.bytes,
+  createdAt: r.created_at,
+  messageId: r.message_id ?? null,
+});
+
+export function createTaskStepsRepo(db: Db) {
+  return {
+    /**
+     * 记一步。
+     *
+     * seq 由这里算（MAX+1）而不是让调用方传：调用方只关心"又发生了一件事"，
+     * 让每处都自己数一遍迟早会数重或数漏。算序号与插入必须在同一个事务里，
+     * 否则两次并发插入会读到同一个 MAX —— 那正是 UNIQUE(task_id, seq) 想要撞出来的错误，
+     * 但撞出来之前没必要先自己制造它。
+     */
+    addStep(input: TaskStepInput): TaskStepRow {
+      const id = newId();
+      db.exec("BEGIN");
+      let seq: number;
+      try {
+        const row = getRow<{ last: number | null }>(
+          db,
+          "SELECT MAX(seq) AS last FROM task_steps WHERE task_id = ?",
+          input.taskId,
+        );
+        seq = (row?.last ?? 0) + 1;
+        db.prepare(
+          `INSERT INTO task_steps (id, task_id, seq, message_id, tool_name, label, status,
+                                    started_at, finished_at, note)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          id,
+          input.taskId,
+          seq,
+          input.messageId,
+          input.toolName,
+          input.label,
+          input.status,
+          input.startedAt,
+          input.finishedAt,
+          input.note,
+        );
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      return {
+        id,
+        seq,
+        taskId: input.taskId,
+        messageId: input.messageId,
+        toolName: input.toolName,
+        label: input.label,
+        status: input.status,
+        startedAt: input.startedAt,
+        finishedAt: input.finishedAt,
+        note: input.note,
+      };
+    },
+
+    /**
+     * 记一个产物。
+     *
+     * 同一个文件被写两次只更新 bytes，不新增一行：产物回答的是"这条任务产出了哪些文件"，
+     * 不是"写过几次文件"——后者在步骤里已经有两条记录了。
+     */
+    addArtifact(input: TaskArtifactInput): void {
+      db.prepare(
+        `INSERT INTO task_artifacts (id, task_id, path, bytes, created_at, message_id)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (task_id, path) DO UPDATE SET bytes = excluded.bytes`,
+      ).run(
+        newId(),
+        input.taskId,
+        input.path,
+        input.bytes,
+        input.createdAt ?? Date.now(),
+        input.messageId,
+      );
+    },
+
+    /**
+     * 一条任务的全部步骤与产物，一次取回：界面同时要这两块，分两次请求只是多一次往返。
+     * 步骤按 seq（= 发生顺序），产物按写入顺序。
+     *
+     * 名字带 Steps 不是啰嗦：任务台账里已经有一个 list()（按状态列任务），
+     * 两者展开到同一个仓储上，重名会让任务列表被悄悄覆盖成步骤（踩过）。
+     */
+    listSteps(taskId: string): { steps: TaskStepRow[]; artifacts: TaskArtifactRow[] } {
+      return {
+        steps: allRows<RawTaskStep>(
+          db,
+          "SELECT * FROM task_steps WHERE task_id = ? ORDER BY seq",
+          taskId,
+        ).map(toStepRow),
+        artifacts: allRows<RawTaskArtifact>(
+          db,
+          "SELECT * FROM task_artifacts WHERE task_id = ? ORDER BY created_at, id",
+          taskId,
+        ).map(toArtifactRow),
+      };
+    },
+  };
+}

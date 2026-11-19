@@ -4,7 +4,10 @@ import {
   formatUsageTokens,
   MAX_TASK_RESUMES,
   TASK_RESUME_LIMIT_DETAIL,
+  type TaskArtifact,
   type TaskStatus,
+  type TaskStep,
+  type TaskStepStatus,
   type TaskSummary,
   type UsageResponse,
 } from "@hibot/protocol";
@@ -82,8 +85,14 @@ export function TasksPanel({
   const [outputTruncated, setOutputTruncated] = useState(false);
   /** 这条任务名下的用量（"本任务花了多少"）。null = 还没读到 / 没有归属记录 */
   const [taskUsage, setTaskUsage] = useState<UsageResponse | null>(null);
-  /** 刚复制的是哪一块：命令和输出各有一个按钮，反馈必须对得上 */
-  const [copied, setCopied] = useState<"command" | "output" | null>(null);
+  /** 这一轮的工具步骤与产物（HIB-068）。空数组不是错误：多数对话根本没起后台任务 */
+  const [steps, setSteps] = useState<TaskStep[]>([]);
+  const [artifacts, setArtifacts] = useState<TaskArtifact[]>([]);
+  /**
+   * 刚复制的是哪一块：命令、输出、每个产物路径各有各的按钮，反馈必须对得上。
+   * 用字符串键（产物是 `artifact:<path>`）而不是枚举：产物的数量由数据决定。
+   */
+  const [copied, setCopied] = useState<string | null>(null);
   /** 面板级的一句话（现在只有"断线了，停不下来"）：要贴在列表上方，别埋在详情里 */
   const [actionNote, setActionNote] = useState<string | null>(null);
   /** 重试按钮的"重试中…"：连点两次会发两个一样的请求 */
@@ -134,13 +143,37 @@ export function TasksPanel({
       }
     };
 
+    /**
+     * 步骤与产物跟着输出一起拉（同一支定时器）。
+     *
+     * 只读一次的写法会在"刚点开、这几步还没写进库"时定格成空列表——于是一条正在跑的
+     * 任务上写着「这一轮没有调用工具」，而它明明刚跑完两步。读失败静默留空：
+     * 这块是详情里的附加信息，在它上面报错会盖住用户真正要看的输出。
+     */
+    const pullSteps = async (): Promise<void> => {
+      try {
+        const detail = await client.getTaskSteps(openId);
+        if (cancelled) return;
+        setSteps(detail.steps);
+        setArtifacts(detail.artifacts);
+      } catch {
+        // 见上：读不到就不显示，不打断输出
+      }
+    };
+
     setOutput("");
     setOutputOffset(0);
     setOutputError(null);
     setOutputNote(null);
     setOutputTruncated(false);
+    setSteps([]);
+    setArtifacts([]);
     void pull();
-    timer = setInterval(() => void pull(), 1_500);
+    void pullSteps();
+    timer = setInterval(() => {
+      void pull();
+      void pullSteps();
+    }, 1_500);
     return () => {
       cancelled = true;
       stopPolling();
@@ -189,12 +222,12 @@ export function TasksPanel({
   const outputLines = output === "" ? 0 : output.replace(/\n$/, "").split("\n").length;
 
   /** 剪贴板被拒时要说出来：静默失败会被当成"复制成功了但粘不出来" */
-  const copy = async (what: "command" | "output", text: string): Promise<void> => {
+  const copy = async (key: string, text: string): Promise<void> => {
     if (!(await copyText(text))) {
       setOutputError("复制失败：当前环境不允许访问剪贴板。");
       return;
     }
-    setCopied(what);
+    setCopied(key);
     window.setTimeout(() => setCopied(null), COPIED_FLASH_MS);
   };
 
@@ -370,6 +403,73 @@ export function TasksPanel({
                 </li>
               ))}
             </ol>
+
+            {/*
+              步骤与产物（HIB-068）：时间线说的是"这条任务走到哪了"，
+              这两块说的是"它具体做了哪些事、留下了哪些文件"——后者才是用户复盘时要的。
+            */}
+            <div className="job__section-title">步骤（{steps.length}）</div>
+            <div data-testid="task-steps">
+              {steps.length === 0 ? (
+                <p className="job__group-empty">这一轮没有调用工具</p>
+              ) : (
+                <ol className="job__timeline">
+                  {steps.map((step) => (
+                    <li
+                      className={`job__point job__point--${stepTone(step.status)}`}
+                      key={step.id}
+                      data-testid="task-step"
+                      data-status={step.status}
+                      // 颜色不是唯一的信息载体：读屏与悬停都要能说出这一步成没成
+                      aria-label={`第 ${step.seq} 步：${step.label}，${STEP_STATUS_LABEL[step.status]}，耗时 ${formatStepMs(step.finishedAt - step.startedAt)}`}
+                      title={step.note ?? step.label}
+                    >
+                      <span className="job__step-seq">{step.seq}</span>
+                      <span className="job__step-label">{step.label}</span>
+                      <span className="job__step-ms">{formatStepMs(step.finishedAt - step.startedAt)}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+
+            <div className="job__section-title">产物（{artifacts.length}）</div>
+            <div data-testid="task-artifacts">
+              {artifacts.length === 0 ? (
+                <p className="job__group-empty">这一轮没有写文件</p>
+              ) : (
+                <ul className="job__artifacts">
+                  {artifacts.map((artifact) => {
+                    const key = `artifact:${artifact.path}`;
+                    return (
+                      <li className="job__artifact" key={artifact.id} data-testid="task-artifact">
+                        {/*
+                          点路径就把绝对路径复制走，**不打开文件**：这里没有"打开所在目录"，
+                          因为那要宿主起一个 shell 去调资源管理器，一条详情列表不值得一个进程。
+                        */}
+                        <button
+                          type="button"
+                          className="job__artifact-path"
+                          onClick={() => void copy(key, artifact.path)}
+                          aria-label={`复制路径 ${artifact.path}`}
+                          title={artifact.path}
+                        >
+                          {artifact.path}
+                        </button>
+                        <span className="job__artifact-size">{formatBytes(artifact.bytes)}</span>
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          onClick={() => void copy(key, artifact.path)}
+                        >
+                          {copied === key ? "已复制" : "复制"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
 
             {taskUsage !== null && taskUsage.total.totalTokens > 0 ? (
               /*
@@ -570,4 +670,49 @@ function timelineTone(
     default:
       return "neutral";
   }
+}
+
+/** 一步的结局文案。三种和工具卡的终态一一对应，不另造一套说法 */
+const STEP_STATUS_LABEL: Record<TaskStepStatus, string> = {
+  ok: "完成",
+  error: "失败",
+  denied: "被拒绝",
+};
+
+/**
+ * 步骤圆点的语气。
+ *
+ * 复用时间线那套颜色（绿/红/琥珀）：同一个面板里"绿=成了、红=错了"必须一个含义，
+ * 换一套色只会让用户重新学一遍。denied 用警告色而不是红色——用户自己拒掉的操作
+ * 不是故障。
+ */
+function stepTone(status: TaskStepStatus): "ok" | "bad" | "warn" {
+  switch (status) {
+    case "ok":
+      return "ok";
+    case "error":
+      return "bad";
+    case "denied":
+      return "warn";
+  }
+}
+
+/**
+ * 一步的耗时。
+ *
+ * 不用 formatDuration（它把 <1 秒统一说成"不到 1 秒"）：工具调用绝大多数是几十毫秒，
+ * 一句话盖住整段等于把"这一步是不是明显变慢了"这条信息扔了。
+ */
+function formatStepMs(ms: number): string {
+  const value = Math.max(0, ms);
+  if (value < 1_000) return `${value} 毫秒`;
+  if (value < 60_000) return `${(value / 1_000).toFixed(1)} 秒`;
+  return `${Math.floor(value / 60_000)} 分 ${Math.round((value % 60_000) / 1_000)} 秒`;
+}
+
+/** 产物大小。这不是账单，一位小数就够看出"几 KB 的小文件"还是"几 MB 的包" */
+function formatBytes(bytes: number): string {
+  if (bytes < 1_024) return `${bytes} B`;
+  if (bytes < 1_024 * 1_024) return `${(bytes / 1_024).toFixed(1)} KB`;
+  return `${(bytes / (1_024 * 1_024)).toFixed(1)} MB`;
 }

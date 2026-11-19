@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import type { ChatMessage, LlmProvider, ToolCallPayload } from "@hibot/llm";
 import { describeToolCall, type BudgetStatus } from "@hibot/protocol";
 import {
@@ -162,6 +163,42 @@ interface ToolPart {
 }
 
 /**
+ * 一次已经结束的工具调用要登记的账（HIB-068 多步骤任务）。
+ *
+ * 先攒在内存里而不是直接落库，是因为"这一步属于哪条任务"在调用结束时可能还不成立：
+ * 一轮里先写文件、再跑长命令，长命令转后台的那一刻才有任务 id。而只给"起了后台任务的
+ * 那一轮"记账，是因为普通对话的工具卡片已经把这件事说清楚了，再存一份是重复存储。
+ */
+interface PendingStep {
+  messageId: string | null;
+  toolName: string;
+  /** 一句人话（「写文件 · notes/todo.md」），和审批卡、工具卡是同一份词表 */
+  label: string;
+  status: Exclude<ToolPart["status"], "running">;
+  startedAt: number;
+  finishedAt: number;
+  /** 工具卡上那句结果摘要 */
+  note: string | null;
+  /** 这次调用写下的文件（绝对路径 + 写入那一刻的大小） */
+  files: Array<{ path: string; bytes: number }>;
+}
+
+/**
+ * 这一轮的工具步骤与产物登记簿。
+ *
+ * pending 里的东西在任务出现之前只是候选：没有后台任务的普通对话不该进步骤表——
+ * 再存一份是重复存储，而且没有任务可以挂。
+ */
+interface TurnStepLog {
+  /**
+   * 这一轮创建的后台任务。**与 TurnState.taskIds 是同一个数组对象**：
+   * "这一轮起了哪些任务"只能有一个来源，两处各存一份迟早会说岔。
+   */
+  taskIds: string[];
+  pending: PendingStep[];
+}
+
+/**
  * 一个回合运行期间的现场。
  *
  * 首跑时它由 runAssistantTurn 组装，续跑时由 resumeTurn 从 journal 还原成同一个形状——
@@ -194,6 +231,8 @@ interface TurnState {
    * 而用户看的是"这条命令花了多少钱"。
    */
   taskIds: string[];
+  /** 这一轮的工具步骤与产物（HIB-068）。taskIds 就是上面那个数组 */
+  stepLog: TurnStepLog;
 }
 
 /** 执行一次工具调用时的环境（与"这一轮"有关，与"这一次调用"无关）。 */
@@ -213,6 +252,8 @@ interface ToolCallContext {
   availableNames: readonly string[];
   /** 这次调用起了后台任务时告诉回合一声（见 TurnState.taskIds） */
   onTaskCreated: (taskId: string) => void;
+  /** 这一轮的步骤登记簿：调用结束时往里面记一步（见 recordToolStep） */
+  steps: TurnStepLog;
 }
 
 /**
@@ -334,6 +375,8 @@ export async function runAssistantTurn(
     input.historyLimit ?? RESUME_HISTORY_LIMIT,
     input.historyUpToSeq,
   );
+  // 步骤登记簿先建出来：TurnState.taskIds 指向它手里那个数组，宿主只记一份"这一轮起了什么"
+  const stepLog: TurnStepLog = { taskIds: [], pending: [] };
   const state: TurnState = {
     sessionId: input.sessionId,
     messageId: assistant.id,
@@ -349,7 +392,8 @@ export async function runAssistantTurn(
     recentTools: collectRecentTools(history),
     remainingRounds: MAX_TOOL_ROUNDS,
     usage: { input: 0, output: 0 },
-    taskIds: [],
+    taskIds: stepLog.taskIds,
+    stepLog,
   };
 
   // 没投喂的工具不能留给模型瞎猜：明确告诉它"缺了哪些、怎么要"
@@ -444,6 +488,7 @@ export async function resumeTurn(
   // （runOneTool 的 finally 出口）。先删再执行的话，进程在执行前被杀，审批是
   // approved、断点却没了，操作永远不执行。
 
+  const stepLog: TurnStepLog = { taskIds: [], pending: [] };
   const state: TurnState = {
     sessionId: journal.sessionId,
     messageId: journal.messageId,
@@ -461,7 +506,8 @@ export async function resumeTurn(
     remainingRounds: journal.remainingRounds,
     // usage 不跨进程累加：重启前那几轮的数字没存进断点，如实只报续跑之后的
     usage: { input: 0, output: 0 },
-    taskIds: [],
+    taskIds: stepLog.taskIds,
+    stepLog,
   };
 
   const calls: ToolCallPayload[] = [
@@ -476,6 +522,7 @@ export async function resumeTurn(
     signal: state.signal,
     availableNames: toolsFor(deps, state).map((tool) => tool.name),
     onTaskCreated: (taskId) => state.taskIds.push(taskId),
+    steps: state.stepLog,
   };
 
   for (let index = 0; index < calls.length; index += 1) {
@@ -566,6 +613,7 @@ async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed:
       signal: state.signal,
       availableNames: toolsFor(deps, state).map((tool) => tool.name),
       onTaskCreated: (taskId) => state.taskIds.push(taskId),
+      steps: state.stepLog,
     };
 
     let suspended = false;
@@ -875,6 +923,13 @@ async function runOneTool(
   let auditVerdict: "allow" | "ask" | "deny" = "deny";
   let auditRuleId = "not.evaluated";
   let auditFingerprint = "";
+  /**
+   * 已经被 schema 校验过的参数，只用于把这一步写成一句人话（「写文件 · notes/todo.md」）。
+   *
+   * 默认空对象：未知工具 / 坏 JSON 那两条出口还没解析参数，标签就退回动作词
+   * （「调用工具」），而不是编一个看不出真假的目标。
+   */
+  let toolArgs: unknown = {};
 
   // 续跑时这一行卡片已经存在（挂起前就发过 tool.call.started），直接复用
   const part =
@@ -922,6 +977,24 @@ async function runOneTool(
       summary,
       truncated: result.truncated ?? false,
     });
+    /**
+     * 这一步的登记就放在这里——"工具调用已经有结果"的那一刻，而且是它唯一的一处。
+     *
+     * 为什么不是执行前：状态还不知道是 ok / error / denied，耗时为 0，
+     * 挂起的审批（suspended）根本不会走到这个出口，提前登记会先记一条不存在的结果。
+     * 登记失败只 warn（见 recordToolStep）：记账不该把一条已经跑完的任务改成失败。
+     */
+    recordToolStep(deps, ctx, {
+      messageId: ctx.messageId,
+      toolName: call.name,
+      // 审批卡、工具卡、步骤表用同一份词表：同一件事不该在三处叫三个名字
+      label: describeToolCall(call.name, toolArgs),
+      status,
+      startedAt,
+      finishedAt: Date.now(),
+      note: summary,
+      files: writtenFiles(call.name, result),
+    });
     return { kind: "done", content: result.content };
   };
 
@@ -953,6 +1026,8 @@ async function runOneTool(
     discardCheckpoint();
     return finish({ content: `工具参数不合法：${issues}`, isError: true }, "error", "参数不合法");
   }
+  // 参数合法了，步骤标签才能说出"要动什么"；坏参数那两条出口只有动作词
+  toolArgs = parsed.data;
 
   const fp = fingerprint(tool.name, parsed.data);
   const decideNow = (): ReturnType<typeof decide> =>
@@ -1244,6 +1319,103 @@ function historyContent(message: MessageRow & { parts: ReadonlyArray<{ kind: str
   }
   const name = input.groupParticipants.find((p) => p.id === message.authorAgentId)?.name ?? "某位同事";
   return `「${name}」：${text}`;
+}
+
+/**
+ * 只认由"写文件"工具产出的产物。
+ *
+ * run_command 不认：命令到底碰了哪些文件我们**不知道**。把 grep 出来的路径当产物、
+ * 或者干脆按"这条命令像是会生成 report.md"猜一个，都是在骗人——用户会拿着这个列表
+ * 去找一个并不存在的文件，或者漏掉真正的产物。
+ */
+const ARTIFACT_TOOLS: ReadonlySet<string> = new Set(["write_file", "edit_file"]);
+
+/**
+ * 一次调用成功写下的文件（绝对路径 + 写入那一刻的大小）。
+ *
+ * 路径来自工具返回的结构化 meta.filesChanged（write_file/edit_file 在写完之后才给），
+ * 不从回执文案里正则抠："已创建 xxx"这句话随时可能改，改文案不该让产物列表悄悄少一条。
+ */
+function writtenFiles(toolName: string, result: ToolResult): Array<{ path: string; bytes: number }> {
+  if (!ARTIFACT_TOOLS.has(toolName)) return [];
+  // 失败的那次没有真正写成东西；meta 万一还在也不能记
+  if (result.isError === true) return [];
+  const changed = result.meta?.filesChanged;
+  if (changed === undefined) return [];
+  const files: Array<{ path: string; bytes: number }> = [];
+  for (const path of changed) {
+    if (path === "") continue;
+    let bytes = 0;
+    try {
+      // 大小取写完之后磁盘上的真实值。stat 失败（文件被立刻删掉/换掉）就记 0：
+      // 没数出来就说没数出来，比编一个 content.length 诚实
+      bytes = statSync(path).size;
+    } catch {
+      bytes = 0;
+    }
+    files.push({ path, bytes });
+  }
+  return files;
+}
+
+/**
+ * 记一步（HIB-068）。
+ *
+ * 归属规则：只有**这一轮起了后台任务**才记账。普通对话的工具卡片已经把"调了什么、
+ * 成没成"说得很清楚，再存一份是重复存储，而且没有任务可以挂。
+ *
+ * 为什么先攒着：一次工具调用结束时，这一轮可能还没有任务 id（先写文件、再跑长命令），
+ * 而这几步恰恰属于那条任务。所以 pending 一直等到 taskIds 里出现任务再一次性落账。
+ * 一次回合起两条命令时，整轮的步骤记在**第一条**名下——追步骤链得有个确定的家。
+ */
+function recordToolStep(deps: RunTurnDeps, ctx: ToolCallContext, record: PendingStep): void {
+  const log = ctx.steps;
+  log.pending.push(record);
+  const taskId = log.taskIds[0];
+  if (taskId === undefined) return;
+  flushSteps(deps, log, taskId);
+}
+
+/**
+ * 把攒着的步骤落库。
+ *
+ * 失败只 warn，绝不抛：这时候工具已经执行完、审计已经写好、事件已经发出，
+ * 一条跑完的任务不能因为"步骤表写不进去"就变成失败——用户看到的是红字，
+ * 而命令其实好好地跑着。清空 pending 是为了不把同一条坏记录一直重试下去。
+ */
+function flushSteps(deps: RunTurnDeps, log: TurnStepLog, taskId: string): void {
+  const batch = log.pending;
+  log.pending = [];
+  for (const step of batch) {
+    try {
+      deps.tasks.addStep({
+        taskId,
+        messageId: step.messageId,
+        toolName: step.toolName,
+        label: step.label,
+        status: step.status,
+        startedAt: step.startedAt,
+        finishedAt: step.finishedAt,
+        note: step.note,
+      });
+      for (const file of step.files) {
+        deps.tasks.addArtifact({
+          taskId,
+          path: file.path,
+          bytes: file.bytes,
+          messageId: step.messageId,
+          // 产物按"这一步是什么时候写完的"排：任务详情里的顺序要与步骤一致
+          createdAt: step.finishedAt,
+        });
+      }
+    } catch (error) {
+      deps.logger.warn("任务步骤落账失败（任务本身不受影响）", {
+        taskId,
+        toolName: step.toolName,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 }
 
 /**

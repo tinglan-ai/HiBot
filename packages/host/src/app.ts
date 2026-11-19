@@ -46,6 +46,7 @@ import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import { createBudgetRoutes, readBudgetSettings } from "./routes/budget.js";
 import { createBudgetGate } from "./budget.js";
 import { createResumeRoutes, TASK_RESUMABLE } from "./routes/resume.js";
+import { createTaskStepsRoutes } from "./routes/task-steps.js";
 import { createTransferRoutes } from "./routes/transfer.js";
 import { AvatarValidationError, type AvatarStore } from "./avatars.js";
 import type { EventBus } from "./events.js";
@@ -607,6 +608,8 @@ export function buildApp(options: BuildAppOptions): Hono {
    * 回合级闭包（waiters / running / resuming），混进来只会让这个函数更长。
    * 挂载点先立好，实现由各自支线补在自己的文件里——这样并行时不会互相冲突。
    */
+  // 任务的步骤与产物（HIB-068）：只读，数据由回合在工具调用结束时登记
+  app.route("/", createTaskStepsRoutes({ tasks: options.tasks }));
   app.route("/", createBudgetRoutes({ dataDir: options.dataDir, todayUsage: () => todayUsageTotals() }));
   app.route(
     "/",
