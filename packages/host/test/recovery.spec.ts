@@ -28,6 +28,22 @@ async function until(check: () => boolean, what: string, timeoutMs = 3000): Prom
 
 type Host = ReturnType<typeof makeHost>;
 
+/**
+ * 数"补跑跑了几趟"。
+ *
+ * planPumps 是补跑的并发闸：每一趟补跑进来先占一个位置、跑完自己擦掉。
+ * 用它数比数"计划表被读了几次"准——续跑成功后的记账（markResumedInTurnPlan）
+ * 也会读同一张表，混在一起就分不清了。
+ */
+class CountingPumps extends Map<string, Promise<void>> {
+  starts = 0;
+
+  override set(key: string, value: Promise<void>): this {
+    if (!this.has(key)) this.starts += 1;
+    return super.set(key, value);
+  }
+}
+
 interface Harness {
   deps: RecoveryDeps;
   recovery: ReturnType<typeof createRecovery>;
@@ -649,5 +665,234 @@ describe("启动扫描把结果回给调用方", () => {
       blue,
       blue,
     ]);
+  });
+});
+
+/**
+ * 造「会话被计划补跑占住」的现场，返回放行那一趟补跑的手柄。
+ *
+ * 顺序有讲究：被挡的那条断点的 assistant 消息必须排在本轮用户消息**之前**，
+ * 否则 resumeTurnPlan 会把它当成「本轮由断点接管」，补跑一次模型都不会发，
+ * 会话也就从来没被占住过。
+ *
+ * 点起补跑的是另一条断点（用户点「继续」走的那条路：resumeApproval 的 finally
+ * 会顺手补跑计划），而不是恢复链——链里的补跑一定是链自己 await 的，
+ * 那样就撞不出这个缺口了。
+ */
+async function busyByPlanPump(input: {
+  host: Host;
+  sessionId: string;
+  /** 被挡的那条断点（不在计划名单里，免得被"由断点接管"记账） */
+  blockedAgentId: string;
+  /** 计划里还没开口的那只 */
+  responderId: string;
+  /** 补跑在模型那一步失败结束 */
+  fail?: boolean;
+  /** 补跑那一趟结束的瞬间做点什么（用它模拟"用户抢先发了一条消息"） */
+  onTurnEnd?: () => void;
+  /** 额外的依赖覆盖（要换 running / approvals 等） */
+  extra?: Partial<RecoveryDeps>;
+}): Promise<{
+  h: Harness;
+  starterApprovalId: string;
+  blocked: { approvalId: string; row: JournalRow };
+  planId: string;
+  release: () => void;
+  /** 补跑跑了几趟 */
+  pumpStarts: () => number;
+}> {
+  const { host, sessionId, blockedAgentId, responderId, fail = false, onTurnEnd, extra } = input;
+  const blocked = seedApprovedCheckpoint(host, {
+    sessionId,
+    agentId: blockedAgentId,
+    ...seedAssistant(host, sessionId, blockedAgentId),
+  });
+  const starter = seedApprovedCheckpoint(host, {
+    sessionId,
+    agentId: blockedAgentId,
+    ...seedAssistant(host, sessionId, blockedAgentId),
+  });
+  const user = host.messages.append({ sessionId, role: "user" }).message;
+  host.messages.appendPart({ messageId: user.id, kind: "text", content: "两个人都说说" });
+  const plan = host.turnPlans.create({ sessionId, userMessageId: user.id, responderIds: [responderId] });
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const pumps = new CountingPumps();
+  const h = harness(host, {
+    ...extra,
+    planPumps: pumps,
+    runAssistantTurn: async () => {
+      await gate;
+      onTurnEnd?.();
+      if (fail) throw new Error("网关挂了");
+      return { assistantMessageId: "recovered", failed: false };
+    },
+  });
+
+  const started = h.recovery.resumeApproval(starter.row, "once");
+  if (!started.ok) throw new Error("这条断点该能续跑");
+  // 等到补跑真的占住会话：running 是 resumeTurnPlan 持有的，planPumps 说明那一趟在跑
+  await until(() => h.deps.running.has(sessionId) && h.deps.planPumps.has(sessionId), "补跑占住会话");
+  return {
+    h,
+    starterApprovalId: starter.approvalId,
+    blocked,
+    planId: plan.id,
+    release: () => release(),
+    pumpStarts: () => pumps.starts,
+  };
+}
+
+describe("计划补跑占住会话：断点不能被晾着", () => {
+  it("补跑结束就排一次断点恢复链：用户不用再发消息", async () => {
+    const host = makeHost();
+    const blue = host.agents.create({ name: "小蓝" }).id;
+    const zhou = host.agents.create({ name: "小周" }).id;
+    const session = host.sessions.create({ agentId: blue, participantIds: [zhou] });
+    const scene = await busyByPlanPump({
+      host,
+      sessionId: session.id,
+      blockedAgentId: blue,
+      responderId: zhou,
+    });
+    const { h, blocked } = scene;
+
+    // 这一趟扫描撞上补跑：断点先落一句原因，然后等这一趟补跑跑完
+    h.recovery.recoverApprovedCheckpoints(session.id);
+    await until(() => host.approvals.get(blocked.approvalId)?.resumeError !== null, "写下被挡的原因");
+    expect(h.resumeCalls.map((call) => call.row.approvalId), "补跑在跑：断点不许抢同一条消息流").toEqual([
+      scene.starterApprovalId,
+    ]);
+    expect(host.approvals.get(blocked.approvalId)?.resumeError, "被挡时说的话").toContain("自动重试");
+
+    scene.release();
+    await until(() => h.resumeCalls.length === 2, "补跑结束后断点自动续上");
+    await until(() => h.deps.sessionRecoveryChains.size === 0, "恢复链收尾");
+
+    expect(h.resumeCalls.map((call) => call.row.approvalId), "补跑一结束就轮到断点，不用等用户发消息").toEqual([
+      scene.starterApprovalId,
+      blocked.approvalId,
+    ]);
+    expect(host.approvals.get(blocked.approvalId)?.resumeError, "续上了就把那句红字清掉").toBeNull();
+    expect(host.journal.listBySession(session.id), "断点跑完就该删掉").toHaveLength(0);
+    expect(host.turnPlans.get(scene.planId)?.status, "补跑自己也要跑完").toBe("done");
+  });
+
+  it("补跑失败结束也释放会话：断点照样自动续上", async () => {
+    const host = makeHost();
+    const blue = host.agents.create({ name: "小蓝" }).id;
+    const zhou = host.agents.create({ name: "小周" }).id;
+    const session = host.sessions.create({ agentId: blue, participantIds: [zhou] });
+    const scene = await busyByPlanPump({
+      host,
+      sessionId: session.id,
+      blockedAgentId: blue,
+      responderId: zhou,
+      fail: true,
+    });
+    const { h, blocked } = scene;
+
+    h.recovery.recoverApprovedCheckpoints(session.id);
+    await until(() => host.approvals.get(blocked.approvalId)?.resumeError !== null, "写下被挡的原因");
+
+    scene.release();
+    await until(() => h.resumeCalls.length === 2, "补跑失败后断点照样续上");
+    await until(() => h.deps.sessionRecoveryChains.size === 0, "恢复链收尾");
+
+    expect(host.turnPlans.get(scene.planId)?.status, "这一轮确实是以失败结束的").toBe("failed");
+    expect(h.resumeCalls.map((call) => call.row.approvalId)).toEqual([
+      scene.starterApprovalId,
+      blocked.approvalId,
+    ]);
+    expect(host.approvals.get(blocked.approvalId)?.resumeError).toBeNull();
+    expect(h.deps.running.size, "失败也要把会话放开").toBe(0);
+  });
+
+  it("收尾只排一条链：断点只续一趟，不留第二趟在后面跑", async () => {
+    const host = makeHost();
+    const blue = host.agents.create({ name: "小蓝" }).id;
+    const zhou = host.agents.create({ name: "小周" }).id;
+    const session = host.sessions.create({ agentId: blue, participantIds: [zhou] });
+    const scene = await busyByPlanPump({
+      host,
+      sessionId: session.id,
+      blockedAgentId: blue,
+      responderId: zhou,
+    });
+    const { h, blocked } = scene;
+
+    h.recovery.recoverApprovedCheckpoints(session.id);
+    await until(() => host.approvals.get(blocked.approvalId)?.resumeError !== null, "写下被挡的原因");
+    scene.release();
+    await until(() => h.resumeCalls.length === 2, "断点续上");
+    await until(() => h.deps.sessionRecoveryChains.size === 0 && h.deps.planPumps.size === 0, "全部收尾");
+    const settled = scene.pumpStarts();
+    // 再让出几轮：如果收尾排了两条链，第二条会在这里露头
+    await sleep(30);
+
+    expect(
+      h.resumeCalls.filter((call) => call.row.approvalId === blocked.approvalId),
+      "同一条断点只续一趟",
+    ).toHaveLength(1);
+    expect(scene.pumpStarts(), "收尾之后不再有新的补跑").toBe(settled);
+    // 补跑自己一趟 + 后续链续跑后补一次 + 链尾再补一次 = 3；排了两条链会多出第四趟
+    expect(settled).toBe(3);
+    expect(h.deps.sessionRecoveryChains.size, "收尾后不该有链挂着").toBe(0);
+    expect(h.deps.planPumps.size).toBe(0);
+  });
+
+  it("再被挡住就收手：不排第二次，等真正的触发源", async () => {
+    const host = makeHost();
+    const blue = host.agents.create({ name: "小蓝" }).id;
+    const zhou = host.agents.create({ name: "小周" }).id;
+    const session = host.sessions.create({ agentId: blue, participantIds: [zhou] });
+    const running = new Map<string, AbortController>();
+    // 补跑结束那一瞬间用户抢先发了消息：会话立刻又被另一轮占住
+    const resident = new AbortController();
+    // 只数"被挡"那种原因：清红字（null）与它无关，混在一起会数错
+    const writes: string[] = [];
+    const scene = await busyByPlanPump({
+      host,
+      sessionId: session.id,
+      blockedAgentId: blue,
+      responderId: zhou,
+      onTurnEnd: () => running.set(session.id, resident),
+      extra: {
+        running,
+        approvals: {
+          ...host.approvals,
+          setResumeError: (id, reason) => {
+            if (reason !== null) writes.push(reason);
+            host.approvals.setResumeError(id, reason);
+          },
+        },
+      },
+    });
+    const { h, blocked } = scene;
+
+    h.recovery.recoverApprovedCheckpoints(session.id);
+    await until(() => host.approvals.get(blocked.approvalId)?.resumeError !== null, "写下第一次被挡的原因");
+    scene.release();
+    await until(() => writes.length === 2, "后续链又被挡住、写下第二次原因");
+    await until(() => h.deps.sessionRecoveryChains.size === 0 && h.deps.planPumps.size === 0, "全部收尾");
+    const settled = scene.pumpStarts();
+    await sleep(30);
+
+    expect(scene.pumpStarts(), "被挡回来就收手：不再排新的补跑").toBe(settled);
+    expect(settled, "多一趟补跑就说明它在自我循环").toBe(2);
+    expect(writes, "两次被挡各写一次，不会反复刷同一句").toHaveLength(2);
+    expect(h.resumeCalls.map((call) => call.row.approvalId), "会话还占着，断点一条都不许跑").toEqual([
+      scene.starterApprovalId,
+    ]);
+    expect(h.deps.sessionRecoveryChains.size).toBe(0);
+
+    // 真正的触发源：那一轮收尾时发消息路由的 finally 会再扫一次（app.ts）
+    h.deps.running.delete(session.id);
+    h.recovery.recoverApprovedCheckpoints(session.id);
+    await until(() => h.resumeCalls.length === 2, "收尾再触发就补上");
+    expect(h.resumeCalls.at(-1)?.row.approvalId).toBe(blocked.approvalId);
   });
 });

@@ -423,7 +423,11 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
     const inflight = planPumps.get(sessionId);
     // 已经在补了：返回同一趟，调用方可以 await 到它真跑完
     if (inflight !== undefined) return inflight;
-    const run = (async () => {
+    /** 这一趟真正补完的计划数：>0 才说明会话确实被它占过（见 finally 里的交接） */
+    let ranPlans = 0;
+    /** 补跑自己炸了（异常没落到计划的终态上） */
+    let broke = false;
+    const body = (async () => {
       let rows: TurnPlanRow[];
       try {
         rows = turnPlans.listRunningBySession(sessionId);
@@ -438,9 +442,31 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
         // 又忙了（用户抢先发了一条消息）：留给那一轮的收尾再触发，别抢同一条消息流
         if (running.has(sessionId)) return;
         await resumeTurnPlan(plan);
+        ranPlans += 1;
       }
-    })().finally(() => {
+    })().catch((error: unknown) => {
+      // 补跑还没把这份计划落到终态就抛出来了：那不是"跑完释放会话"，
+      // 交接过去只会把同一处异常再走一遍，排几次炸几次
+      broke = true;
+      throw error;
+    });
+    const run = body.finally(() => {
       if (planPumps.get(sessionId) === run) planPumps.delete(sessionId);
+      if (broke || ranPlans === 0) return;
+      /**
+       * 这一趟占过会话 → 期间被"会话忙"挡回来的断点现在能续了，把恢复链再排一次。
+       *
+       * 不排的话，那些断点只落下一句"等它结束后会自动重试"，而"自动重试"的触发方
+       * 只写在发消息 / 重新生成路由的 finally 里（app.ts 那两处 recoverApprovedCheckpoints）：
+       * 补跑不是回合，它没有那个 finally，于是被挡住的审批要等用户下一条消息或者下次重启。
+       *
+       * 不会叠出第二条链：recoverSession 本来就按会话排队，链在排/在跑时只是续在它后面，
+       * 同一会话永远只有一条链。也排不成死循环：只有"这一趟真的补完过一份计划"才排，
+       * 而 resumeTurnPlan 无论成功、失败还是跳过，都会把那份计划从 running 里拿走
+       * （markCompleted 齐了即 done，否则 markFailed），能触发交接的计划数是有限的；
+       * 交接出来的那一趟若又被忙挡住，它自己那次补跑没跑过计划，就到此为止。
+       */
+      void recoverSession(sessionId);
     });
     planPumps.set(sessionId, run);
     return run;
@@ -512,7 +538,9 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
       if (blocker === "busy") {
         /**
          * 会话被**外部**回合占着（用户抢先发了消息、或另一次续跑正在跑）。
-         * 这里不能空转等：那一轮的 finally 会再触发一次恢复（recoverApprovedCheckpoints）。
+         * 这里不能空转等：占住会话的那件事收尾时会再触发一次恢复——用户回合走发消息 /
+         * 重新生成路由的 finally（app.ts 那两处 recoverApprovedCheckpoints），
+         * 计划补跑走 pumpTurnPlans 收尾那次交接（补跑不是回合，没有那个 finally）。
          * 文案也要说实话——现在是"等它结束就自动重试"，而不是要用户再重启一次。
          *
          * 走 continue 而不是 return，两件事：
@@ -524,7 +552,7 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
          *    是这里的出口约定，不该因为一个分支就破掉。
          *
          * continue 不会让同一条断点空转：这一趟就是对一份快照的**一次**遍历，走完就结束。
-         * 真正的重试仍然由"那一轮收尾再触发恢复"或下次启动完成。
+         * 真正的重试仍然由"占住会话的那件事收尾再触发恢复"或下次启动完成。
          */
         approvals.setResumeError(
           row.approvalId,
