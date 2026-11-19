@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MODEL_PRICE, DEFAULT_PRICE_TABLE, UsageResponse } from "@hibot/protocol";
+import { DEFAULT_MODEL_PRICE, DEFAULT_PRICE_TABLE, Problem, UsageResponse } from "@hibot/protocol";
 import { auth, createSession, makeHost, scriptedProvider, textEvents, toolCallEvents } from "./helpers.js";
-import { estimateCost, localDayKey, priceFor, summarizeUsage } from "../src/usage.js";
+import {
+  UNKNOWN_PROVIDER_LABEL,
+  estimateCost,
+  localDayKey,
+  priceFor,
+  summarizeUsage,
+} from "../src/usage.js";
 
 /** 固定时刻：2026-03-05 10:00 本地时间。按天分组的用例不能依赖"今天是几号" */
 const DAY = new Date(2026, 2, 5, 10, 0, 0).getTime();
@@ -227,4 +233,269 @@ describe("用量接口", () => {
     },
     30_000,
   );
+});
+
+/** 一个带会话的宿主。会话只是用量的外键，这批用例不需要真聊一句 */
+async function usageHost() {
+  const host = makeHost();
+  const sessionId = await createSession(host.app);
+  return { ...host, sessionId };
+}
+
+/** 打一次 /v1/usage 并按协议解析：解析失败本身就是断言（字段漏接会在这里炸） */
+const readUsage = async (app: ReturnType<typeof makeHost>["app"], query = "") =>
+  UsageResponse.parse(await (await app.request("/v1/usage" + query, { headers: auth })).json());
+
+/**
+ * 「按网关」的接口层测试。
+ *
+ * 分组算术在 usage.ts 的纯函数里，仓储的 SQL 也有自己的用例；这里守住的是**接线**：
+ * 一条请求回来以后，groups / byProvider / total 三处说的是不是同一批行、同一个口径。
+ * 这类错（字段漏接、过滤只接了一半、名字查错表）纯函数与仓储都照不出来，
+ * 却正好是用户一眼看到的那种「两张表对不上」。
+ *
+ * 只用 /v1/usage 与仓储造数据，不跑对话：对话那条路径已经有别的用例盯着。
+ */
+describe("用量接口：按网关", () => {
+  it("不带 groupBy 时也回 byProvider，且分组口径还是按天（只加字段，不改语义）", async () => {
+    const { app, db, usage, sessionId } = await usageHost();
+    try {
+      const base = { sessionId, agentId: "default", completionTokens: 0 };
+      usage.record({ ...base, providerId: "p-a", model: "gpt-4o", promptTokens: 1_000_000 });
+      usage.record({ ...base, providerId: "p-b", model: "gpt-4o-mini", promptTokens: 1_000_000 });
+
+      const body = await readUsage(app);
+
+      // 缺省还是 day：byProvider 是"顺手多给一份"，不是把默认口径换掉
+      expect(body.groupBy).toBe("day");
+      // 按天那一列没有变：同一天只有一行，key 就是日期本身（label 也还是日期原文）
+      expect(body.groups).toHaveLength(1);
+      expect(body.groups[0]?.key).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(body.groups[0]?.label).toBe(body.groups[0]?.key);
+
+      // 但 byProvider 一定在，而且就是这一遍查到的那些用量（两边各 100 万输入）
+      expect(body.byProvider).toHaveLength(2);
+      expect(body.byProvider.reduce((sum, g) => sum + g.totalTokens, 0)).toBe(body.total.totalTokens);
+      expect(body.total.totalTokens).toBe(2_000_000);
+      // 钱多的在前：gpt-4o 2.50 美元，gpt-4o-mini 0.15 美元
+      expect(body.byProvider.map((g) => g.providerId)).toEqual(["p-a", "p-b"]);
+      expect(body.byProvider.map((g) => g.costUsd)).toEqual([2.5, 0.15]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("groupBy=provider：groups 与 byProvider 顺序、金额逐个对齐（金额降序）", async () => {
+    const { app, db, usage, sessionId } = await usageHost();
+    try {
+      const base = { sessionId, agentId: "default", completionTokens: 0 };
+      usage.record({ ...base, providerId: "p-a", model: "gpt-4o", promptTokens: 1_000_000 }); // $2.50
+      usage.record({ ...base, providerId: "p-b", model: "gpt-4o-mini", promptTokens: 1_000_000 }); // $0.15
+      usage.record({ ...base, providerId: "p-c", model: "gpt-4o", promptTokens: 500_000 }); // $1.25
+
+      const body = await readUsage(app, "?groupBy=provider");
+
+      expect(body.groupBy).toBe("provider");
+      // 金额降序：用户打开这一块问的是"谁最贵"
+      expect(body.byProvider.map((g) => g.providerId)).toEqual(["p-a", "p-c", "p-b"]);
+      expect(body.byProvider.map((g) => g.costUsd)).toEqual([2.5, 1.25, 0.15]);
+
+      // groups 是 byProvider 的镜像：同一次请求里两张表不能各排各的、各算各的
+      expect(body.groups).toHaveLength(body.byProvider.length);
+      body.groups.forEach((group, index) => {
+        const provider = body.byProvider[index];
+        expect(provider).toBeDefined();
+        expect(group.key).toBe(provider?.providerId);
+        expect(group.label).toBe(provider?.providerName);
+        expect(group.promptTokens).toBe(provider?.promptTokens);
+        expect(group.completionTokens).toBe(provider?.completionTokens);
+        expect(group.totalTokens).toBe(provider?.totalTokens);
+        expect(group.costUsd).toBe(provider?.costUsd);
+      });
+
+      // 这一组没有未知价的模型，两条口径必须对得上：分组之和 = 页头总数
+      expect(body.byProvider.reduce((sum, g) => sum + g.totalTokens, 0)).toBe(body.total.totalTokens);
+      expect(body.byProvider.reduce((sum, g) => sum + g.costUsd, 0)).toBeCloseTo(body.total.costUsd, 5);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("groupBy 写坏值 → 400 VALIDATION_FAILED：悄悄退回默认值会给出一个错的分组", async () => {
+    const { app, db } = await usageHost();
+    try {
+      // 大小写、多余空格也算坏值：枚举就是枚举，猜用户想要什么只会让同一串 URL 时好时坏
+      for (const bad of ["color", "PROVIDER", "provider "]) {
+        const res = await app.request("/v1/usage?groupBy=" + encodeURIComponent(bad), { headers: auth });
+        expect(res.status).toBe(400);
+        const problem = Problem.parse(await res.json());
+        expect(problem.code).toBe("VALIDATION_FAILED");
+        expect(problem.status).toBe(400);
+        expect(problem.retryable).toBe(false);
+        // detail 要说出错的是哪个参数，否则用户只能去猜
+        expect(problem.detail).toContain("groupBy");
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  it("价表里没有的模型：该组 estimated=false、costUsd=0，量再大也沉到最后", async () => {
+    const { app, db, usage, sessionId } = await usageHost();
+    try {
+      const base = { sessionId, agentId: "default", completionTokens: 0 };
+      // 已知价，但量很小（$0.25）：它是唯一能给准数的
+      usage.record({ ...base, providerId: "p-known", model: "gpt-4o", promptTokens: 100_000 });
+      // 未知价，量是上面的 60 倍：按默认档猜出来的"确定金额"不许拿来比大小
+      for (let i = 0; i < 3; i += 1) {
+        usage.record({
+          ...base,
+          providerId: "p-unknown",
+          model: "self-hosted-llama-3-70b",
+          promptTokens: 5_000_000,
+        });
+      }
+
+      const body = await readUsage(app);
+      const known = body.byProvider.find((g) => g.providerId === "p-known");
+      const unknown = body.byProvider.find((g) => g.providerId === "p-unknown");
+
+      expect(known?.estimated).toBe(true);
+      expect(known?.costUsd).toBe(0.25);
+      expect(unknown?.estimated).toBe(false);
+      // 不给数而不是给 0：0 会被读成"这家免费"，界面据此写「≈ 未知」
+      expect(unknown?.costUsd).toBe(0);
+      expect(unknown?.totalTokens).toBe(15_000_000);
+      expect(unknown?.requests).toBe(3);
+
+      // 沉的依据是"能不能比"，不是量：未知价那组大 60 倍仍然在最后
+      expect(body.byProvider.map((g) => g.providerId)).toEqual(["p-known", "p-unknown"]);
+
+      // 已知的口径差异，先钉住现状：页头 total 把未知价模型按默认中档价算了进去，
+      // byProvider 那一行却是 0 —— 所以有未知价模型时"各组之和"对不上页头总数
+      const guessed = estimateCost({
+        model: "self-hosted-llama-3-70b",
+        promptTokens: 15_000_000,
+        completionTokens: 0,
+      });
+      expect(body.total.costUsd).toBeCloseTo(0.25 + guessed, 5);
+      expect(body.byProvider.reduce((sum, g) => sum + g.costUsd, 0)).toBeCloseTo(0.25, 5);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("三种特殊来源各有各的说法：未记录 / 升级前未区分 / 已删除，且都不编造 id", async () => {
+    const { app, db, usage, sessionId, model } = await usageHost();
+    try {
+      // 真在配置里的网关：名字必须来自配置。少了这一行，"已删除的网关"兜底怎么写都能过
+      const registered = model.createProvider({
+        name: "自建网关",
+        baseURL: "http://127.0.0.1:9/v1",
+        model: "gpt-4o",
+        apiKey: "test-key",
+      });
+      const base = { sessionId, agentId: "default", model: "gpt-4o-mini", completionTokens: 0 };
+      usage.record({ ...base, providerId: registered.id, promptTokens: 400_000 });
+      usage.record({ ...base, providerId: null, promptTokens: 300_000 });
+      usage.record({ ...base, providerId: "gateway", promptTokens: 200_000 });
+      usage.record({ ...base, providerId: "0b0f-已删掉的网关", promptTokens: 100_000 });
+
+      const body = await readUsage(app);
+      const nameOf = new Map(body.byProvider.map((g) => [g.providerId, g.providerName]));
+
+      expect(nameOf.get(registered.id)).toBe("自建网关");
+      // 早期没有 provider_id 的行：不编一个网关名出来
+      expect(UNKNOWN_PROVIDER_LABEL).toBe("未记录网关");
+      expect(nameOf.get(null)).toBe("未记录网关");
+      // 这一版之前 provider_id 写死成 "gateway"：不是被删了，是那会儿还没区分
+      expect(nameOf.get("gateway")).toBe("升级前未区分");
+      // 真删掉的网关：给一句人话，不甩一串 uuid
+      expect(nameOf.get("0b0f-已删掉的网关")).toBe("已删除的网关");
+
+      // 四行而不是一行：来源不同的钱不能合并成"某个网关"
+      expect(body.byProvider).toHaveLength(4);
+      // id 原样保留：null 不变 "unknown"，"gateway" 不被改写成某个真网关
+      expect(body.byProvider.find((g) => g.providerName === "升级前未区分")?.providerId).toBe("gateway");
+      expect(body.byProvider.find((g) => g.providerName === "未记录网关")?.providerId).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("同一个网关跑过两个模型：仍是一行（代表模型 = 用量大的那个），钱按两档单价分别折算后相加", async () => {
+    const { app, db, usage, sessionId } = await usageHost();
+    try {
+      const base = { sessionId, agentId: "default", providerId: "p-mixed", completionTokens: 0 };
+      usage.record({ ...base, model: "gpt-4o", promptTokens: 1_000_000 });
+      usage.record({ ...base, model: "gpt-4o", promptTokens: 1_000_000 });
+      usage.record({ ...base, model: "gpt-4o-mini", promptTokens: 200_000 });
+
+      const body = await readUsage(app, "?groupBy=provider");
+      const rows = body.byProvider.filter((g) => g.providerId === "p-mixed");
+
+      // 一个网关一行：用户问的是"这家网关花了多少"，拆成两行又得自己加
+      expect(rows).toHaveLength(1);
+      const merged = rows[0];
+      // model 只是代表：这一组里请求数最多的那个（2 轮 > 1 轮），不是全部
+      expect(merged?.model).toBe("gpt-4o");
+      expect(merged?.requests).toBe(3);
+      expect(merged?.totalTokens).toBe(2_200_000);
+      // 钱不能拿代表模型乘总量（2.2M × $2.5/1M = $5.50，会把 mini 那部分算贵一倍多）：
+      // gpt-4o 的 2M 按 $2.50/1M、mini 的 0.2M 按 $0.15/1M 分别折算再相加 = $5.03
+      expect(merged?.costUsd).toBe(5.03);
+      expect(merged?.estimated).toBe(true);
+      // 按网关这张表就是这一行：同一次请求里两张表不能一个合并一个不合并
+      expect(body.groups).toHaveLength(1);
+      expect(body.groups[0]?.key).toBe("p-mixed");
+      expect(body.groups[0]?.costUsd).toBe(5.03);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("同一个网关里混着未知价模型：整行不给金额，连已知价那部分也不显示", async () => {
+    const { app, db, usage, sessionId } = await usageHost();
+    try {
+      const base = { sessionId, agentId: "default", providerId: "p-partial", completionTokens: 0 };
+      usage.record({ ...base, model: "gpt-4o", promptTokens: 1_000_000 }); // 这 $2.50 本来是确定的
+      usage.record({ ...base, model: "definitely-not-in-price-table", promptTokens: 3_000_000 });
+
+      const body = await readUsage(app);
+      const partial = body.byProvider.find((g) => g.providerId === "p-partial");
+      // 组里只要有一个模型不知道单价，整行就只能说「≈ 未知」：给一个部分和会被当成全部
+      expect(partial?.estimated).toBe(false);
+      expect(partial?.costUsd).toBe(0);
+      expect(partial?.totalTokens).toBe(4_000_000);
+      // 页头总数是另一套口径（未知价按默认中档价计入），所以它不为 0
+      expect(body.total.costUsd).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("taskId 过滤对 byProvider 同样生效：别的任务那 900 万不会被算进来", async () => {
+    const { app, db, usage, sessionId } = await usageHost();
+    try {
+      const base = { sessionId, agentId: "default", model: "gpt-4o", completionTokens: 0 };
+      usage.record({ ...base, providerId: "p-task", promptTokens: 1_000_000, taskId: "task-1" });
+      usage.record({ ...base, providerId: "p-other", promptTokens: 9_000_000 });
+
+      // 不管分组口径是 day 还是 provider，byProvider 与 total 都得是同一批行
+      for (const query of ["?taskId=task-1", "?taskId=task-1&groupBy=provider"]) {
+        const body = await readUsage(app, query);
+        expect(body.byProvider.map((g) => g.providerId)).toEqual(["p-task"]);
+        expect(body.byProvider[0]?.totalTokens).toBe(1_000_000);
+        expect(body.total.totalTokens).toBe(1_000_000);
+        expect(body.groups.reduce((sum, g) => sum + g.totalTokens, 0)).toBe(1_000_000);
+      }
+
+      // 不带 taskId = 全部：那 900 万还在，说明上面少的是被过滤掉的，不是丢了
+      const all = await readUsage(app);
+      expect(all.byProvider).toHaveLength(2);
+      expect(all.total.totalTokens).toBe(10_000_000);
+    } finally {
+      db.close();
+    }
+  });
 });
