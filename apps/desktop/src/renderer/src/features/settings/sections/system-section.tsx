@@ -206,8 +206,15 @@ function exportFileName(extension: string, now = new Date()): string {
  *
  * 直接读 meta.counts：让用户在点确认之前就知道自己要把多少东西倒进来，
  * 而不是点完才发现是一份三天前的备份。
+ *
+ * 任务/步骤/产物三项上一轮只补在 importSummary（导入**之后**的回执）上，
+ * 于是一个带着几十条任务记录的包在确认框里看起来和"只有聊天记录"的包一模一样。
+ * 产物那一项为零时**不写**：它唯一的作用是提醒"这一包引用着机器上的文件，
+ * 换台机器路径可能对不上"，没有产物时这句话没有信息，只会让人以为漏导了什么。
+ *
+ * 导出只为了单测能直接调它（本目录的 spec）：这是纯函数，口径只该有一份。
  */
-function describeBundle(raw: unknown): { summary: string; error: string | null } {
+export function describeBundle(raw: unknown): { summary: string; error: string | null } {
   if (typeof raw !== "object" || raw === null) return { summary: "", error: "这个文件不是 HiBot 的导出包。" };
   const meta = (raw as { meta?: unknown }).meta;
   if (typeof meta !== "object" || meta === null) return { summary: "", error: "这个文件不是 HiBot 的导出包（没有 meta）。" };
@@ -217,8 +224,11 @@ function describeBundle(raw: unknown): { summary: string; error: string | null }
     const value = (counts as Record<string, unknown>)[key];
     return typeof value === "number" && Number.isFinite(value) ? value : 0;
   };
+  const artifacts = pick("taskArtifacts");
+  const artifactsLine = artifacts === 0 ? "" : `、${artifacts} 个产物`;
   return {
-    summary: `${pick("bots")} 个 Bot、${pick("sessions")} 个会话、${pick("messages")} 条消息`,
+    // 与 importSummary 同一套说法：用户在两处读到的是同一件事，措辞不该各变一套
+    summary: `${pick("bots")} 个 Bot、${pick("sessions")} 个会话、${pick("messages")} 条消息、${pick("taskRuns")} 条任务、${pick("taskSteps")} 步${artifactsLine}`,
     error: null,
   };
 }

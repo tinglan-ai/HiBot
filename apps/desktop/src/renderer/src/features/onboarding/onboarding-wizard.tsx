@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { AgentSummary, SessionSummary } from "@hibot/protocol";
 import { type HibotClient } from "../../lib/client.js";
 import { errorText } from "../../lib/error.js";
@@ -7,7 +7,7 @@ import { PERSONA_TEMPLATES, validateBotForm } from "../../lib/agents.js";
 import { AVATAR_PRESETS } from "../bots/avatar/presets.js";
 import { BotAvatar } from "../bots/components/bot-avatar.js";
 import { ModelNameField } from "../settings/components/model-name-field.js";
-import { ErrorState } from "../../components/feedback.js";
+import { DelayedSkeleton, ErrorState } from "../../components/feedback.js";
 import {
   DEFAULT_BOT_NAME,
   ONBOARDING_EXAMPLE,
@@ -84,7 +84,91 @@ export function OnboardingWizard({
    * 拿着旧时间戳去撞乐观并发校验，第二次保存必然 409。
    */
   const [botUpdatedAt, setBotUpdatedAt] = useState(bot?.updatedAt ?? 0);
+  /**
+   * 向导自己再读一次名单的兜底（第二步读不到同事时唯一的出路）。
+   *
+   * App 那份 agents 是主界面的列表，读失败时它是空数组，于是这里拿到的 bot 就是 null。
+   * 以前那只表现为一句"稍等一下再试"，用户只能关掉向导从第一步重走。
+   * 所以照群聊浮层（GroupCreateModal）的做法：要用的名单自己用 client 读一次，
+   * 读失败就有地方说"没读到"并给重试。名单仍然只有 App 一份真相——这里只是借读。
+   */
+  const [reloadedBot, setReloadedBot] = useState<AgentSummary | null>(null);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
+  const [agentsLoading, setAgentsLoading] = useState(false);
+  /**
+   * 已保存网关的 id：模型清单接口（GET /settings/providers/:id/models）只认宿主里
+   * **已保存**的地址与密钥，所以"获取模型列表"必须等网关真的存下去之后才能亮。
+   *
+   * 为什么再问一次 listProviders：保存接口（PUT /settings/model）回的是 ModelSettings，
+   * 里面没有 id——它是"默认网关"的老视图。真 id 只有列表里有，而向导保存的正是默认网关，
+   * 取 defaultProviderId 就是刚存下去那一条；为此去改协议不值得（接口不归这条支线改）。
+   */
+  const [providerId, setProviderId] = useState<string | null>(null);
   const step = draft.step;
+
+  // 名单优先用 App 那份（左栏与顶栏读的也是它），只有它读失败了才用向导自己读回来的这只
+  const effectiveBot = bot ?? reloadedBot;
+
+  /**
+   * 读一次同事名单。
+   *
+   * 抽成 callback 是为了让"走进第二步时的自动再试"与「重试」按钮走同一条路径：
+   * 两处各写一遍读法，迟早有一处忘了改（与群聊浮层的 loadMembers 同理）。
+   */
+  const loadBot = useCallback(async (): Promise<void> => {
+    setAgentsLoading(true);
+    setAgentsError(null);
+    try {
+      const list = await client.listAgents();
+      // 选哪一只与 App 的口径一致：之前配过就是那只，否则第一只（宿主保证默认 Bot 一直在）
+      const picked =
+        draft.botId === null
+          ? (list[0] ?? null)
+          : (list.find((a) => a.id === draft.botId) ?? list[0] ?? null);
+      if (picked === null) {
+        // 读成功但一只都没有：重试仍然有意义（宿主可能正在启动），所以照样留给用户那一条路
+        setAgentsError("宿主里现在还没有同事。点重试再看一次。");
+        return;
+      }
+      setReloadedBot(picked);
+      // 用刚读到的版本号做下一次保存的 CAS：留 0 会让每一次保存都撞 409
+      setBotUpdatedAt(picked.updatedAt);
+    } catch (error) {
+      setAgentsError(errorText(error));
+    } finally {
+      setAgentsLoading(false);
+    }
+  }, [client, draft.botId]);
+
+  // 走进第二步而名单还是空的，就自己读一次：等用户去点重试等于让他先撞一次墙
+  useEffect(() => {
+    if (step !== 2 || effectiveBot !== null) return;
+    void loadBot();
+  }, [step, effectiveBot, loadBot]);
+
+  /*
+   * 已配置才问 id：没保存过网关就还没有那条记录，问了也只能拿到 null。
+   * 保存成功后 draft.modelConfigured 变成 true，这个 effect 立刻再跑一次——
+   * 于是"保存完就能取列表"是真的，不依赖用户再走一步。
+   */
+  useEffect(() => {
+    if (!draft.modelConfigured) {
+      setProviderId(null);
+      return;
+    }
+    let alive = true;
+    void client
+      .listProviders()
+      .then((list) => {
+        if (alive) setProviderId(list.defaultProviderId);
+      })
+      .catch(() => {
+        // 拉不到 id 就保持灰着：清单只是填模型名时的辅助，不该把第一步弄成一片红
+      });
+    return () => {
+      alive = false;
+    };
+  }, [client, draft.modelConfigured]);
 
   const patch = useCallback(
     (fields: Partial<OnboardingDraft>) => onChange({ ...draft, ...fields }),
@@ -145,8 +229,9 @@ export function OnboardingWizard({
    * 不是"再多一只"。这也顺带避开了重名 409（用户填 HiBot 是最常见的选择）。
    */
   async function saveBot(): Promise<void> {
-    if (bot === null) {
-      setStatus({ text: "还没读到你的同事列表，稍等一下再试。", tone: "bad" });
+    // 走到这里按钮本该是灰的（没读到同事就保存不出去）；留着是为了让键盘/程序触发时也有一句人话
+    if (effectiveBot === null) {
+      setStatus({ text: "还没读到你的同事：点上面那条提示里的「重试」再拉一次。", tone: "bad" });
       return;
     }
     setBusy(true);
@@ -154,9 +239,9 @@ export function OnboardingWizard({
     try {
       const values = {
         name: draft.botName.trim() === "" ? DEFAULT_BOT_NAME : draft.botName,
-        emoji: bot.emoji,
+        emoji: effectiveBot.emoji,
         persona: draft.persona,
-        tier: bot.tier,
+        tier: effectiveBot.tier,
       };
       const result = validateBotForm(values);
       if (!result.ok) {
@@ -166,7 +251,7 @@ export function OnboardingWizard({
         });
         return;
       }
-      const updated = await client.updateAgent(bot.id, {
+      const updated = await client.updateAgent(effectiveBot.id, {
         name: result.payload.name,
         avatar: draft.avatar,
         // 人格清空也要发：PATCH 省略字段等于"不改"，用户删掉的那段就删不掉了
@@ -192,19 +277,19 @@ export function OnboardingWizard({
    * 不在向导里自己画一份回复——那是第二套消息渲染，迟早和主界面说不一样的话。
    */
   async function sendExample(): Promise<void> {
-    if (bot === null) {
+    if (effectiveBot === null) {
       setSendError("还没读到你的同事，先回上一步。");
       return;
     }
     setBusy(true);
     setSendError(null);
     try {
-      const session = await client.createSession(bot.id, "第一次聊天");
+      const session = await client.createSession(effectiveBot.id, "第一次聊天");
       await client.sendMessage(session.id, ONBOARDING_EXAMPLE, crypto.randomUUID());
       // 先把这个会话交给 App 载入，再由它收起向导：回复要出现在用户眼前。
       // agentId 由这里给而不是让 App 猜：第二步中途关掉应用再打开时 draft.botId 还是 null，
       // 那时 App 猜不出来，会把用户送回一个空对话。
-      onSent(bot.id, session);
+      onSent(effectiveBot.id, session);
     } catch (error) {
       setSendError(errorText(error));
     } finally {
@@ -269,8 +354,8 @@ export function OnboardingWizard({
 
             <ModelNameField
               client={client}
-              // 未保存的网关还没有 id：清单接口只能按已保存的配置拉
-              providerId={null}
+              // 保存过网关才有 id：清单接口只按宿主里**已保存**的那份地址与密钥去问
+              providerId={providerId}
               label="模型名"
               placeholder="例如 deepseek-v3.2"
               value={draft.model}
@@ -279,7 +364,16 @@ export function OnboardingWizard({
                 patch({ model: next });
               }}
               disabled={busy}
-              disabledHint="先测通连接，再获取模型列表"
+              disabledHint="保存网关之后才能取列表：点「测试连接」会先保存再测"
+              /*
+               * 灰着的按钮自己说不出原因，所以这里当面写清：保存之后就能取列表，
+               * 而模型名本来也可以手敲——不能让人以为"必须先有清单才能填"。
+               */
+              hint={
+                providerId === null
+                  ? "清单只是帮你选模型名：点「测试连接」会先保存网关，保存完这里就能取列表，模型名也可以直接敲。"
+                  : undefined
+              }
               testId="onboarding-model"
             />
 
@@ -369,6 +463,30 @@ export function OnboardingWizard({
             </h1>
             <p className="onboarding__hint">名字和人格随时能改。人格决定它怎么说话、负责什么。</p>
 
+            {/*
+              四态（M2）：名单"没读到"既不是"没有同事"，也不该只剩一句"稍等一下"。
+              读失败时用户最需要的是"再拉一次"——关掉向导从第一步重走，代价大得离谱。
+            */}
+            {effectiveBot === null ? (
+              agentsError === null ? (
+                <DelayedSkeleton lines={2} label="正在读取你的同事" testId="onboarding-agents-loading" />
+              ) : (
+                <>
+                  <ErrorState
+                    title="没读到你的同事"
+                    detail={agentsError}
+                    onRetry={() => void loadBot()}
+                    retrying={agentsLoading}
+                    testId="onboarding-agents-load-error"
+                    retryTestId="onboarding-agents-load-retry"
+                  />
+                  <span className="settings__hint" data-testid="onboarding-agents-load-hint">
+                    名字和人格可以先填着：重试读到同事之后，「下一步」就能点了。
+                  </span>
+                </>
+              )
+            ) : null}
+
             <label className="settings__field">
               <span className="settings__label">名字</span>
               <input
@@ -414,7 +532,7 @@ export function OnboardingWizard({
                 })}
               </div>
               <div className="onboarding__preview">
-                <BotAvatar agent={{ emoji: bot?.emoji ?? "🤖", avatar: draft.avatar }} size={40} />
+                <BotAvatar agent={{ emoji: effectiveBot?.emoji ?? "🤖", avatar: draft.avatar }} size={40} />
                 <span className="settings__hint">{draft.botName.trim() === "" ? DEFAULT_BOT_NAME : draft.botName}</span>
               </div>
             </div>
@@ -474,7 +592,9 @@ export function OnboardingWizard({
                 type="button"
                 className="btn"
                 onClick={() => void saveBot()}
-                disabled={busy}
+                // 没读到同事就没有可改的那一只：此时放行等于让用户点完什么都没发生
+                disabled={busy || effectiveBot === null}
+                title={effectiveBot === null ? "先重试读到你的同事，才能往下走。" : undefined}
                 data-testid="onboarding-create-bot"
               >
                 {busy ? "创建中…" : "下一步"}

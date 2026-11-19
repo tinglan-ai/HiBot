@@ -41,7 +41,8 @@ export function ModelNameField({
   maxLength?: number;
   /** 外部表单的校验红字（与"拉取失败"分开：一个是输入问题，一个是网关问题） */
   fieldError?: string | null;
-  hint?: string;
+  /** 字段下方那行补充说明；undefined = 不显示（调用方按处境决定要不要说，所以显式允许 undefined） */
+  hint?: string | undefined;
   /** 按钮为什么灰着；两个入口的原因不同（设置里是新网关还没保存） */
   disabledHint?: string;
   /**

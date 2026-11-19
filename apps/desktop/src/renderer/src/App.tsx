@@ -791,13 +791,20 @@ export function App(): React.JSX.Element {
   }, [onboarding]);
 
   /**
-   * 向导里配好的 Bot：换掉左栏里那一条。
+   * 向导里配好的 Bot：换掉左栏里那一条；列表里没有就补上。
    *
-   * 不追加新的一项——向导配的是宿主自带的默认 Bot（见 OnboardingWizard 的 bot 注释），
+   * 换而不是追加——向导配的是宿主自带的默认 Bot（见 OnboardingWizard 的 bot 注释），
    * 再追加一次会让左栏出现两只同 id 的条目。
+   * 但要容忍"列表里还没有它"：启动时 listAgents 失败过的话这里是空数组，而向导
+   * 第二步是自己重新读到名单才配好的。只换不补，等于把用户刚配好的同事藏起来——
+   * 第三步的 onSent 也就找不到那只 Bot，示例句发出去了却在界面上无处可看。
    */
   const replaceOnboardingBot = useCallback((agent: AgentSummary) => {
-    setAgents((list) => list.map((a) => (a.id === agent.id ? agent : a)));
+    setAgents((list) =>
+      list.some((a) => a.id === agent.id)
+        ? list.map((a) => (a.id === agent.id ? agent : a))
+        : [...list, agent],
+    );
   }, []);
 
   /** 走完向导：标记完成并进主界面 */
