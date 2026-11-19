@@ -650,6 +650,99 @@ function logQuit(reason: string): void {
   startupLog.stage("quit", { reason });
 }
 
+/**
+ * 首帧之后才做的启动收尾（《07-性能实测报告》§16）。
+ *
+ * 为什么要有这一批：启动那 400–500ms 里主进程在串行地做宿主启动、读偏好、协议注册、建托盘，
+ * 而窗口的第一帧要穿过这一段——§15.5 的对照实验里，主进程同步忙 300ms 就把 doc→FCP
+ * 从 288 顶到 460（+172）。下面这几件**对首帧没有任何贡献**，推到首帧之后，首帧就不必等它们。
+ *
+ * 什么**没**推后（推了会换来更糟的体验）：
+ * - `readUiFile`：窗口底色（白闪）、位置记忆、点 × 的行为都必须在 new BrowserWindow 之前定下来；
+ * - 深链的首条投递：必须赶在 did-finish-load 之前（见 deliverDeepLink）；
+ * - 宿主启动：渲染器要靠 host.origin/token 才连得上，那是"可交互"的前提。
+ *
+ * 时机怎么选：`ready-to-show` 是主进程能拿到的最晚的"已经画过一帧"信号（挂在
+ * DidFirstVisuallyNonEmptyPaint 上），比 did-finish-load 晚得多——后者在 defer 脚本跑完就发，
+ * 那时首帧还没画，把活挪过去等于没挪。实测它落在 FCP 前约 120–150ms（见 §16 的表）。
+ * 定时器只是兜底（见 scheduleDeferredStartup），不是主路径。
+ */
+let deferredStartupDone = false;
+
+/** 兜底时机：首帧信号永远不来时，这批工作最迟在这之后跑 */
+const DEFERRED_FALLBACK_MS = 2000;
+
+type DeferredReason = "first-paint" | "fallback-timer";
+
+function runDeferredStartup(reason: DeferredReason): void {
+  // 已经在退出就别再建托盘了：那会留下一个"幽灵图标"（见 will-quit 里为什么 destroy）
+  if (deferredStartupDone || isQuitting) return;
+  deferredStartupDone = true;
+  const started = Date.now();
+  // 这一行是给测量脚本的：证明这批工作确实落在首帧之后（e2e/lcp.spec.ts 的 procToDeferStartMs）
+  startupLog.stage("defer", { reason });
+
+  // 开机自启的实际状态要问系统（注册表）：只有设置面板和启动日志要它，晚读没有代价。
+  // 从 boot:uiPrefs 拆成自己一行，是因为它原本被夹在"建窗口之前"那条路径上。
+  startupLog.stage("autostart", { autostart: isAutostartEnabled() });
+
+  // 注册失败只在日志里留一行（见 registerDeepLinkProtocol），不影响启动。
+  // 显式 --register-protocol 已经在建窗口前同步做过一次，这里不再重复。
+  if (!headless && !shouldRegisterProtocol) registerDeepLinkProtocol();
+
+  // 托盘与无头模式互斥：跑测试的机器上不该堆一排图标。
+  // 创建失败 createTray 自己吞成 warn 返回 null，应用照常跑——只是关窗后没有回去的入口。
+  if (!headless) {
+    tray = createTray({
+      // 「打开 HiBot」= 有窗口就把最近那扇叫回来，一扇都没有才新建
+      open: () => {
+        showMostRecentWindow();
+      },
+      // 「新建窗口」：多窗口的第一条入口（另一条是渲染器的 Ctrl+Shift+N）
+      newWindow: () => {
+        createWindow();
+      },
+      newChat: () => {
+        const win = showMostRecentWindow();
+        // 渲染器只做"聚焦输入框"：真正新建会话要动会话树（App.tsx），不属于外壳职责
+        win?.webContents.send("hibot:focus-composer");
+      },
+      quit: () => {
+        // 不置位的话，下面这个 quit 会被 close 处理器拦成又一次 hide（见 isQuitting）
+        isQuitting = true;
+        app.quit();
+      },
+    });
+    startupLog.stage("tray", { ok: tray !== null });
+  }
+
+  startupLog.stage("deferDone", { ms: Date.now() - started });
+}
+
+/**
+ * 把 runDeferredStartup 挂到"首帧之后"，并留一条兜底。
+ *
+ * ready-to-show 不会在没画的情况下发（--hidden 自启、渲染器崩了、无头下产帧被压得很慢），
+ * 那时兜底定时器保证这批工作照样完成——托盘是"关窗之后唯一能找回应用"的东西，
+ * 不能因为首帧信号没来就永远不存在。
+ *
+ * ponytail: 这批活仍落在 FCP 之前约 120–150ms（ready-to-show 挂的是"首次非空绘制"，比 FCP 早），
+ * 那一刻主进程占用 12–13ms。再往后挪只能靠一段猜出来的延时，换回 5–7ms 首帧（噪声 ±20ms 以内），
+ * 不值；《07》§16 有数。
+ */
+function scheduleDeferredStartup(win: BrowserWindow | undefined): void {
+  if (win !== undefined && !win.isDestroyed()) {
+    win.once("ready-to-show", () => {
+      runDeferredStartup("first-paint");
+    });
+  }
+  const timer = setTimeout(() => {
+    runDeferredStartup("fallback-timer");
+  }, DEFERRED_FALLBACK_MS);
+  // 别让这个定时器把进程留活：退出时它多半还没到点，不该拖住退出
+  timer.unref();
+}
+
 // 单实例：第二次启动时激活已有窗口，而不是静默退出（AnyModelBot #71 的教训）
 const gotLock = app.requestSingleInstanceLock();
 startupLog.stage("singleInstance", { acquired: gotLock });
@@ -707,14 +800,18 @@ if (!gotLock) {
       theme: uiFile.theme,
       closeToTray: uiFile.closeToTray,
       rememberWindow: uiFile.rememberWindow,
-      autostart: isAutostartEnabled(),
     });
-    // 注册 hibot:// 是"锦上添花"：失败只在日志里留一行，不影响启动。
-    // 无头（E2E / 截图）时不注册——测试不该去改这台机器的注册表；
-    // --register-protocol 是例外：那不是测试替用户决定，是有人明确要求验一次注册。
-    if (!headless || shouldRegisterProtocol) registerDeepLinkProtocol();
+    /*
+     * --register-protocol：显式要求验一次注册时**不推后**。
+     * 这条路径的意义就是"有人手工跑一次、当场把结论写进日志与注册表"，把它挪到首帧之后
+     * 只会让这唯一的人工验证更难判读；它也不在正常启动路径上，省下的毫秒没人享受。
+     *
+     * 正常启动里的注册推到首帧之后（见 runDeferredStartup）：它只影响"从别处点链接进来"，
+     * 与本次启动的首帧无关。无头（E2E / 截图）时两条路径都不注册——测试不该改这台机器的注册表。
+     */
+    if (shouldRegisterProtocol) registerDeepLinkProtocol();
 
-    createWindow();
+    const firstWindow = createWindow();
     startupLog.stage("window");
 
     /*
@@ -725,30 +822,8 @@ if (!gotLock) {
     const coldStartTarget = pendingDeepLink ?? findDeepLink(process.argv);
     if (coldStartTarget !== null) deliverDeepLink(coldStartTarget);
 
-    // 托盘与无头模式互斥：跑测试的机器上不该堆一排图标
-    if (!headless) {
-      tray = createTray({
-        // 「打开 HiBot」= 有窗口就把最近那扇叫回来，一扇都没有才新建
-        open: () => {
-          showMostRecentWindow();
-        },
-        // 「新建窗口」：多窗口的第一条入口（另一条是渲染器的 Ctrl+Shift+N）
-        newWindow: () => {
-          createWindow();
-        },
-        newChat: () => {
-          const win = showMostRecentWindow();
-          // 渲染器只做"聚焦输入框"：真正新建会话要动会话树（App.tsx），不属于外壳职责
-          win?.webContents.send("hibot:focus-composer");
-        },
-        quit: () => {
-          // 不置位的话，下面这个 quit 会被 close 处理器拦成又一次 hide（见 isQuitting）
-          isQuitting = true;
-          app.quit();
-        },
-      });
-      startupLog.stage("tray", { ok: tray !== null });
-    }
+    // 托盘不再在这里建：它对首帧没有贡献，挪到首帧之后（见 runDeferredStartup）
+    scheduleDeferredStartup(firstWindow);
 
     app.on("activate", () => {
       showMostRecentWindow();

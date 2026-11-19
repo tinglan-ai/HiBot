@@ -284,6 +284,13 @@ interface BootSample {
   trace: TraceSummary | null;
   lcp: LcpSample | null;
   marks: Record<string, number>;
+  /**
+   * 首帧后收尾（托盘 / hibot:// 注册 / 开机自启状态）真的开始的那一刻。
+   * 《07》§16 的验收就是它必须**晚于 FCP**：早于 FCP 说明这批活没被推出去。
+   */
+  procToDeferStartMs: number | null;
+  /** 收尾结束时刻：与上面一格相减 = 这批工作自己花了多少 */
+  procToDeferDoneMs: number | null;
   /** 主进程启动日志各阶段（相对 boot:enter） */
   logStages: Record<string, number>;
 }
@@ -403,12 +410,14 @@ async function bootOnce(run: number): Promise<BootSample> {
       return value === undefined ? null : renderer.timeOrigin + value - procStart;
     };
     const fcp = renderer.paints["first-contentful-paint"] ?? renderer.paints["first-paint"];
+    /** 把某个 boot: 阶段换算到「相对进程创建」这个轴上（和 FCP/LCP 同一个零点） */
+    const stageAt = (name: string): number | null =>
+      stages.enterAt === null || logStages[name] === undefined ? null : round1(stages.enterAt + logStages[name]! - procStart);
     const sample: BootSample = {
       run,
-      procToShownMs:
-        stages.enterAt === null || logStages["shown"] === undefined
-          ? null
-          : stages.enterAt + logStages["shown"]! - procStart,
+      procToShownMs: stageAt("shown"),
+      procToDeferStartMs: stageAt("defer"),
+      procToDeferDoneMs: stageAt("deferDone"),
       skeletonAtDcl,
       lcpIsSkeleton: lcp !== null && lcp.className.includes("boot-skeleton"),
       skeletonGoneAtInteractive,
@@ -458,6 +467,7 @@ function report(label: string, samples: BootSample[]): void {
         " 可交互 " + String(sample.procToInteractiveMs) +
         " FCP " + String(sample.procToFcpMs) +
         " LCP " + String(sample.procToLcpMs) +
+        " 首帧后收尾 " + String(sample.procToDeferStartMs) + "–" + String(sample.procToDeferDoneMs) +
         "（骨架@DCL " + String(sample.skeletonAtDcl) + "；元素 " +
           (lcp === null ? "无" : lcp.tagName + "." + lcp.className + " " + String(lcp.size) + "px²") +
         "；可交互→可见 " + String(sample.interactiveToVisibleMs) +
@@ -496,6 +506,8 @@ test((REAL_WINDOW ? "真窗口" : "headless") + "首屏 LCP：3 次冷启动", a
   const docToFcp = samples
     .map((s) => (s.procToDocMs === null || s.procToFcpMs === null ? null : round1(s.procToFcpMs - s.procToDocMs)))
     .filter((v): v is number => v !== null);
+  const deferStart = samples.map((s) => s.procToDeferStartMs).filter((v): v is number => v !== null);
+  const deferDone = samples.map((s) => s.procToDeferDoneMs).filter((v): v is number => v !== null);
   const interactiveToVisible = samples.map((s) => s.interactiveToVisibleMs).filter((v): v is number => v !== null);
   const visibleToLcp = samples.map((s) => s.visibleToLcpMs).filter((v): v is number => v !== null);
   const interactiveToFcp = samples.map((s) => s.interactiveToFcpMs).filter((v): v is number => v !== null);
@@ -529,12 +541,34 @@ test((REAL_WINDOW ? "真窗口" : "headless") + "首屏 LCP：3 次冷启动", a
     },
     interactiveToVisibleMs: { values: interactiveToVisible.map(round1), median: interactiveToVisible.length === 0 ? null : round1(median(interactiveToVisible)) },
     visibleToLcpMs: { values: visibleToLcp.map(round1), median: visibleToLcp.length === 0 ? null : round1(median(visibleToLcp)) },
+    procToDeferStartMs: {
+      values: deferStart.map(round1),
+      median: deferStart.length === 0 ? null : round1(median(deferStart)),
+      note: "首帧后收尾（托盘/协议注册/自启状态）开始时刻：必须晚于 FCP（《07》§16）",
+    },
+    procToDeferDoneMs: {
+      values: deferDone.map(round1),
+      median: deferDone.length === 0 ? null : round1(median(deferDone)),
+      note: "收尾结束时刻；与上一格相减 = 这批工作自己的耗时",
+    },
     budgetMs: LCP_BUDGET_MS,
     withinBudget: lcp.length > 0 && Math.max(...lcp) <= LCP_BUDGET_MS,
   };
   saveResult(REAL_WINDOW ? "lcp-window" : "lcp-headless", summary);
   report("perf/lcp", samples);
   expect(samples.every((sample) => sample.skeletonGoneAtInteractive), "到可交互时首屏骨架还留在 DOM 里").toBe(true);
+  /*
+   * 「首帧后收尾」的最小检查（《07》§16）：托盘 / hibot:// 注册 / 自启状态被推到首帧之后，
+   * 靠的是 ready-to-show 加一条兜底定时器。两条都失效时它们会**静默不跑**——托盘没了，
+   * 用户关掉窗口就再也找不回应用，而没有任何界面会报错。所以这里要断言它真的发生过。
+   * 只在真窗口分支断言：无头下要等兜底定时器（2s），那时本用例可能已经在读日志了，会有竞态。
+   */
+  if (REAL_WINDOW) {
+    expect(
+      samples.every((sample) => sample.procToDeferStartMs !== null),
+      "首帧后收尾（托盘/协议注册/自启状态）没有发生：ready-to-show 与兜底定时器都失效了",
+    ).toBe(true);
+  }
   console.log(
     "[perf/lcp] 中位：窗口 show " + String(summary.procToShownMs.median) +
       "ms／窗口可见(isVisible 上界) " + String(summary.procToVisibleMs.median) +
