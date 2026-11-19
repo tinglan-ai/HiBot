@@ -715,12 +715,26 @@ test("重复副作用：命令类操作可能被执行两次（已知 at-least-o
       expect(readFileSync(counter, "utf8")).toBe("xx");
       const audit = sql<{ tool_name: string; outcome: string }>(home, "SELECT tool_name, outcome FROM tool_audit");
       expect(audit.map((row) => row.tool_name)).toEqual(["run_command"]);
-      // 收尾之后不许还有"未完成"的回复：恢复跑完了就该是完成态
-      const unfinished = sql<{ n: number }>(
-        home,
-        "SELECT COUNT(*) AS n FROM messages WHERE role = 'assistant' AND completed_at IS NULL",
-      );
-      expect(unfinished[0]?.n).toBe(0);
+      /*
+       * 收尾之后不许还有"未完成"的回复：恢复跑完了就该是完成态。
+       *
+       * 用 poll 而不是立即断言：断点被消费（`turn_journal` 清零）与消息写
+       * `completed_at` 是**两处独立写入**，中间有一个窗口。整跑时前面几条断言
+       * 恰好把时间挤掉就绿，机器忙一点就红——而红的信息（"还有 1 条未完成"）
+       * 看起来像"恢复没跑完"，其实只是读得太早。
+       *
+       * 60 秒还没更新才是真的缺陷（恢复路径没收尾），那时这条会明确超时。
+       */
+      await expect
+        .poll(
+          () =>
+            sql<{ n: number }>(
+              home,
+              "SELECT COUNT(*) AS n FROM messages WHERE role = 'assistant' AND completed_at IS NULL",
+            ).at(0)?.n ?? 1,
+          { timeout: 60_000, message: "恢复跑完之后应没有未完成的回复" },
+        )
+        .toBe(0);
       await session.app.close();
     }
   } finally {
