@@ -11,7 +11,20 @@ interface Created {
   handle: NotificationHandle & { click: () => void };
 }
 
-function makeDeps(background: () => boolean) {
+/**
+ * 判定时刻固定到中午。
+ *
+ * 通知策略默认"22:00–08:00 免打扰"，不钉时钟的话这份单测**白天全绿、夜里全红**——
+ * 而失败信息看起来像"通知根本没创建"，与真实原因（现在是免打扰窗口）毫无关系。
+ * E2E 那边上一轮已经钉过同一个坑，这里补上。
+ */
+const NOON = (): number => {
+  const at = new Date();
+  at.setHours(12, 0, 0, 0);
+  return at.getTime();
+};
+
+function makeDeps(background: () => boolean, now: () => number = NOON) {
   const created: Created[] = [];
   const activated: string[] = [];
   return {
@@ -19,6 +32,7 @@ function makeDeps(background: () => boolean) {
     activated,
     deps: {
       isBackground: background,
+      now,
       create: (title: string, options: { body: string; tag: string }): NotificationHandle => {
         const handle = {
           click: () => {},
@@ -40,6 +54,18 @@ const approval = (id: string) => ({ id, description: `想运行命令 ${id}` });
 describe("审批系统通知", () => {
   it("窗口在前台时不弹", () => {
     const { created, deps } = makeDeps(() => false);
+    createApprovalNotifier(deps).consider([approval("a1")]);
+    expect(created).toHaveLength(0);
+  });
+
+  it("免打扰窗口内不弹（22:00 之后）", () => {
+    // 把时刻造到 23:00：策略默认开免打扰，这时一条都不该弹
+    const late = (): number => {
+      const at = new Date();
+      at.setHours(23, 0, 0, 0);
+      return at.getTime();
+    };
+    const { created, deps } = makeDeps(() => true, late);
     createApprovalNotifier(deps).consider([approval("a1")]);
     expect(created).toHaveLength(0);
   });
