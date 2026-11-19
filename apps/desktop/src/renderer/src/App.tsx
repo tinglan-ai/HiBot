@@ -2742,7 +2742,7 @@ export function App(): React.JSX.Element {
       {groupOpen && currentAgent !== null ? (
         <PanelBoundary>
           <GroupCreate
-            agents={agents}
+            client={client}
             currentAgent={currentAgent}
             onClose={() => setGroupOpen(false)}
             onCreate={createGroup}

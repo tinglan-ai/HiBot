@@ -19,6 +19,7 @@ import { type HibotClient } from "../../../lib/client.js";
 import { formatLastActive } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+import { ErrorState } from "../../../components/feedback.js";
 import { AvatarPicker } from "../avatar/avatar-picker.js";
 import { ModelNameField } from "../../settings/components/model-name-field.js";
 import { PersonaEditor } from "./persona-editor.js";
@@ -100,8 +101,16 @@ export function BotFormModal({
   const [versions, setVersions] = useState<PersonaVersion[] | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
   const [restoringId, setRestoringId] = useState<number | null>(null);
-  // 网关列表：null = 还没拉到。拉不到就不显示这一格，比摆一个空下拉更少误导
+  // 网关列表：null = 还没拉到。空列表 = 一个网关都没配，两者不能混
   const [providers, setProviders] = useState<ProviderList | null>(null);
+  const [providersLoading, setProvidersLoading] = useState(true);
+  /**
+   * 没读到网关清单的原因。
+   *
+   * 以前这里是静默吞掉：网关选择器干脆不出现，模型清单按钮也灰着（提示"先选择网关"），
+   * 用户会以为"我没配网关"，而其实只是这次没读到——重试一下就有。
+   */
+  const [providersError, setProvidersError] = useState<string | null>(null);
   // 这个 Bot 用哪个网关；null = 跟随默认网关。不进 BotFormValues：那是"名字/头像/人格/档位"的校验域
   const [providerId, setProviderId] = useState<string | null>(editing?.providerId ?? null);
   // 覆盖网关的模型名；空 = 用网关自己的默认模型
@@ -180,21 +189,27 @@ export function BotFormModal({
     };
   }, [client]);
 
-  // 网关列表同样打开就拉：选网关是"这个同事用谁付钱"，不该先点开设置再回来
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const list = await client.listProviders();
-        if (!cancelled) setProviders(list);
-      } catch {
-        // 拉不到只是少一个选择器：其余字段照常能存，不打断用户
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+  /**
+   * 网关列表同样打开就拉：选网关是"这个同事用谁付钱"，不该先点开设置再回来。
+   *
+   * 失败不再静默：拉不到就把原因和重试摆出来，并且说清"仍然可以手填模型名"——
+   * 少了这一句，用户面对一个灰按钮只会以为这个应用不让他填。
+   */
+  const loadProviders = useCallback(async (): Promise<void> => {
+    setProvidersLoading(true);
+    setProvidersError(null);
+    try {
+      setProviders(await client.listProviders());
+    } catch (error) {
+      setProvidersError(errorText(error));
+    } finally {
+      setProvidersLoading(false);
+    }
   }, [client]);
+
+  useEffect(() => {
+    void loadProviders();
+  }, [loadProviders]);
 
   async function save(): Promise<void> {
     // 再校验一次拿载荷：按钮的 disabled 只是提示，不该是唯一防线
@@ -287,6 +302,18 @@ export function BotFormModal({
   const submitLabel = editing === null ? "创建" : "保存";
   // 没单独选网关 = 跟随默认网关：模型清单要问默认网关要，否则按钮永远灰着
   const modelProviderId = providerId ?? providers?.defaultProviderId ?? null;
+  /**
+   * 模型清单按钮灰着的原因。
+   *
+   * 三种完全不同的处境不该共用一句"先选择网关"：只有"没读到"点重试就能好，
+   * "一个都没配"则要用户去设置里加——说错了，用户就会去点一个帮不上忙的地方。
+   */
+  const gatewayHint =
+    providersError !== null
+      ? "没读到网关，先在上面点重试"
+      : providersLoading
+        ? "正在读取网关…"
+        : "还没有网关：可以先手填模型名，网关到「设置」里加";
 
   return (
     <div className="settings" data-testid="bot-backdrop" onClick={requestClose}>
@@ -388,8 +415,29 @@ export function BotFormModal({
           )}
         </div>
 
-        {/* 网关：多网关之后"这个同事用谁的钱"是它身份的一部分，和档位一样该在这儿选 */}
-        {providers === null || providers.providers.length === 0 ? null : (
+        {/*
+          网关：多网关之后"这个同事用谁的钱"是它身份的一部分，和档位一样该在这儿选。
+          四态：没读到（说清 + 重试）/ 正在读 / 一个都没配（不摆下拉，选了也是假的）/ 有内容。
+          没有网关时不摆一个只有"跟随默认网关"的下拉：那会让用户以为已经选好了。
+        */}
+        {providersError !== null ? (
+          <div className="settings__field">
+            <span className="settings__label">网关</span>
+            <ErrorState
+              title="没能读到网关"
+              detail={providersError}
+              onRetry={() => void loadProviders()}
+              retrying={providersLoading}
+              testId="bot-providers-error"
+              retryTestId="bot-providers-retry"
+            />
+            <span className="settings__hint">不耽误新建：模型名可以手填，网关回头在「设置」里补。</span>
+          </div>
+        ) : providers === null ? (
+          <p className="settings__hint" data-testid="bot-providers-loading">
+            正在读取网关…
+          </p>
+        ) : providers.providers.length === 0 ? null : (
           <label className="settings__field">
             <span className="settings__label">网关</span>
             <select
@@ -427,6 +475,7 @@ export function BotFormModal({
           disabled={busy}
           maxLength={200}
           testId="bot-model"
+          disabledHint={gatewayHint}
           showCapability
         />
 

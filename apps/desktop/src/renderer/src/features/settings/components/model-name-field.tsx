@@ -3,6 +3,7 @@ import type { ModelCapabilities, ProviderModels } from "@hibot/protocol";
 import { type HibotClient } from "../../../lib/client.js";
 import { errorText } from "../../../lib/error.js";
 import { formatModelCacheAge, modelCatalogLabel, modelOptions, probeProviderCapabilities } from "../../../lib/models.js";
+import { ErrorState } from "../../../components/feedback.js";
 
 /**
  * 模型名输入 + 「获取模型列表」。
@@ -153,6 +154,8 @@ export function ModelNameField({
           title={providerId === null ? disabledHint : "用已保存的地址和密钥向网关要模型清单"}
           data-testid={`${testId}-fetch`}
         >
+          {/* 拉失败时的"再点一次"由下面那条错误态给（它带自己的重试按钮），
+              这颗按钮保持"获取/刷新"的本义，免得同一格里出现两颗都叫「重试」的按钮 */}
           {busy ? "获取中…" : catalog === null ? "获取模型列表" : "刷新"}
         </button>
       </div>
@@ -161,11 +164,25 @@ export function ModelNameField({
           {modelCatalogLabel(catalog, Date.now())}
         </span>
       )}
+      {/*
+        拉清单失败用错误态（带重试）而不是一行红字：模型清单是"可选辅助"，
+        真正要区分的是"没读到网关的清单"与"这个网关就是没有清单"——
+        前者点了重试能好，后者不能说"没有模型"（那等于替网关下结论）。
+        清单没拉到时输入框一直可用，模型名照手填：那是用户此刻唯一的出路。
+      */}
       {loadError === null ? null : (
-        <span className="settings__error" data-testid={`${testId}-error`}>
-          {loadError}
-        </span>
+        <ErrorState
+          title={catalog === null ? "没读到模型清单" : "没能刷新模型清单"}
+          detail={loadError}
+          onRetry={() => void load(false)}
+          retrying={busy}
+          testId={`${testId}-load-error`}
+          retryTestId={`${testId}-load-retry`}
+        />
       )}
+      {loadError !== null && catalog === null ? (
+        <span className="settings__hint">不耽误填：模型名可以直接敲进去，填完照样能保存。</span>
+      ) : null}
       {showCapability ? (
         <>
           <div className="model-capability">

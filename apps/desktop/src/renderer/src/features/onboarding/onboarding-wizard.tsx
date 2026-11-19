@@ -343,8 +343,21 @@ export function OnboardingWizard({
                 下一步
               </button>
             </div>
-            <p className="onboarding__hint onboarding__hint--foot">
-              测通之后才能继续——省得你进去之后才发现聊不了。
+            {/*
+              "没配"与"没测通"的分界线（M2 四态）。
+
+              以前两种处境都只表现为「下一步」灰着：用户分不清是自己还没填，
+              还是填了但连不上——前者要去填，后者要改一处再测，动作完全不同。
+              所以这一行按处境换话，且明确说出"也可以先跳过"。
+            */}
+            <p className="onboarding__hint onboarding__hint--foot" data-testid="onboarding-test-hint">
+              {tested
+                ? "测通了。下一步去认识你的第一位同事。"
+                : status?.tone === "bad"
+                  ? "没测通：照上面那句提示改一下地址、模型名或密钥，再点一次测试。也可以先跳过，进主界面后在「设置」里接着配。"
+                  : canTest
+                    ? "测通之后才能继续——省得你进去之后才发现聊不了。"
+                    : "还没配：网关地址、模型名、API Key 三样填齐之后，「测试连接」才会亮。"}
             </p>
           </section>
         ) : null}
