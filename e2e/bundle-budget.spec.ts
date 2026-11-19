@@ -20,8 +20,14 @@ import { expect, test } from "@playwright/test";
 const RENDERER_OUT = resolve(process.cwd(), "apps/desktop/out/renderer");
 const INDEX_HTML = resolve(RENDERER_OUT, "index.html");
 
-/** 首屏预算：全部 js 合计 215KB gzip（解耦 zod 之前是 258.6KB） */
-const BUDGET_KB = 215;
+/**
+ * 首屏预算：全部 js 合计 **120KB gzip**。
+ *
+ * 这个数跟着两次真实的削减走：解耦 zod 之前 258.6KB → 之后 215.9KB →
+ * **打开 minify 之后 105.9KB**（那次降幅最大，也最荒唐：渲染器构建从来没压过）。
+ * 留 14KB 余量给"下一块界面"，但别再往上调——先看是不是又多带了什么进首屏。
+ */
+const BUDGET_KB = 120;
 
 /**
  * zod 特征串：渲染器的首屏里不该再出现它们。
@@ -45,7 +51,7 @@ function firstScreenScripts(html: string): string[] {
 }
 
 test.describe("首屏体积", () => {
-  test("index.html 引到的 js 合计 ≤ 215KB gzip，且不含 zod 特征", () => {
+  test("index.html 引到的 js 合计 ≤ 120KB gzip，且不含 zod 特征", () => {
     test.skip(!existsSync(INDEX_HTML), "没有构建产物：先在 apps/desktop 跑 npx electron-vite build");
 
     const html = readFileSync(INDEX_HTML, "utf8");

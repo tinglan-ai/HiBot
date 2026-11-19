@@ -19,6 +19,7 @@ export default defineConfig({
     root: resolve(__dirname, "src/renderer"),
     plugins: [react()],
     build: {
+      minify: "oxc",
       rollupOptions: { input: { index: resolve(__dirname, "src/renderer/index.html") } },
     },
   },
