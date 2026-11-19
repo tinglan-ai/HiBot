@@ -23,6 +23,7 @@ import {
   subscribeTheme,
 } from "../../../lib/theme.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
+import { ErrorState } from "../../../components/feedback.js";
 import { ModelNameField } from "./model-name-field.js";
 import { NotifySection } from "../sections/notify-section.js";
 import { PermissionSection } from "../sections/permission-section.js";
@@ -52,6 +53,12 @@ export function SettingsPanel({
 }): React.JSX.Element {
   // null = 还没拉到。空数组 = 一个网关都没有，两者不能混：还没拉到就说"没配过"是在说假话
   const [providers, setProviders] = useState<ProviderList | null>(null);
+  const [providersLoading, setProvidersLoading] = useState(true);
+  /**
+   * 读网关清单失败的原因。必须与"一个网关都没配"分开：
+   * 把失败画成空列表，用户会以为自己的网关被删了（这正是 M2 四态要防的假空态）。
+   */
+  const [providersError, setProvidersError] = useState<string | null>(null);
   // 在编辑哪一个网关；null = 正在新增。第一个网关保存后自动成为默认网关
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ModelFormValues & { name: string }>({
@@ -93,27 +100,38 @@ export function SettingsPanel({
     return list;
   }, [client]);
 
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
+  /**
+   * 读网关清单，失败单独记一条 `providersError`。
+   *
+   * 以前失败只写进底部状态行，`providers` 停在 null，网关那一段就永远显示
+   * 「正在读取网关…」——"没读到"被画成了"永远在读"，用户等再久也等不到重试按钮。
+   *
+   * selectDefault 由调用点决定：打开面板时选中默认网关（用户多半是来改它），
+   * 点重试时如果用户已经动过表单就不抢——异步返回的"切到默认网关"会把他刚敲的
+   * 名字/地址/密钥全抹掉。
+   */
+  const loadProviders = useCallback(
+    async (selectDefault: boolean): Promise<void> => {
+      setProvidersLoading(true);
+      setProvidersError(null);
       try {
-        const list = await client.listProviders();
-        if (cancelled) return;
-        setProviders(list);
-        // 打开时选中默认网关：用户多半是来改它，而不是来新建的。
-        // 一条都没有时不要碰表单：用户可能已经开始填第一个网关，异步返回的"重置成空"
-        // 会把他刚敲的名字/地址/密钥全部抹掉，保存按钮一直是灰的。
-        if (list.providers.length > 0) {
+        const list = await reloadProviders();
+        // 一条都没有时不要碰表单：用户可能已经开始填第一个网关
+        if (selectDefault && list.providers.length > 0) {
           editProvider(list.providers.find((p) => p.isDefault) ?? list.providers[0] ?? null);
         }
       } catch (error) {
-        if (!cancelled) setStatus({ text: errorText(error), tone: "bad" });
+        setProvidersError(errorText(error));
+      } finally {
+        setProvidersLoading(false);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [client, editProvider]);
+    },
+    [editProvider, reloadProviders],
+  );
+
+  useEffect(() => {
+    void loadProviders(true);
+  }, [loadProviders]);
 
   const check = validateModelForm({ baseURL: form.baseURL, model: form.model, apiKey: form.apiKey });
   const errors: ModelFormErrors = check.ok ? {} : check.errors;
@@ -235,8 +253,24 @@ export function SettingsPanel({
             </button>
           </div>
 
-          {providers === null ? (
-            <p className="settings__hint">正在读取网关…</p>
+          {/*
+            四态（M2）：没读到 / 正在读 / 真的一个都没有 / 有内容。
+            「没读到」必须排在最前面——它和「还没有网关」是两件事，
+            画成同一句会让用户以为自己的网关被删了。
+          */}
+          {providersError !== null ? (
+            <ErrorState
+              title="没能读到网关"
+              detail={providersError}
+              onRetry={() => void loadProviders(!dirty)}
+              retrying={providersLoading}
+              testId="settings-providers-error"
+              retryTestId="settings-providers-retry"
+            />
+          ) : providers === null ? (
+            <p className="settings__hint" data-testid="settings-providers-loading">
+              正在读取网关…
+            </p>
           ) : providers.providers.length === 0 ? (
             <p className="settings__hint">还没有网关。填一个地址和密钥，第一个会自动成为默认网关。</p>
           ) : (
