@@ -83,3 +83,50 @@ export const SessionMessagesResponse = z.object({
   oldestSeq: z.number().int().nullable(),
 });
 export type SessionMessagesResponse = z.infer<typeof SessionMessagesResponse>;
+
+/**
+ * 群聊摘要（M3）。
+ *
+ * 群聊聊了几十轮之后，"这个群聊了什么、定下了什么"没人说得出来。
+ * 摘要由模型生成、可手动刷新、落库复用：一个会话只留最新一份。
+ */
+export const GroupSummary = z.object({
+  sessionId: z.string(),
+  /** 一句话总述 */
+  text: z.string(),
+  /** 要点。降级（模型没按 JSON 回）时是空数组，界面上就只有那句话 */
+  points: z.array(z.string()),
+  /**
+   * 这份摘要覆盖到会话里的哪条消息（messages.seq）。
+   *
+   * 存 seq 而不是时间戳：同一毫秒落库的两条消息时间戳相同，比时间会漏判
+   * "之后还有几条新的"。
+   */
+  coveredSeq: z.number().int(),
+  /** 生成时间（epoch ms） */
+  createdAt: z.number().int(),
+  /** 生成用的模型名 */
+  model: z.string(),
+  /**
+   * true = 模型没按约定的 JSON 回，text 是它的原话、points 是空的。
+   *
+   * 这不是失败：用户至少能读到那段话，界面据此提一句"这次格式没对上"，
+   * 但绝不显示"摘要失败"——那等于把他本来读得到的东西也一起藏了。
+   */
+  degraded: z.boolean(),
+});
+export type GroupSummary = z.infer<typeof GroupSummary>;
+
+/**
+ * 摘要接口（GET 读 / POST 生成）共用的响应形状。
+ *
+ * staleCount 是宿主算好的"覆盖点之后还有几条消息"：界面自己数要再拉一次消息列表，
+ * 而这两个数必须出自同一次读取，否则会出现"摘要说已最新，旁边却提示还有 3 条"。
+ */
+export const GroupSummaryResponse = z.object({
+  /** 还没有摘要时为 null——"没总结过"是一个合法状态，不是 404 */
+  summary: GroupSummary.nullable(),
+  /** coveredSeq 之后的消息条数；没有摘要时为 0 */
+  staleCount: z.number().int(),
+});
+export type GroupSummaryResponse = z.infer<typeof GroupSummaryResponse>;

@@ -11,6 +11,7 @@ import type {
   CreateAgentInput,
   DomainEvent,
   GrantSummary,
+  GroupSummaryResponse,
   HealthResponse,
   ImportResult,
   ModelSettings,
@@ -147,6 +148,20 @@ export interface HibotClient {
   addParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
   /** 群聊请人退群；主 Bot 退不了，宿主会拒 */
   removeParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
+  /**
+   * 群聊摘要（M3）。
+   *
+   * 没有摘要时 summary 是 null，不是错误：「还没总结过」是一个合法状态。
+   * staleCount 是宿主算好的"覆盖点之后还有几条"，界面直接显示，不自己数。
+   */
+  getSessionSummary(sessionId: string): Promise<GroupSummaryResponse>;
+  /**
+   * 生成/更新摘要。**这是一次真实的模型调用**，只由用户点按钮触发。
+   *
+   * degraded=true 表示模型没按 JSON 回：text 是它的原话、points 为空。
+   * 那种情况不是失败，界面照常显示那句话。
+   */
+  generateSessionSummary(sessionId: string): Promise<GroupSummaryResponse>;
   /**
    * 历史消息一页（按 seq 升序）。
    *
@@ -613,6 +628,15 @@ export function createClient(origin: string, token: string): HibotClient {
         { method: "DELETE" },
       );
       return body.session;
+    },
+
+    getSessionSummary: async (sessionId) =>
+      await json<GroupSummaryResponse>(`/v1/sessions/${encodeURIComponent(sessionId)}/summary`),
+
+    async generateSessionSummary(sessionId) {
+      return await json<GroupSummaryResponse>(`/v1/sessions/${encodeURIComponent(sessionId)}/summary`, {
+        method: "POST",
+      });
     },
 
     async listMessages(sessionId, opts) {

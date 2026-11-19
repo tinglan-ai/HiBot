@@ -6,6 +6,7 @@ import {
   createApprovalsRepo,
   createAuditRepo,
   createGrantsRepo,
+  createGroupSummariesRepo,
   createJournalRepo,
   createMessagesRepo,
   createPersonaRepo,
@@ -26,6 +27,7 @@ import { createAvatarStore } from "./avatars.js";
 import { readGlobalTier } from "./config.js";
 import { planStuckToolRepairs, type StuckToolPart } from "./crash-safety.js";
 import { createEventBus } from "./events.js";
+import { createSummaryMockProvider } from "./group-summary.js";
 import { createLogger, type Logger } from "./logger.js";
 import { createModelCatalog } from "./model-catalog.js";
 import { createModelRuntime } from "./model-runtime.js";
@@ -223,6 +225,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const turnPlans = createTurnPlansRepo(db);
   // 用量台账：每轮回一条，用量页与任务详情都从这里读
   const usage = createUsageRepo(db);
+  // 群聊摘要：一个会话只留最新一份，跨重启复用（重复生成是覆盖）
+  const groupSummaries = createGroupSummariesRepo(db);
   const transfer = createTransferRepo(db);
   // 任务中心：上一个宿主的进程已经没了，它留下的 running 任务只能标 interrupted。
   // 不能保留 running：JobService 是内存的，新进程里根本没有那条命令。
@@ -308,6 +312,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     jobs,
     tasks,
     usage,
+    groupSummaries,
     transfer,
     ...(injected ? { provider: injected } : {}),
     defaultModel: options.defaultModel ?? "mock-model",
@@ -382,8 +387,12 @@ function providerFromEnv(): LlmProvider | undefined {
   const failOnce = raw.startsWith("fail_once:");
   const script = failOnce ? raw.slice("fail_once:".length) : raw;
   // "echo" 就是原来的回显 mock：E2E 里不调工具的那些用例用它
-  const base = script === "echo" ? createMockProvider() : createScriptedToolProvider(script);
-  const provider = failOnce ? createFailOnceProvider(base) : base;
+  // "summary" 在回显之外还认得出摘要请求（回固定 JSON）：群聊摘要的 E2E 要断言
+  // "模型给的一句话与要点真的画在面板上了"，而纯回显只能走到降级那条路
+  const base =
+    script === "echo" || script === "summary" ? createMockProvider() : createScriptedToolProvider(script);
+  const scripted = script === "summary" ? createSummaryMockProvider(base) : base;
+  const provider = failOnce ? createFailOnceProvider(scripted) : scripted;
   /**
    * 仅测试用的节流：mock 瞬间回完，"正在输入"只活几毫秒，E2E 根本抓不到。
    * 默认 0，生产路径完全不经过这里（没有 HIBOT_MOCK_SCRIPT 时连 mock 都不创建）。

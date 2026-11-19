@@ -109,3 +109,66 @@
   font-size: 11px;
 }
 
+
+/* ---------- 群聊摘要（「对话」面板里，只对群聊出现） ---------- */
+/*
+ * 摘要回答的是"这个群到底聊了什么、定下了什么"，和成员名单一样属于
+ * "这个群是什么"的元信息，所以与 .group-manage 挨在一起、用同一套边框与底色，
+ * 只是字号小一档：它该被扫一眼，不该把会话列表挤下去。
+ */
+.group-summary {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+/* 没有摘要时的那句引导：说清"这块是干什么的"，而不是留一片空白 */
+.group-summary__lead {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.group-summary__text {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.group-summary__points {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* 覆盖到哪、还有几条新的。它比要点更次要，所以更小更淡 */
+.group-summary__meta {
+  margin: 6px 0 0;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+/* 降级时的一句说明：格式没对上，但内容还在 */
+.group-summary__note {
+  margin: 6px 0 0;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+.group-summary__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+/* "会调用一次模型"：花钱的事得在按下去之前就看见 */
+.group-summary__cost {
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AgentSummary,
+  GroupSummary,
   SearchHit,
   SessionSummary,
 } from "@hibot/protocol";
@@ -51,6 +52,17 @@ function Snippet({ hit }: { hit: SearchHit }): React.JSX.Element {
   }
   if (at < chars.length) parts.push(chars.slice(at).join(""));
   return <span className="search-hit__snippet">{parts}</span>;
+}
+
+/**
+ * 「覆盖到 3 分钟前」。
+ *
+ * 复用左栏那套"多久之前"的口径（用户刚在别处见过同样的说法），只是"刚刚"时不加空格：
+ * 「覆盖到 刚刚」读起来像缺了字。
+ */
+function coveredAtLabel(createdAt: number, now: number): string {
+  const when = formatLastActive(createdAt, now);
+  return when === "刚刚" ? "覆盖到刚刚" : `覆盖到 ${when}`;
 }
 
 /**
@@ -294,6 +306,67 @@ export function SessionsPanel({
   const addable =
     currentGroup === null ? [] : agents.filter((a) => !currentGroup.participants.includes(a.id));
 
+  // ── 群摘要 ────────────────────────────────────────────────
+  /*
+   * 摘要属于"这个群是什么"的元信息，所以放在这里（成员胶囊下面），**不进消息流**：
+   * 消息流是对话内容，中间插一张卡片会让人以为那也是谁说的话。
+   */
+  const [summary, setSummary] = useState<GroupSummary | null>(null);
+  const [staleCount, setStaleCount] = useState(0);
+  /*
+   * 两个"忙"必须分开：读摘要是免费的，生成要花一次模型调用。
+   * 混成一个状态，打开面板时按钮就会闪一下"正在总结…"，用户以为钱已经花出去了。
+   */
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summarizing, setSummarizing] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const groupId = currentGroup?.id ?? null;
+
+  /**
+   * 换到另一个群才去读摘要。**打开面板不生成**：生成是一次真实模型调用，
+   * 不能让"翻一下对话列表"顺手花掉用户的钱。
+   */
+  useEffect(() => {
+    setSummary(null);
+    setStaleCount(0);
+    setSummaryError(null);
+    if (groupId === null) return;
+    // 关掉面板/换群之后回来的响应一律丢掉：否则切到 A 再切到 B，A 的摘要会盖上 B 的
+    let cancelled = false;
+    setSummaryLoading(true);
+    void (async () => {
+      try {
+        const res = await client.getSessionSummary(groupId);
+        if (cancelled) return;
+        setSummary(res.summary);
+        setStaleCount(res.staleCount);
+      } catch (err) {
+        if (!cancelled) setSummaryError(errorText(err));
+      } finally {
+        if (!cancelled) setSummaryLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, groupId]);
+
+  async function generateSummary(): Promise<void> {
+    if (groupId === null || summarizing) return;
+    setSummarizing(true);
+    setSummaryError(null);
+    try {
+      const res = await client.generateSessionSummary(groupId);
+      setSummary(res.summary);
+      setStaleCount(res.staleCount);
+    } catch (err) {
+      // 失败只说在这个块里：摘要挂了不该把整个「对话」面板变成错误态
+      setSummaryError(errorText(err));
+    } finally {
+      setSummarizing(false);
+    }
+  }
+
   /**
    * 自动群名里写着成员名单，成员一变它就过时了（顶栏写"群聊 · 小周、HiBot"，徽标却是 3）。
    *
@@ -475,6 +548,69 @@ export function SessionsPanel({
               </div>
             )}
           </div>
+        )}
+
+        {/*
+          群摘要：一句话 + 几条要点。"这个群聊了什么、定下了什么"——群聊几十轮之后
+          这是最该先看到的东西，所以放在成员胶囊下面、会话列表上面。
+          生成是一次真实模型调用，只由用户点按钮触发（打开面板不花钱）。
+        */}
+        {currentGroup === null ? null : (
+          <section className="group-summary" aria-label="群聊摘要" data-testid="group-summary">
+            {summary === null ? (
+              <p className="group-summary__lead" data-testid="group-summary-empty">
+                {summaryLoading ? "正在读取摘要…" : "一句话了解这个群聊了什么"}
+              </p>
+            ) : (
+              <>
+                <p className="group-summary__text" data-testid="group-summary-text">
+                  {summary.text}
+                </p>
+                {summary.points.length === 0 ? null : (
+                  <ul className="group-summary__points">
+                    {summary.points.map((point, index) => (
+                      <li key={`${index}-${point}`} data-testid="group-summary-point">
+                        {point}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {summary.degraded ? (
+                  <p className="group-summary__note" data-testid="group-summary-degraded">
+                    模型这次没按格式回，上面是它的原话。
+                  </p>
+                ) : null}
+                <p className="group-summary__meta" data-testid="group-summary-meta">
+                  {coveredAtLabel(summary.createdAt, now)} ·{" "}
+                  {staleCount > 0 ? `之后还有 ${staleCount} 条新的` : "已是最新"}
+                </p>
+              </>
+            )}
+            <div className="group-summary__actions">
+              {summary === null || staleCount > 0 || summary.degraded ? (
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() => void generateSummary()}
+                  disabled={summarizing || summaryLoading}
+                  data-testid="group-summary-generate"
+                >
+                  {summarizing ? "正在总结…" : summary === null ? "生成摘要" : "更新摘要"}
+                </button>
+              ) : null}
+              {/* 花钱这件事写在按钮旁边，不让用户点完才知道 */}
+              <span className="group-summary__cost">会调用一次模型</span>
+            </div>
+            {summaryError === null ? null : (
+              <div
+                className="settings__status settings__status--bad"
+                role="alert"
+                data-testid="group-summary-error"
+              >
+                {summaryError}
+              </div>
+            )}
+          </section>
         )}
 
         {notice === null ? null : (
