@@ -624,6 +624,33 @@ export function buildApp(options: BuildAppOptions): Hono {
     }
   }
 
+  /**
+   * 鉴权中间件必须注册在**所有路由之前**。
+   *
+   * Hono 按注册顺序匹配：路由先注册、处理器跑完就返回，中间件根本没机会执行。
+   * 之前这个中间件写在文件靠后处，于是"后面新加的路由"（任务步骤、预算、导出/导入）
+   * 全部成了免鉴权接口——实测无令牌就能 `GET /v1/export`（整库数据）、
+   * `PUT /v1/budget`（改花钱上限）。这不只是风格问题：宿主虽然只监听 127.0.0.1，
+   * 但同机的任何程序都能读走整个库、改掉预算。
+   *
+   * 现在它就在这，位置本身就是约定：**新路由只能往下加，不能往它上面加**。
+   */
+  app.use(`${API_PREFIX}/*`, async (c, next) => {
+    if (c.req.path === `${API_PREFIX}/health`) return next();
+    /**
+     * 头像读取是唯一豁免鉴权的 GET：<img src> 带不了 Authorization 头。
+     *
+     * 敢免鉴权的前提是 id 为 128px PNG 的 sha256（256 位，猜不出来），
+     * 接口只读、只返回图片，宿主又只监听 127.0.0.1；上传接口仍然要令牌。
+     * 这里显式放行而不是把整条 /v1/* 放开，避免以后新增 GET 时被顺手带出去。
+     */
+    if (c.req.method === "GET" && c.req.path.startsWith(`${API_PREFIX}/avatars/`)) return next();
+    if (c.req.header("authorization") !== `Bearer ${token}`) {
+      return c.json(makeProblem("UNAUTHORIZED", { detail: "缺少或错误的访问令牌。" }), 401);
+    }
+    return next();
+  });
+
   /*
    * 新批次路由挂在这里，而不是继续往下面那个三千行的文件里堆。
    *
@@ -942,22 +969,6 @@ export function buildApp(options: BuildAppOptions): Hono {
       agent === null || tierRank(agent.tier) >= tierRank(globalTier) ? globalTier : agent.tier;
     return { provider: resolved.provider, model: resolved.model, tier };
   }
-
-  app.use(`${API_PREFIX}/*`, async (c, next) => {
-    if (c.req.path === `${API_PREFIX}/health`) return next();
-    /**
-     * 头像读取是唯一豁免鉴权的 GET：<img src> 带不了 Authorization 头。
-     *
-     * 敢免鉴权的前提是 id 为 128px PNG 的 sha256（256 位，猜不出来），
-     * 接口只读、只返回图片，宿主又只监听 127.0.0.1；上传接口仍然要令牌。
-     * 这里显式放行而不是把整条 /v1/* 放开，避免以后新增 GET 时被顺手带出去。
-     */
-    if (c.req.method === "GET" && c.req.path.startsWith(`${API_PREFIX}/avatars/`)) return next();
-    if (c.req.header("authorization") !== `Bearer ${token}`) {
-      return c.json(makeProblem("UNAUTHORIZED", { detail: "缺少或错误的访问令牌。" }), 401);
-    }
-    return next();
-  });
 
   app.get(`${API_PREFIX}/health`, (c) =>
     c.json(

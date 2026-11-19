@@ -38,6 +38,39 @@ describe("鉴权", () => {
     });
     expect(res.status).toBe(401);
   });
+
+  /**
+   * 目录式守卫：**每一个**已注册的 /v1 路由都必须挡住无令牌请求。
+   *
+   * 为什么需要"目录式"而不是逐个写：问题的形状是"新加的路由挂错了位置"，
+   * 而 Hono 按注册顺序匹配——路由若注册在鉴权中间件之前，处理器跑完就返回，
+   * 中间件根本没机会执行。这在历史上真实发生过一次：任务步骤、预算、导出/导入
+   * 三组路由挂在了中间件之前，于是无令牌就能 `GET /v1/export`（整库数据）、
+   * `PUT /v1/budget`（改花钱上限）。
+   *
+   * 所以这里不枚举具体路径，而是**从 app.routes 里把所有 /v1 路由取出来**逐个打一遍：
+   * 以后谁再往中间件上面挂路由，这条会立刻红。健康检查与头像读取是两个已知豁免，
+   * 显式列出来而不是"跳过所有 GET"，免得将来多一条豁免没人发现。
+   */
+  it("无令牌访问任意 /v1 路由一律 401（健康检查与头像读除外）", async () => {
+    const { app } = makeHost();
+    const exempt = ["/v1/health"];
+    const routes = app.routes
+      .filter((r) => r.path.startsWith("/v1/"))
+      // 路由模板里的 :param 换成占位值，只验鉴权顺序，不验业务
+      .map((r) => ({ method: r.method, path: r.path.replace(/:[A-Za-z0-9_]+/g, "x") }));
+
+    expect(routes.length, "一条 /v1 路由都没取到，这个守卫就白写了").toBeGreaterThan(20);
+
+    const leaked: string[] = [];
+    for (const route of routes) {
+      if (exempt.includes(route.path)) continue;
+      if (route.path.startsWith("/v1/avatars/")) continue;
+      const res = await app.request(route.path, { method: route.method });
+      if (res.status !== 401) leaked.push(`${route.method} ${route.path} → ${res.status}`);
+    }
+    expect(leaked, "这些路由在鉴权中间件之前注册了（无令牌可访问）").toEqual([]);
+  });
 });
 
 describe("会话接口的输入校验", () => {
