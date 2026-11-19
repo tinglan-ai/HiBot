@@ -113,7 +113,15 @@ test("配好网关后，对话真的走网关（不再是 mock 回显）", async
   } finally {
     await app.close();
     await gateway.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+
+    } catch {
+
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+
+    }
   }
 });
 
@@ -173,6 +181,14 @@ test("重启后密钥还能解出来（safeStorage 真的加密落盘了，不�
   } finally {
     await first.close();
     await second.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+
+    } catch {
+
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+
+    }
   }
 });

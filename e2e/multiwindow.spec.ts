@@ -71,11 +71,19 @@ async function openApp(): Promise<Launched> {
       ...session,
       close: async () => {
         await session.close();
-        rmSync(home, { recursive: true, force: true });
+        try {
+          rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+        } catch {
+          // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+        }
       },
     };
   } catch (error) {
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
     throw error;
   }
 }
@@ -268,6 +276,10 @@ test("布局记忆按窗口槽位落盘：新窗口是 +32 级联，重启后第
       }
     }
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });

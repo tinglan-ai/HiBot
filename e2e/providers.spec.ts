@@ -143,6 +143,10 @@ test("配两个网关，Bot 各用各的；新增/测试/挑网关都在界面�
     await app.close();
     await gatewayA.close();
     await gatewayB.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });

@@ -9,7 +9,15 @@ import { electronArgs } from "./launch.js";
 /** Windows 上退出后文件句柄可能残留：收尾失败不该把已通过的用例判红 */
 function cleanup(home: string): void {
   try {
-    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+
+    } catch {
+
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+
+    }
   } catch {
     /* 交给系统清理 */
   }

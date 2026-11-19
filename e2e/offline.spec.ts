@@ -59,12 +59,20 @@ async function openApp(script = "echo"): Promise<Session> {
       },
       async close(): Promise<void> {
         await app.close();
-        rmSync(home, { recursive: true, force: true });
+        try {
+          rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+        } catch {
+          // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+        }
       },
     };
   } catch (error) {
     await app.close().catch(() => undefined);
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
     throw error;
   }
 }

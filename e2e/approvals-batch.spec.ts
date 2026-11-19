@@ -209,7 +209,11 @@ async function openGroupWithPendingDeletes(): Promise<GroupScene> {
   } catch (error) {
     await app.close().catch(() => {});
     await gateway.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
     throw error;
   }
 }
@@ -346,6 +350,10 @@ test("已处理能按结论筛：只剩拒绝那条，筛空说人话，重置�
   } finally {
     await app.close();
     await gateway.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });

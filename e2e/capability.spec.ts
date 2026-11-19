@@ -197,7 +197,11 @@ test("探测说这个模型不支持工具：Bot 设置写明「不支持工具�
     await app.close();
   } finally {
     await gateway.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });
 
@@ -235,7 +239,11 @@ test("探测说网关把流式降级了：徽标写「流式：不支持」，�
     await app.close();
   } finally {
     await gateway.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });
 
@@ -261,6 +269,10 @@ test("探测请求体里真的带了一个 tool，且只花 1 个 token", async 
     await app.close();
   } finally {
     await gateway.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });

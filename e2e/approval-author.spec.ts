@@ -224,7 +224,11 @@ async function openTwoBotGroup(): Promise<Scene> {
   } catch (error) {
     await app.close().catch(() => {});
     await gateway.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
     throw error;
   }
 }
@@ -332,6 +336,10 @@ test("协议注册：--print-protocol 打印出会注册成什么命令，且不
     // 注意：这条用例证明的是"打出来的命令对"，**不证明注册表真的被写了**。
     // 真实注册仍然只有手动路径，步骤见 docs-internal/30-工程/04-构建打包与发布.md
   } finally {
-    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });

@@ -55,7 +55,15 @@ test("发一条消息，收到流式回复", async () => {
     await expect(win.locator(".caret")).toHaveCount(0, { timeout: 20_000 });
   } finally {
     await app.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+
+    } catch {
+
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+
+    }
   }
 });
 
@@ -86,6 +94,14 @@ test("重启后历史消息还在（持久化验证）", async () => {
     });
     await second.close();
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    try {
+
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+
+    } catch {
+
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+
+    }
   }
 });

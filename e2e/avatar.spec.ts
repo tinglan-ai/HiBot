@@ -28,7 +28,15 @@ async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-avatar-"))) 
         await app.close();
         // Windows 上 Electron 刚退出时文件可能还被占着；收尾失败不该把已通过的用例判红
         try {
-          rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+          try {
+
+            rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+
+          } catch {
+
+            // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+
+          }
         } catch {
           /* 交给系统清理 */
         }
@@ -40,7 +48,15 @@ async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-avatar-"))) 
   } catch (error) {
     await app.close().catch(() => {});
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try {
+
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+
+      } catch {
+
+        // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+
+      }
     } catch {
       /* 交给系统清理 */
     }
@@ -81,7 +97,15 @@ test("12 个预设头像可选，保存后重启还在", async () => {
     }
   } finally {
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try {
+
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+
+      } catch {
+
+        // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+
+      }
     } catch {
       /* 交给系统清理 */
     }

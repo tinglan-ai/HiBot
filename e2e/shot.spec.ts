@@ -35,7 +35,11 @@ test("screenshot @shot", async () => {
     await win.screenshot({ path: resolve(__dirname, "../.tmp/chat-dark.png") });
   } finally {
     await app.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });
 
@@ -91,7 +95,11 @@ test("截图：归档确认与已归档 @shot", async () => {
     await win.screenshot({ path: resolve(__dirname, "../.tmp/archived-panel-dark.png") });
   } finally {
     await app.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });
 
@@ -128,7 +136,11 @@ test("截图：Bot 设置与人格历史 @shot", async () => {
     await win.screenshot({ path: resolve(__dirname, "../.tmp/bot-settings-dark.png") });
   } finally {
     await app.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });
 
@@ -173,7 +185,11 @@ test("截图：后台任务面板 @shot", async () => {
   } finally {
     await app.close();
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+      }
     } catch {
       /* 交给系统清理 */
     }
@@ -225,7 +241,11 @@ test("截图：对话面板 @shot", async () => {
   } finally {
     await app.close();
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+      }
     } catch {
       /* 交给系统清理 */
     }
@@ -269,7 +289,11 @@ test("截图：审批历史 @shot", async () => {
     await win.screenshot({ path: resolve(__dirname, "../.tmp/approvals-history-dark.png") });
   } finally {
     await app.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });
 test("截图：网关列表与群成员 @shot", async () => {
@@ -341,7 +365,11 @@ test("截图：网关列表与群成员 @shot", async () => {
   } finally {
     await app.close();
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+      }
     } catch {
       /* 交给系统清理 */
     }
@@ -418,7 +446,11 @@ test("截图：人格分项填写与 @ 联想 @shot", async () => {
     await win.screenshot({ path: resolve(__dirname, "../.tmp/mention-list-dark.png") });
   } finally {
     await app.close();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
   }
 });
 test("截图：头像与人格说话式 @shot", async () => {
@@ -450,7 +482,11 @@ test("截图：头像与人格说话式 @shot", async () => {
   } finally {
     await app.close();
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+      }
     } catch {
       /* 交给系统清理 */
     }
@@ -489,7 +525,11 @@ test("截图：群里正在输入 @shot", async () => {
   } finally {
     await app.close();
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+      }
     } catch {
       /* 交给系统清理 */
     }
@@ -532,7 +572,11 @@ test("截图：审批卡影响面与任务中心 @shot", async () => {
   } finally {
     await app.close();
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+      }
     } catch {
       /* 交给系统清理 */
     }
@@ -570,7 +614,11 @@ test("截图：快捷键速查浮层 @shot", async () => {
   } finally {
     await app.close();
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+      }
     } catch {
       /* 交给系统清理 */
     }
@@ -633,7 +681,11 @@ test("截图：命令面板与外观设置 @shot", async () => {
   } finally {
     await app.close();
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+      }
     } catch {
       /* 交给系统清理 */
     }
@@ -684,7 +736,11 @@ test("截图：改键面板与档位上限 @shot", async () => {
   } finally {
     await app.close();
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+      }
     } catch {
       /* 交给系统清理 */
     }
