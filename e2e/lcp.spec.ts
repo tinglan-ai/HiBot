@@ -291,6 +291,20 @@ interface BootSample {
   procToDeferStartMs: number | null;
   /** 收尾结束时刻：与上面一格相减 = 这批工作自己花了多少 */
   procToDeferDoneMs: number | null;
+  /**
+   * 宿主就绪时刻（boot:host 打点）。
+   *
+   * 《07》§18 量出来：启动段里除 Electron 自己之外的第二个大头就是它——渲染器要等这个
+   * 才能拿到 origin/token 发第一个请求。想"把窗口提到宿主前面"时，这一格是收益的上限。
+   */
+  procToHostReadyMs: number | null;
+  /**
+   * app ready → 宿主就绪的间隔。
+   *
+   * 今天是 startHost() 自身的耗时（47ms 上下，几乎全是开库 + 14 个迁移那一段同步代码）。
+   * **顺序一改这个数就不再等于 startHost**：窗口挪到宿主之前时，它包含开窗那几十毫秒。
+   */
+  readyToHostMs: number | null;
   /** 主进程启动日志各阶段（相对 boot:enter） */
   logStages: Record<string, number>;
 }
@@ -418,6 +432,11 @@ async function bootOnce(run: number): Promise<BootSample> {
       procToShownMs: stageAt("shown"),
       procToDeferStartMs: stageAt("defer"),
       procToDeferDoneMs: stageAt("deferDone"),
+      procToHostReadyMs: stageAt("host"),
+      readyToHostMs:
+        logStages.host === undefined || logStages.ready === undefined
+          ? null
+          : round1(logStages.host - logStages.ready),
       skeletonAtDcl,
       lcpIsSkeleton: lcp !== null && lcp.className.includes("boot-skeleton"),
       skeletonGoneAtInteractive,
@@ -467,6 +486,7 @@ function report(label: string, samples: BootSample[]): void {
         " 可交互 " + String(sample.procToInteractiveMs) +
         " FCP " + String(sample.procToFcpMs) +
         " LCP " + String(sample.procToLcpMs) +
+        " 宿主就绪 " + String(sample.procToHostReadyMs) + "（ready→host " + String(sample.readyToHostMs) + "）" +
         " 首帧后收尾 " + String(sample.procToDeferStartMs) + "–" + String(sample.procToDeferDoneMs) +
         "（骨架@DCL " + String(sample.skeletonAtDcl) + "；元素 " +
           (lcp === null ? "无" : lcp.tagName + "." + lcp.className + " " + String(lcp.size) + "px²") +
@@ -508,6 +528,8 @@ test((REAL_WINDOW ? "真窗口" : "headless") + "首屏 LCP：3 次冷启动", a
     .filter((v): v is number => v !== null);
   const deferStart = samples.map((s) => s.procToDeferStartMs).filter((v): v is number => v !== null);
   const deferDone = samples.map((s) => s.procToDeferDoneMs).filter((v): v is number => v !== null);
+  const hostReady = samples.map((s) => s.procToHostReadyMs).filter((v): v is number => v !== null);
+  const readyToHost = samples.map((s) => s.readyToHostMs).filter((v): v is number => v !== null);
   const interactiveToVisible = samples.map((s) => s.interactiveToVisibleMs).filter((v): v is number => v !== null);
   const visibleToLcp = samples.map((s) => s.visibleToLcpMs).filter((v): v is number => v !== null);
   const interactiveToFcp = samples.map((s) => s.interactiveToFcpMs).filter((v): v is number => v !== null);
@@ -534,6 +556,16 @@ test((REAL_WINDOW ? "真窗口" : "headless") + "首屏 LCP：3 次冷启动", a
     procToInteractiveMs: { values: interactive.map(round1), median: round1(median(interactive)) },
     procToFcpMs: { values: fcp.map(round1), median: fcp.length === 0 ? null : round1(median(fcp)) },
     procToDocMs: { values: doc.map(round1), median: doc.length === 0 ? null : round1(median(doc)) },
+    procToHostReadyMs: {
+      values: hostReady.map(round1),
+      median: hostReady.length === 0 ? null : round1(median(hostReady)),
+      note: "宿主就绪（boot:host）：渲染器拿到 origin/token 之前必须等它；「窗口提到宿主前面」的收益上限就是它与文档的先后",
+    },
+    readyToHostMs: {
+      values: readyToHost.map(round1),
+      median: readyToHost.length === 0 ? null : round1(median(readyToHost)),
+      note: "app ready → 宿主就绪；今天 ≈ startHost 自身耗时，窗口挪到宿主之前后它包含开窗那段",
+    },
     docToFcpMs: {
       values: docToFcp,
       median: docToFcp.length === 0 ? null : round1(median(docToFcp)),
@@ -575,7 +607,8 @@ test((REAL_WINDOW ? "真窗口" : "headless") + "首屏 LCP：3 次冷启动", a
       "ms／文档 " + String(summary.procToDocMs.median) +
       "ms／可交互 " + String(summary.procToInteractiveMs.median) +
       "ms／FCP " + String(summary.procToFcpMs.median) +
-      "ms／LCP " + String(summary.procToLcpMs.median) +
+      "ms／宿主就绪 " + String(summary.procToHostReadyMs.median) +
+      "ms（ready→host " + String(summary.readyToHostMs.median) + "ms）／LCP " + String(summary.procToLcpMs.median) +
       "ms（预算 " + String(LCP_BUDGET_MS) + "ms，最大 " + String(lcp.length === 0 ? null : round1(Math.max(...lcp))) + "ms）",
   );
   console.log(
