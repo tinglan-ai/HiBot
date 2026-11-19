@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
-import type { BudgetAction, BudgetSettings, BudgetStatus, UsageResponse } from "@hibot/protocol";
+import type {
+  BudgetAction,
+  BudgetSettings,
+  BudgetStatus,
+  UsageProviderGroup,
+  UsageResponse,
+} from "@hibot/protocol";
 // 值走 /pure 子路径：主入口带 zod，渲染器只要 import 一个值就会把 50KB 的 zod 拉进首屏
 import {
   USAGE_ESTIMATE_NOTE,
@@ -222,6 +228,15 @@ export function UsageSection({ client }: { client: HibotClient }): React.JSX.Ele
               ))}
             </ul>
           )}
+
+          <div className="usage__section-title usage__section-title--spaced">按网关</div>
+          {data.all.byProvider.length === 0 ? (
+            <p className="settings__hint" data-testid="usage-by-provider-empty">
+              还没有按网关的数据。
+            </p>
+          ) : (
+            <UsageProviderTable rows={data.all.byProvider} />
+          )}
         </>
       )}
 
@@ -337,6 +352,64 @@ export function UsageSection({ client }: { client: HibotClient }): React.JSX.Ele
         {USAGE_ESTIMATE_NOTE}
       </p>
     </section>
+  );
+}
+
+/**
+ * 「按网关」小表：网关 / 模型 / tokens / 估算金额 / 请求数。
+ *
+ * 单独做成一个纯组件（不碰 hooks、不碰 client）是为了能被直接渲染做单测：
+ * 这个仓库没有 jsdom，「价不知道时写 ≈ 未知」这条规则不该只靠真机 E2E 兜着。
+ *
+ * 行序照宿主给的来：排序（金额从多到少）是宿主的职责，界面再排一遍就成了两处口径。
+ */
+export function UsageProviderTable({ rows }: { rows: readonly UsageProviderGroup[] }): React.JSX.Element {
+  return (
+    <>
+      {/* 用真 <table>：五列里三列是数字，读屏要靠表头说明"这一列是金额" */}
+      <table className="usage__providers" data-testid="usage-by-provider" aria-label="按网关的用量">
+        <thead>
+          <tr>
+            <th scope="col">网关</th>
+            <th scope="col">模型</th>
+            <th scope="col">tokens</th>
+            <th scope="col">估算金额</th>
+            <th scope="col">请求</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr className="usage__provider" data-testid="usage-provider-row" key={row.providerId ?? "unknown"}>
+              <th scope="row" className="usage__provider-name" data-testid="usage-provider-name">
+                {row.providerName}
+              </th>
+              <td className="usage__provider-model" data-testid="usage-provider-model">
+                {row.model}
+              </td>
+              <td className="usage__provider-tokens" data-testid="usage-provider-tokens">
+                {formatUsageTokens(row.totalTokens)}
+              </td>
+              {/*
+                价不知道就写「≈ 未知」而不是 0：0 读起来是"这家免费"，而真相是
+                "我们不知道它多少钱"。量是真的、钱不敢估，这跟顶层的「估算」不是一回事。
+              */}
+              <td className="usage__provider-cost" data-testid="usage-provider-cost">
+                {row.estimated ? `≈ ${formatUsageCost(row.costUsd)}` : "≈ 未知"}
+              </td>
+              <td className="usage__provider-requests" data-testid="usage-provider-requests">
+                {row.requests}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {rows.some((row) => !row.estimated) ? (
+        // 出现「≈ 未知」时当面解释一句：不解释的话它看起来像加载失败
+        <p className="settings__hint">
+          「≈ 未知」表示这个模型的单价不在内置价格表里，量是真的、钱不敢估，以供应商账单为准。
+        </p>
+      ) : null}
+    </>
   );
 }
 

@@ -5,6 +5,7 @@ import {
   type UsageGroup,
   type UsageGroupBy,
   type UsagePriceTable,
+  type UsageProviderGroup,
   type UsageTotals,
 } from "@hibot/protocol";
 import type { createUsageRepo } from "@hibot/store";
@@ -35,6 +36,9 @@ export interface UsageSample {
 
 /** 来源未知（没有 agent_id 的历史数据）的 Bot 分组键 */
 const UNKNOWN_AGENT_KEY = "unknown";
+
+/** 来源未知（没有 provider_id 的历史行）的网关分组名：不编一个网关名出来 */
+export const UNKNOWN_PROVIDER_LABEL = "未记录网关";
 
 /** 金额保留 6 位小数：再往后是浮点噪声；界面只显示到分 */
 const roundUsd = (value: number): number => (Number.isFinite(value) ? Math.round(value * 1e6) / 1e6 : 0);
@@ -69,6 +73,16 @@ function lookupPrice(model: string, table: UsagePriceTable): TokenPrice | undefi
 /** 这个模型按哪档单价估。表里没有的走默认档（宁可估个数，也不显示 $0 谎称免费） */
 export function priceFor(model: string, table: UsagePriceTable = DEFAULT_PRICE_TABLE): TokenPrice {
   return lookupPrice(model, table) ?? DEFAULT_MODEL_PRICE;
+}
+
+/**
+ * 这个模型的单价是价格表里真有的，还是退回默认中位档猜的。
+ *
+ * 按网关统计要区分这两件事：猜出来的金额写成确定的口径比"不知道"更误导——
+ * 用户配的是小众/自建网关时，默认档可能差一个量级。界面上那句「≈ 未知」由它决定。
+ */
+export function hasKnownPrice(model: string, table: UsagePriceTable = DEFAULT_PRICE_TABLE): boolean {
+  return lookupPrice(model, table) !== undefined;
 }
 
 /**
@@ -167,4 +181,105 @@ export function summarizeUsage(
     );
 
   return { total: toTotals(total), groups };
+}
+
+/**
+ * 一组「网关 × 模型」的计数（仓储给的形状；这里只用这几个字段）。
+ *
+ * 为什么按"网关 × 模型"而不是按网关一口价：同一个网关被 Bot 覆盖过模型时，
+ * 两档单价混在同一批用量里，拿一个代表模型去乘总量就把钱算歪了。
+ */
+export interface ProviderUsageSample {
+  providerId: string | null;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  /** 网关回过 usage 的轮数 */
+  requests: number;
+}
+
+interface ProviderBucket {
+  providerId: string | null;
+  /** 代表模型：这一组里请求数最多的那个 */
+  model: string;
+  modelRequests: number;
+  promptTokens: number;
+  completionTokens: number;
+  requests: number;
+  costUsd: number;
+  /** 组里每一个模型都在价格表里才为 true（有一个未知就整组不给金额） */
+  priceKnown: boolean;
+}
+
+/**
+ * 「按网关」汇总：用户配了两三个网关（贵的那家只给难活），要看出贵的那家花了多少。
+ *
+ * 纯函数：不碰库、时钟、配置（网关名由 nameOf 给），价格口径复用 estimateCost——
+ * 这是唯一真相，这里只负责"按网关再加一遍"，不写第二套定价。
+ *
+ * 排序：钱多的在前。价不知道的组没法比大小，排在最后——它只有一个「≈ 未知」，
+ * 顶到第一行反而像在说它最贵。
+ */
+export function summarizeByProvider(
+  samples: readonly ProviderUsageSample[],
+  options: {
+    priceTable?: UsagePriceTable | undefined;
+    /** providerId → 网关名（宿主有网关配置；纯函数不该知道它） */
+    nameOf?: ((providerId: string | null) => string) | undefined;
+  } = {},
+): UsageProviderGroup[] {
+  const table = options.priceTable ?? DEFAULT_PRICE_TABLE;
+  const buckets = new Map<string | null, ProviderBucket>();
+
+  for (const sample of samples) {
+    const prompt = safeTokens(sample.promptTokens);
+    const completion = safeTokens(sample.completionTokens);
+    const requests = safeTokens(sample.requests);
+    const known = hasKnownPrice(sample.model, table);
+    const cost = estimateCost({ model: sample.model, promptTokens: prompt, completionTokens: completion }, table);
+
+    const bucket = buckets.get(sample.providerId);
+    if (bucket === undefined) {
+      buckets.set(sample.providerId, {
+        providerId: sample.providerId,
+        model: sample.model,
+        modelRequests: requests,
+        promptTokens: prompt,
+        completionTokens: completion,
+        requests,
+        costUsd: known ? cost : 0,
+        priceKnown: known,
+      });
+      continue;
+    }
+    bucket.promptTokens += prompt;
+    bucket.completionTokens += completion;
+    bucket.requests += requests;
+    if (known) bucket.costUsd += cost;
+    else bucket.priceKnown = false;
+    // 同请求数时保留先来的那条：仓储已按请求数降序给出，不靠运气
+    if (requests > bucket.modelRequests) {
+      bucket.model = sample.model;
+      bucket.modelRequests = requests;
+    }
+  }
+
+  const rows = [...buckets.values()].map<UsageProviderGroup>((bucket) => ({
+    providerId: bucket.providerId,
+    providerName: options.nameOf?.(bucket.providerId) ?? bucket.providerId ?? UNKNOWN_PROVIDER_LABEL,
+    model: bucket.model,
+    promptTokens: bucket.promptTokens,
+    completionTokens: bucket.completionTokens,
+    totalTokens: bucket.promptTokens + bucket.completionTokens,
+    requests: bucket.requests,
+    // 价不知道就不给数：0 会被读成"这家免费"。界面写「≈ 未知」，这里只如实标记
+    costUsd: bucket.priceKnown ? roundUsd(bucket.costUsd) : 0,
+    estimated: bucket.priceKnown,
+  }));
+
+  return rows.toSorted((a, b) => {
+    if (a.estimated !== b.estimated) return a.estimated ? -1 : 1;
+    const diff = a.estimated ? b.costUsd - a.costUsd : b.requests - a.requests;
+    return diff !== 0 ? diff : a.providerName.localeCompare(b.providerName);
+  });
 }

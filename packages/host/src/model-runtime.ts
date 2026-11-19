@@ -328,15 +328,25 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
        * 所以这一项一旦测准了就必须落到出网的请求上。
        *
        * 只在确定 false 时动手：unknown（没测过、限流、超时）照旧走默认的流式。
-       * 档位写进实例缓存键：同一个网关从"支持"翻到"不支持"时要换一个实例，
-       * 否则重新检测之后仍然用着带旧 fetch 的那个。
        */
       const downgraded = capabilities?.stream === false;
-      const cacheKey = `${target.baseURL}|${target.keyId}|${downgraded ? "no-stream" : "stream"}`;
+
+      /*
+       * 缓存键要带上网关 id。
+       *
+       * provider 实例的 id 就是落进 usage_events.provider_id 的那个值（见 turn.ts 的
+       * recordUsage），写死成 "gateway" 的话所有用户配置的网关都记成同一家，
+       * 用量页"按网关"就只剩一行。两个配置恰好同地址同密钥时也不能共用实例，
+       * 否则记账会记到别人头上。
+       *
+       * 流式档位也要进键：同一个网关从"支持"翻到"不支持"时要换一个实例，
+       * 否则重新检测之后仍然用着带旧 fetch 的那个。
+       */
+      const cacheKey = `${target.id}|${target.baseURL}|${target.keyId}|${downgraded ? "no-stream" : "stream"}`;
       let provider = cached.get(cacheKey);
       if (provider === undefined) {
         provider = createOpenAiCompatibleProvider({
-          id: "gateway",
+          id: target.id,
           baseURL: target.baseURL,
           apiKey,
           ...(downgraded ? { fetchImpl: nonStreamFetch(doFetch) } : {}),

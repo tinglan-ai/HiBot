@@ -8,7 +8,7 @@ import { z } from "zod";
  * 用户走的是自己的网关，折扣、缓存价、批量价都由供应商那边算。所以这里所有的钱
  * 都带着 estimated 标记，界面必须写「估算」。
  */
-export const UsageGroupBy = z.enum(["day", "agent"]);
+export const UsageGroupBy = z.enum(["day", "agent", "provider"]);
 export type UsageGroupBy = z.infer<typeof UsageGroupBy>;
 
 /** 一组（或全部）用量的合计。costUsd 是折算出来的估算值，不是账单 */
@@ -21,18 +21,45 @@ export const UsageTotals = z.object({
 export type UsageTotals = z.infer<typeof UsageTotals>;
 
 export const UsageGroup = UsageTotals.extend({
-  /** day = 本地日期（YYYY-MM-DD）；agent = Bot id（来源未知时为 "unknown"） */
+  /** day = 本地日期（YYYY-MM-DD）；agent = Bot id；provider = 网关 id（来源未知时都是 "unknown"） */
   key: z.string(),
   /** 直接给界面用的名字：日期原文或 Bot 名。渲染器不再拼一遍，否则两处口径会漂 */
   label: z.string(),
 });
 export type UsageGroup = z.infer<typeof UsageGroup>;
 
+/**
+ * 一组「按网关」的用量（M3：用户配了两三个网关，贵的那家只给难活，得看出它花了多少）。
+ *
+ * - model：这一组里请求数最多的模型。同一个网关被 Bot 覆盖过模型时它只是**代表**，
+ *   不是全部——金额仍按每个模型各自的单价分别折算后相加，不拿代表模型去乘总量；
+ * - estimated=false：这一组里有模型不在价格表里，那几个模型的钱是按默认中位档猜的。
+ *   界面必须写「≈ 未知」而不是一个看起来确定的数字。
+ *   注意它与顶层 estimated: true 不是一回事：顶层说的是"整个口径是估算、不是账单"，
+ *   这里的 estimated 说的是"这组的单价我们到底知不知道"；
+ * - requests：网关回过 usage 的轮数（一条用量 = 一轮）。
+ */
+export const UsageProviderGroup = UsageTotals.extend({
+  /** 没有 provider_id 的历史行给 null：不编一个网关 id 出来 */
+  providerId: z.string().nullable(),
+  providerName: z.string(),
+  model: z.string(),
+  requests: z.number().int().nonnegative(),
+  estimated: z.boolean(),
+});
+export type UsageProviderGroup = z.infer<typeof UsageProviderGroup>;
+
 export const UsageResponse = z.object({
   total: UsageTotals,
   /** 没有数据时是空数组而不是 404：新装的应用本来就没有用量 */
   groups: UsageGroup.array(),
   groupBy: UsageGroupBy,
+  /**
+   * 按网关的明细。恒在（与 groupBy 无关）：设置页的「按 Bot」和「按网关」两张表
+   * 用的是同一个请求，多拉一次只会让两张表比数字晚一拍出现。
+   * 排序由宿主定：钱多的在前——用户打开这一块问的是"谁最贵"。
+   */
+  byProvider: UsageProviderGroup.array(),
   currency: z.literal("USD"),
   /** 恒为 true。字段存在是为了让"这是估算"这件事跟着数据走，而不是只写在界面文案里 */
   estimated: z.literal(true),
