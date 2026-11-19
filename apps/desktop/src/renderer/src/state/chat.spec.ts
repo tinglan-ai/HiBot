@@ -579,6 +579,8 @@ describe("待发气泡的渲染", () => {
     // 只有失败这条可点：其余几条点下去没有任何事发生，做成按钮只会骗人去点
     expect(html).toContain("<button");
     expect(html).toContain('data-testid="pending-text"');
+    // 可访问名字里要有"没发出去"：正文只是那句话本身，读屏听不出这里出了事、也听不出点它会怎样
+    expect(html).toContain("没发出去，点一下看原因");
   });
 
   it("发出去了的一条（queued/sending）不可点", () => {

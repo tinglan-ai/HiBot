@@ -283,3 +283,70 @@
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
 }
+
+/* ---------- 被放弃的消息（永久失败，已经不在队列里） ---------- */
+/*
+ * 与待发气泡同一条线上（消息流下方、输入框上方），但这一块是"这次真的没成功"：
+ * 用警示色，而不是待发那种中性描边——这两件事的下一步完全不同（一个等，一个改）。
+ * 颜色不是唯一载体：文字自己写着「没能发出去」和原因。
+ */
+.discarded {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--color-bad-fg) 32%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+
+.discarded__text {
+  margin: 0;
+  /* 原因常常是一条很长的网关报错：换行而不是撑破聊天区 */
+  overflow-wrap: anywhere;
+}
+
+.discarded__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.discarded__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* 被放弃的是哪一条：单行截断，完整原文挂在 title 与按钮的可访问名字上 */
+.discarded__quote {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discarded .btn--ghost {
+  flex: 0 0 auto;
+  border-color: color-mix(in srgb, var(--color-bad-fg) 32%, transparent);
+  background: var(--color-surface);
+  color: var(--color-bad-fg);
+}
+
+.discarded .btn--ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-bad-fg) 12%, var(--color-surface));
+}
+

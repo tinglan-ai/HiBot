@@ -9,7 +9,7 @@ import type {
   SessionSummary,
 } from "@hibot/protocol";
 import { type ApprovalView, createClient } from "./lib/client.js";
-import { errorText } from "./lib/error.js";
+import { briefError, errorText } from "./lib/error.js";
 import { isEditableElement, matches, parseShortcut, platformOf } from "./lib/keys.js";
 import {
   applyMotionPreference,
@@ -18,7 +18,15 @@ import {
   type MotionPreference,
 } from "./lib/motion.js";
 import { applyMention, matchMentionTargets, mentionQueryAt, type MentionTarget } from "./lib/mentions.js";
-import { drain, EMPTY_OUTBOX, enqueue, OUTBOX_LIMIT, type Outbox } from "./lib/outbox.js";
+import {
+  drain,
+  EMPTY_OUTBOX,
+  enqueue,
+  OUTBOX_LIMIT,
+  type DiscardedSend,
+  type DrainResult,
+  type Outbox,
+} from "./lib/outbox.js";
 import { canRetryAgain, planSendFailure, retryLabel, type RetryAction } from "./lib/retry.js";
 import { sessionTitle } from "./lib/sessions.js";
 import { onOpen } from "./lib/ui-events.js";
@@ -123,6 +131,16 @@ function refocusComposer(input: HTMLTextAreaElement | null): void {
   if (active === null || active === document.body || active === input) input.focus();
 }
 
+/**
+ * 被放弃的那几条为什么没发出去。
+ *
+ * 重复的原因只说一次：同一段对话里连发几句被同一个 413 挡住是常态，
+ * 把同一句话印三遍只会把这条提示撑成三行，看着像三个不同的问题。
+ */
+function discardsReason(entries: readonly DiscardedSend[]): string {
+  return [...new Set(entries.map((entry) => briefError(entry.reason, 120)))].join("；");
+}
+
 /** 错误条 + 它对应的动作。error 一起存：避免旧动作挂到一条新错误上 */
 interface RetryPlan {
   error: string;
@@ -153,6 +171,13 @@ export function App(): React.JSX.Element {
    * 只有这一条标「发送失败」，后面那几条仍是「待发送」——它们只是排在后面，还没轮到。
    */
   const [outboxFailedId, setOutboxFailedId] = useState<string | null>(null);
+  /**
+   * 永久失败（4xx：这条请求本身不可能成功）因而被放弃的消息。
+   *
+   * 队列是"待发"的意思，装不下再也发不出去的东西；可是用户写的话不能就这么没了痕迹——
+   * 它们留在这里，界面上有一条说明加一个「重新发送」。这是"不静默丢数据"的底线。
+   */
+  const [discarded, setDiscarded] = useState<readonly DiscardedSend[]>([]);
   /**
    * 恢复提示（绿条）里那个"已发出几条"。null = 不显示。
    *
@@ -1454,6 +1479,12 @@ export function App(): React.JSX.Element {
     sendingId: sendingFor === null ? null : (outbox.items[0]?.clientMessageId ?? null),
     failedId: outboxFailedId,
   });
+  /**
+   * 被放弃的消息里属于当前会话的那些。
+   *
+   * 与待发气泡同一条规矩：在 A 里丢的话不该出现在 B 的界面上。
+   */
+  const discardedHere = discarded.filter((entry) => entry.item.sessionId === sessionId);
   /** 失败的那条点一下就去看错误条：重发不在这里做，原因和动作都在那条红字上 */
   const focusErrorBar = (): void => errorBarRef.current?.focus();
   const runningTasks = tasks.filter((task) => task.status === "running").length;
@@ -1580,6 +1611,43 @@ export function App(): React.JSX.Element {
   }, []);
 
   /**
+   * 把队列里的消息逐条发出去。
+   *
+   * 抽成函数用在两处：连回来的那一刻，和用户点「重新发送」的那一刻（后者只是把那条放回队首）。
+   * 只做发送本身——"恢复了几条"这种连接语义留在调用方，手动重发时弹一条「已恢复连接」是假话。
+   */
+  const flushOutbox = useCallback(
+    async (queue: Outbox): Promise<DrainResult> => {
+      // 新的一次补发开始了：上一条的「发送失败」先让开，等这一轮的结论
+      setOutboxFailedId(null);
+      /*
+       * 逐条发，用 deliver 而不是裸 client.sendMessage：
+       * "发送中"的停止按钮、左栏活跃时间、输入框焦点与手工发送完全一致，
+       * 恢复后用户看到的界面不该因为这条消息是排队来的而少点什么。
+       */
+      const result = await drain(queue, async (item) => {
+        const outcome = await deliver(item.sessionId, item.text, item.clientMessageId);
+        if (outcome.ok) {
+          // 送到一条就从队列里摘一条：待发气泡跟着消失，用户看到的是"我的话一条条上路了"。
+          // 等整队发完才一起跳没的话，那时已经分不清哪句走了、哪句还在。
+          setOutbox((current) => ({
+            ...current,
+            items: current.items.filter((one) => one.clientMessageId !== item.clientMessageId),
+          }));
+        }
+        return outcome;
+      });
+      setOutbox(result.queue);
+      // 永久失败的那条已经不在队列里了：留住它，界面才有东西可说（静默丢是最糟的一种"成功"）
+      if (result.discarded.length > 0) setDiscarded((list) => [...list, ...result.discarded]);
+      // 停在哪一条就标哪一条：它不是"排队中"，是"这条没发出去"——两者的下一步不一样
+      if (result.failure !== null) setOutboxFailedId(result.failure.item.clientMessageId);
+      return result;
+    },
+    [deliver],
+  );
+
+  /**
    * 连接状态跳变：断线把黄条放回来，恢复把队列发出去。
    *
    * 只认"跳变"而不是 conn 的当前值：drain 失败时队列不会清空，按值写的话
@@ -1606,29 +1674,8 @@ export function App(): React.JSX.Element {
       return;
     }
     void (async () => {
-      // 新的一次补发开始了：上一条的「发送失败」先让开，等这一轮的结论
-      setOutboxFailedId(null);
-      /*
-       * 逐条发，用 deliver 而不是裸 client.sendMessage：
-       * "发送中"的停止按钮、左栏活跃时间、输入框焦点与手工发送完全一致，
-       * 恢复后用户看到的界面不该因为这条消息是排队来的而少点什么。
-       */
-      const result = await drain(outbox, async (item) => {
-        const outcome = await deliver(item.sessionId, item.text, item.clientMessageId);
-        if (outcome.ok) {
-          // 送到一条就从队列里摘一条：待发气泡跟着消失，用户看到的是"我的话一条条上路了"。
-          // 等整队发完才一起跳没的话，那时已经分不清哪句走了、哪句还在。
-          setOutbox((queue) => ({
-            ...queue,
-            items: queue.items.filter((one) => one.clientMessageId !== item.clientMessageId),
-          }));
-        }
-        return outcome;
-      });
-      setOutbox(result.queue);
+      const result = await flushOutbox(outbox);
       if (result.failure !== null) {
-        // 停在哪一条就标哪一条：它不是"排队中"，是"这条没发出去"——两者的下一步不一样
-        setOutboxFailedId(result.failure.item.clientMessageId);
         // 排队的话没送出去不能装作恢复了：给原因，别让用户以为已经发出去了
         dispatch({
           type: "error",
@@ -1639,7 +1686,27 @@ export function App(): React.JSX.Element {
       setRecovered(result.sent);
     })();
     // outbox 进依赖是安全的：上面的 previous === conn 会让"队列变了但连接没变"的重跑立刻退出
-  }, [conn, deliver, outbox]);
+  }, [conn, flushOutbox, outbox]);
+
+  /**
+   * 「重新发送」：把被放弃的那条放回队列。
+   *
+   * 在线就立刻补发——用户点这一下就是想让它在这次交互里发出去，等他下次断线重连再发等于没修；
+   * 离线只入队，交给连回来那一次 drain（在这里硬撞一次网络只会立刻再失败一次）。
+   *
+   * 复用入队时那个幂等键：万一"其实已经落库但回包丢了"，宿主按它去重，不会插出第二条。
+   */
+  const resendDiscarded = useCallback(
+    (entry: DiscardedSend): void => {
+      const next = enqueue(outbox, entry.item, OUTBOX_LIMIT);
+      // 气泡上的时刻重记一次：出队那条的入队时刻在上面那个清理 effect 里被删掉了
+      outboxAtRef.current.set(entry.item.clientMessageId, Date.now());
+      setOutbox(next);
+      setDiscarded((list) => list.filter((one) => one.item.clientMessageId !== entry.item.clientMessageId));
+      if (conn === "online") void flushOutbox(next);
+    },
+    [conn, flushOutbox, outbox],
+  );
 
   /**
    * 丢了消息就把黄条放回来。
@@ -2438,9 +2505,12 @@ export function App(): React.JSX.Element {
                 </>
               )}
 
-              {/* role=alert：这条红字是流式/失败状态的变化，读屏用户不会自己"看到"它 */}
+              {/*
+                role=alert：这条红字是流式/失败状态的变化，读屏用户不会自己"看到"它。
+                data-testid 是给 E2E 的：断言「发送失败」那条气泡点一下之后焦点真的交到了这里。
+              */}
               {state.error ? (
-                <div ref={errorBarRef} tabIndex={-1}>
+                <div ref={errorBarRef} tabIndex={-1} data-testid="error-focus-target">
                   <ErrorBar
                     error={state.error}
                     retryLabel={visibleRetry === null ? null : retryLabel(visibleRetry.action)}
@@ -2487,6 +2557,43 @@ export function App(): React.JSX.Element {
                 <PendingRow key={row.id} pending={row} onFocusError={focusErrorBar} />
               ))}
             </ul>
+          ) : null}
+
+          {/*
+            被放弃的消息（永久失败）：它们已经不在队列里了，所以这一块是它们**唯一**的痕迹。
+
+            必须有。用户写的话被丢掉时界面不吭声，是这条功能最不能有的行为——
+            他会以为自己只是还在等网络，而那句话已经不存在于任何一个地方了。
+          */}
+          {discardedHere.length > 0 ? (
+            <section className="discarded" data-testid="pending-discarded" role="alert">
+              <p className="discarded__text" data-testid="pending-discarded-text">
+                {`有 ${discardedHere.length} 条没能发出去：${discardsReason(discardedHere)}。已经放弃，改完可以重发。`}
+              </p>
+              <ul className="discarded__list">
+                {discardedHere.map((entry) => (
+                  <li className="discarded__row" key={entry.item.clientMessageId}>
+                    {/* 单行截断的那句原文：用户要认得出是哪一条（完整内容在按钮的名字里） */}
+                    <span className="discarded__quote" title={entry.item.text}>
+                      {briefError(entry.item.text, 40)}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      data-testid="pending-discarded-retry"
+                      /*
+                       * 几颗都叫「重新发送」的话，读屏（和 E2E）分不清点的是哪一条；
+                       * 名字里带上那句话，视觉上的截断就不再是唯一线索。
+                       */
+                      aria-label={`重新发送这条：${briefError(entry.item.text, 40)}`}
+                      onClick={() => resendDiscarded(entry)}
+                    >
+                      重新发送
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
           ) : null}
 
           <footer className="composer">

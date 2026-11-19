@@ -1,12 +1,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   _electron as electron,
   expect,
   test,
   type ElectronApplication,
   type Page,
+  type Route,
 } from "@playwright/test";
 import { electronArgs } from "./launch.js";
 
@@ -22,6 +24,11 @@ import { electronArgs } from "./launch.js";
  * 断网手段仍然用 window.__hibotForceOffline（第 ① 条）：CDP 的断网断不掉**已经建立**的
  * 事件流，那条路走不通，原因见 offline.spec.ts 顶部的注释。第 ② 条不用它——它测的正是
  * "真的探出来"，所以只把 /v1/health 这一条接口打回 500，事件流本身照旧。
+ *
+ * 后两条是补发**失败**的两条路（上一轮只留了单测）：
+ * ③ 4xx 是"这条请求本身不可能成功"：它必须离开队列（否则永远挡着后面的话），
+ *    但界面必须说出来并留一个「重新发送」——静默丢用户写的话是这条功能最不能有的行为；
+ * ④ 5xx/断网是"现在不行"：留在队首标「发送失败」，点一下把焦点交给错误条看原因。
  */
 
 /** 按 pathname 认接口，不用 glob：带不带查询串、前缀是什么都不该影响"打哪一条" */
@@ -29,9 +36,64 @@ function isHealthUrl(url: URL): boolean {
   return url.pathname === "/v1/health";
 }
 
+/**
+ * 用户消息的落地接口 POST /v1/sessions/:id/messages。
+ *
+ * 同一条路径的 GET 是"读历史"：把它一起拦掉的话界面连历史都拉不到，测的就不是发送失败了。
+ * 所以下面每一个 handler 都先看方法，非 POST 一律放行。
+ */
+function isSendMessageUrl(url: URL): boolean {
+  return /^\/v1\/sessions\/[^/]+\/messages$/.test(url.pathname);
+}
+
+/**
+ * 宿主回 400：参数/长度这类错误，等多久都不会变好。
+ *
+ * 放在模块作用域而不是用例里：route 的 handler 是一个引用，unroute 要拿同一个函数才能撤掉，
+ * 顺手也满足 lint 对"每次调用都重建函数"的那条规矩。
+ */
+const rejectWith400 = (route: Route): Promise<void> =>
+  route.request().method() === "POST"
+    ? route.fulfill({
+        status: 400,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "消息太长：超过 4096 字" }),
+      })
+    : route.continue();
+
+/** 宿主回 500："现在不行"，下一次可能就好了 —— 与 400 的处置必须相反 */
+const failWith500 = (route: Route): Promise<void> =>
+  route.request().method() === "POST"
+    ? route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "宿主内部错误" }),
+      })
+    : route.continue();
+
+/**
+ * 库里到底有几条用户消息。
+ *
+ * 待发/重发最容易出的错是"同一条插了两遍"（幂等键没生效、或重发时换了个新 id），
+ * 那只有库能证伪——界面上两条一模一样的消息也可能是另一个真问题。
+ * 只读打开：宿主用 WAL，读连接不会挡住它写。
+ */
+function userMessageCount(home: string): number {
+  const db = new DatabaseSync(join(home, "hibot.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const row = db.prepare("SELECT COUNT(*) AS n FROM messages WHERE role = 'user'").get() as { n: number };
+    return row.n;
+  } finally {
+    db.close();
+  }
+}
+
 interface Session {
   app: ElectronApplication;
   win: Page;
+  /** 宿主数据目录：库就在这里面，重发有没有插出第二条只能问它 */
+  home: string;
   /** 界面层断网（黄条 + 离线队列） */
   setPerceivedOffline(offline: boolean): Promise<void>;
   close(): Promise<void>;
@@ -65,6 +127,7 @@ async function openApp(options: { showWindow?: boolean } = {}): Promise<Session>
     return {
       app,
       win,
+      home,
       async setPerceivedOffline(offline: boolean): Promise<void> {
         await win.evaluate((flag) => {
           (window as unknown as { __hibotForceOffline?: boolean }).__hibotForceOffline = flag;
@@ -217,3 +280,106 @@ test("静默探测：/v1/health 不通就立刻变离线，通了自动回到在
     await session.close();
   }
 });
+
+/**
+ * ③ 4xx 永久失败：这条请求本身不可能成功。
+ *
+ * 以前的重试策略不区分"网络断了会恢复"与"这条永远发不出去"：400/413 会一直卡在队首，
+ * 每次重连都重试一次、永远发不出去、永远挡着后面的话——用户以为在等网络，其实在等一个死请求。
+ * 这条用例盯三件事：它离开队列、界面说清为什么、以及「重新发送」是唯一补救路径且不插重。
+ */
+test("4xx 永久失败：离开队列并说清原因，点「重新发送」只发出这一条", async () => {
+  const session = await openApp();
+  try {
+    const { win } = session;
+    const composer = win.locator("[data-testid=composer]");
+
+    // 先断网，让这句话走真实的待发路径进队列
+    await session.setPerceivedOffline(true);
+    await expect(win.locator("[data-testid=offline-banner]")).toBeVisible({ timeout: 10_000 });
+    await composer.fill("这句注定被拒");
+    await composer.press("Enter");
+    await expect(win.locator("[data-testid=pending-bubble]")).toHaveCount(1);
+
+    await win.route(isSendMessageUrl, rejectWith400);
+    await session.setPerceivedOffline(false);
+
+    // 队列是"待发"的意思：死请求不能留在里面挡路
+    await expect(win.locator("[data-testid=pending-queue]")).toHaveCount(0, { timeout: 20_000 });
+    await expect(win.locator("[data-testid=pending-bubble]")).toHaveCount(0);
+
+    // 但也不能静默消失：界面上必须有一条说清"丢了一条、为什么、还能怎么补救"
+    const notice = win.locator("[data-testid=pending-discarded-text]");
+    await expect(notice).toHaveCount(1);
+    await expect(notice).toContainText("有 1 条没能发出去");
+    await expect(notice).toContainText("消息太长：超过 4096 字");
+    await expect(notice).toContainText("已经放弃");
+    // 内容还在：那是「重新发送」唯一的来源
+    await expect(win.locator("[data-testid=pending-discarded]")).toContainText("这句注定被拒");
+
+    // 宿主确实没收到：界面一条用户消息都没有，库里也是
+    await expect(win.locator("[data-testid=user-text]")).toHaveCount(0);
+    expect(userMessageCount(session.home)).toBe(0);
+
+    // 修好（把 route 撤掉）后点「重新发送」：放回队列并立刻补发
+    await win.unroute(isSendMessageUrl, rejectWith400);
+    await win.locator("[data-testid=pending-discarded-retry]").click();
+    await expect(win.locator("[data-testid=user-text]")).toHaveText(["这句注定被拒"], { timeout: 20_000 });
+    // 这件事了了：提示块自己让开
+    await expect(win.locator("[data-testid=pending-discarded]")).toHaveCount(0);
+    // 复用入队时那个幂等键：界面一条、库里也只有一条
+    await expect(win.locator("[data-testid=user-text]")).toHaveCount(1);
+    expect(userMessageCount(session.home)).toBe(1);
+  } finally {
+    await session.close();
+  }
+});
+
+/**
+ * ④ 5xx 可重试：这条留在队首等下一次重连，标「发送失败」。
+ *
+ * 上一轮只有单测盯着"失败气泡是颗按钮"，没人验证过点了之后到底发生什么。
+ * 这里断言焦点真的落到错误条上（:focus 的落点，不是"某处有 aria-live"）——
+ * 键盘用户要靠这一步才能读到原因、接着去重试。
+ */
+test("5xx 可重试：气泡留在队列里标「发送失败」，点它把焦点移到错误条", async () => {
+  const session = await openApp();
+  try {
+    const { win } = session;
+    const composer = win.locator("[data-testid=composer]");
+
+    await session.setPerceivedOffline(true);
+    await expect(win.locator("[data-testid=offline-banner]")).toBeVisible({ timeout: 10_000 });
+    await composer.fill("等网络好了再发");
+    await composer.press("Enter");
+    await expect(win.locator("[data-testid=pending-bubble]")).toHaveCount(1);
+
+    await win.route(isSendMessageUrl, failWith500);
+    await session.setPerceivedOffline(false);
+
+    // 5xx 是"现在不行"：留在队首，徽标明确写着失败
+    await expect(win.locator("[data-testid=pending-bubble]")).toHaveAttribute(
+      "data-pending-status",
+      "failed",
+      { timeout: 20_000 },
+    );
+    await expect(win.locator("[data-testid=pending-status]")).toHaveText("发送失败");
+    // 它还是在"待发"里，不是被放弃的那一类
+    await expect(win.locator("[data-testid=pending-discarded]")).toHaveCount(0);
+    // 原因在错误条上：这是这条失败唯一能说出为什么的地方
+    await expect(win.locator("[data-testid=error-bar]")).toContainText("没发出去");
+    await expect(win.locator("[data-testid=error-bar]")).toContainText("宿主内部错误");
+    expect(userMessageCount(session.home)).toBe(0);
+
+    // 点失败气泡：焦点交给错误条（:focus 的真落点）
+    await win.locator("[data-testid=pending-text]").click();
+    await expect
+      .poll(() => win.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? ""), {
+        timeout: 5_000,
+      })
+      .toBe("error-focus-target");
+  } finally {
+    await session.close();
+  }
+});
+
