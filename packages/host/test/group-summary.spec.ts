@@ -15,10 +15,13 @@ import {
 import type { LlmEvent, LlmProvider } from "@hibot/llm";
 import {
   SUMMARY_MOCK_REPLY,
+  SUMMARY_POINT_MAX_CHARS,
   SUMMARY_SYSTEM_PROMPT,
+  SUMMARY_TEXT_MAX_CHARS,
   buildTranscript,
   createSummaryMockProvider,
   messageText,
+  messySummaryReply,
   parseSummaryOutput,
   summarizeInstruction,
 } from "../src/group-summary.js";
@@ -146,7 +149,13 @@ describe("拼上下文：谁说了什么", () => {
   });
 });
 
-describe("解析模型输出：解析失败一律降级", () => {
+/**
+ * 模型的回话是不可控输入，这里把"真网关常见的乱法"逐种钉住。
+ *
+ * 每种形态都只有一条路径（见 parseSummaryOutput 的两步：先找 JSON，再归一化），
+ * 所以每个用例的期望就是"用户会看到什么"：要么是一句话 + 要点，要么是原话（降级）。
+ */
+describe("解析模型输出：先找 JSON，再归一化，找不到才降级", () => {
   it("严格 JSON：一句话 + 要点", () => {
     expect(parseSummaryOutput('{"text":"定了周报","points":["周五交","补测试"]}')).toEqual({
       text: "定了周报",
@@ -171,8 +180,91 @@ describe("解析模型输出：解析失败一律降级", () => {
     });
   });
 
-  it("是 JSON 但没有 text：同样降级，不显示一坨 JSON 当摘要", () => {
-    expect(parseSummaryOutput('{"points":["a"]}')).toEqual({ text: '{"points":["a"]}', points: [], degraded: true });
+  it("JSON 前后带寒暄：照样读出结构，寒暄不进口径", () => {
+    expect(
+      parseSummaryOutput('好的，以下是摘要：\n{"text":"定了周报","points":["周五交"]}\n希望有帮助！'),
+    ).toEqual({ text: "定了周报", points: ["周五交"], degraded: false });
+  });
+
+  it("字段名抄成 summary / bullets：按同一套规则归一化", () => {
+    expect(parseSummaryOutput('{"summary":"定了周报","bullets":["周五交","补测试"]}')).toEqual({
+      text: "定了周报",
+      points: ["周五交", "补测试"],
+      degraded: false,
+    });
+  });
+
+  it("points 是一整段换行文本：按行拆开，自带的列表符号剥掉", () => {
+    // 注意：下面 JSON 里的换行是字符串里的 \n 转义，不是源码换行
+    expect(parseSummaryOutput('{"text":"定了周报","points":"周五交周报\\n- 回复要顺手补上测试"}')).toEqual({
+      text: "定了周报",
+      points: ["周五交周报", "回复要顺手补上测试"],
+      degraded: false,
+    });
+    // 带序号的写法同样剥掉，别画出"1. 1. 要点"
+    expect(parseSummaryOutput('{"text":"x","points":"1. 甲\\n2) 乙"}').points).toEqual(["甲", "乙"]);
+  });
+
+  it("顶层是数组：等价于只有要点，第一条抬成一句话", () => {
+    expect(parseSummaryOutput('["定了周报","周五交","补测试"]')).toEqual({
+      text: "定了周报",
+      points: ["周五交", "补测试"],
+      degraded: false,
+    });
+  });
+
+  it("只有 text 没有 points：接受，界面只显示那句话", () => {
+    expect(parseSummaryOutput('{"text":"定了周报"}')).toEqual({
+      text: "定了周报",
+      points: [],
+      degraded: false,
+    });
+  });
+
+  it("只有 points 没有 text：第一点当总述，其余留作要点（同一句话不显示两次）", () => {
+    expect(parseSummaryOutput('{"points":["定了周报","周五交"]}')).toEqual({
+      text: "定了周报",
+      points: ["周五交"],
+      degraded: false,
+    });
+  });
+
+  it("只有一条要点：它就是那句话，要点留空", () => {
+    expect(parseSummaryOutput('{"points":["定了周报"]}')).toEqual({
+      text: "定了周报",
+      points: [],
+      degraded: false,
+    });
+  });
+
+  it("字符串里带花括号与转义引号：不在中间截断", () => {
+    expect(parseSummaryOutput('{"text":"配置形如 {\\"a\\":1}，别改","points":[]}')).toMatchObject({
+      text: '配置形如 {"a":1}，别改',
+      degraded: false,
+    });
+  });
+
+  it("空对象：什么都没总结出来 → 降级，原话当总述", () => {
+    expect(parseSummaryOutput("{}")).toEqual({ text: "{}", points: [], degraded: true });
+  });
+
+  it("JSON 值的形状不对（数字数组 / 字符串 / null / 数字 text）：降级而不是抛错", () => {
+    expect(parseSummaryOutput("[1,2]")).toEqual({ text: "[1,2]", points: [], degraded: true });
+    expect(parseSummaryOutput('"好的"')).toEqual({ text: '"好的"', points: [], degraded: true });
+    expect(parseSummaryOutput("null")).toEqual({ text: "null", points: [], degraded: true });
+    expect(parseSummaryOutput('{"text":42,"points":[]}')).toEqual({
+      text: '{"text":42,"points":[]}',
+      points: [],
+      degraded: true,
+    });
+  });
+
+  it("括号配不平（JSON 被截断）：降级而不是抛错", () => {
+    expect(parseSummaryOutput('{"text":"被截断了')).toEqual({
+      text: '{"text":"被截断了',
+      points: [],
+      degraded: true,
+    });
   });
 
   it("要点里的空串与非字符串被丢掉，最多留 5 条", () => {
@@ -180,6 +272,37 @@ describe("解析模型输出：解析失败一律降级", () => {
       JSON.stringify({ text: "x", points: ["a", "", "  ", 42, "b", "c", "d", "e", "f"] }),
     );
     expect(parsed.points).toEqual(["a", "b", "c", "d", "e"]);
+  });
+
+  it("超长一句话：截到 200 字并标 …（降级那条路也截）", () => {
+    const text = parseSummaryOutput(JSON.stringify({ text: "字".repeat(5000) })).text;
+    expect(Array.from(text)).toHaveLength(SUMMARY_TEXT_MAX_CHARS + 1);
+    expect(text.endsWith("…")).toBe(true);
+
+    const degraded = parseSummaryOutput("字".repeat(5000));
+    expect(degraded.degraded).toBe(true);
+    expect(Array.from(degraded.text)).toHaveLength(SUMMARY_TEXT_MAX_CHARS + 1);
+  });
+
+  it("要点 50 条只留 5 条；单条 5000 字截到 120 字", () => {
+    const many = Array.from({ length: 50 }, (_, i) => `要点${i}`);
+    const capped = parseSummaryOutput(JSON.stringify({ text: "x", points: many }));
+    expect(capped.points).toEqual(["要点0", "要点1", "要点2", "要点3", "要点4"]);
+
+    const long = parseSummaryOutput(JSON.stringify({ text: "x", points: ["字".repeat(5000)] }));
+    const first = long.points[0] ?? "";
+    expect(Array.from(first)).toHaveLength(SUMMARY_POINT_MAX_CHARS + 1);
+    expect(first.endsWith("…")).toBe(true);
+  });
+
+  it("全角标点与中英混排：原样照收，一个字符都不改", () => {
+    const text = "定了：周五交周报（顺带补测试）。";
+    const points = ["要点一：补测试！", "Deadline：周五"];
+    expect(parseSummaryOutput(JSON.stringify({ text, points }))).toEqual({
+      text,
+      points,
+      degraded: false,
+    });
   });
 });
 
@@ -287,6 +410,24 @@ describe("接口：读、生成、覆盖、新鲜度", () => {
     db.close();
   });
 
+  it("模型回的是裹着寒暄、points 写成字符串的 JSON：存下的仍是一句话 + 要点", async () => {
+    const { routes, group, say, db } = setup({ provider: textProvider(messySummaryReply(1)) });
+    say(group.id, "user", "周五交周报");
+    say(group.id, "assistant", "好");
+    say(group.id, "user", "记得补测试");
+    const res = await post(routes, group.id);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      summary: { text: string; points: string[]; degraded: boolean };
+    };
+    expect(body.summary).toMatchObject({
+      text: "第 1 次：这个群在定周五的周报，顺带提醒补测试。",
+      points: ["周五交周报", "回复要顺手补上测试"],
+      degraded: false,
+    });
+    db.close();
+  });
+
   it("网关报错：502 且把密钥痕迹擦掉，一句摘要都没落库", async () => {
     const { routes, group, say, summaries, db } = setup({ provider: brokenProvider() });
     say(group.id, "user", "a");
@@ -369,5 +510,61 @@ describe("E2E 用的假模型", () => {
       JSON.stringify(SUMMARY_MOCK_REPLY),
     );
     expect(await collect([{ role: "user", content: "你好" }])).toBe("收到：你好");
+  });
+
+});
+
+/*
+ * E2E 的那两条用例靠这个开关把两种"不听话"的模型回话灌进真进程：
+ * messy 证明归一化（一句话 + 要点），prose 证明降级那条路（原话 + 格式没对上）。
+ * 调用序号是要让"连点两次有没有叠出两次模型调用"变成看得见的东西——
+ * 真叠了两次，面板上写的就是"第 2 次"。
+ */
+
+/** 对着假模型发一次摘要请求，收下它吐的文本 */
+async function askSummary(mock: LlmProvider): Promise<string> {
+  let text = "";
+  for await (const event of mock.chat({
+    messages: [{ role: "system", content: SUMMARY_SYSTEM_PROMPT }],
+    model: "m",
+  })) {
+    if (event.type === "text_delta") text += event.text;
+  }
+  return text;
+}
+
+describe("E2E 用的假模型的另外两种回话形态", () => {
+  it("HIBOT_MOCK_SUMMARY_STYLE=messy：回寒暄 + 代码块 + 字符串要点，并带调用序号", async () => {
+    process.env["HIBOT_MOCK_SUMMARY_STYLE"] = "messy";
+    try {
+      const mock = createSummaryMockProvider(textProvider("收到"));
+      const first = await askSummary(mock);
+      expect(first).toContain("好的，以下是我整理的摘要");
+      expect(first).toContain('```json');
+      expect(await askSummary(mock)).toContain("第 2 次");
+      expect(parseSummaryOutput(await askSummary(mock))).toMatchObject({
+        text: "第 3 次：这个群在定周五的周报，顺带提醒补测试。",
+        points: ["周五交周报", "回复要顺手补上测试"],
+        degraded: false,
+      });
+    } finally {
+      delete process.env["HIBOT_MOCK_SUMMARY_STYLE"];
+    }
+  });
+
+  it("HIBOT_MOCK_SUMMARY_STYLE=prose：回一段散文，走降级那条路", async () => {
+    process.env["HIBOT_MOCK_SUMMARY_STYLE"] = "prose";
+    try {
+      const mock = createSummaryMockProvider(textProvider("收到"));
+      const reply = await askSummary(mock);
+      expect(reply).not.toContain("{");
+      expect(parseSummaryOutput(reply)).toEqual({
+        text: reply,
+        points: [],
+        degraded: true,
+      });
+    } finally {
+      delete process.env["HIBOT_MOCK_SUMMARY_STYLE"];
+    }
   });
 });

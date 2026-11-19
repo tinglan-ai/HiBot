@@ -146,6 +146,16 @@
   line-height: 1.7;
 }
 
+/*
+ * 这句话与这些要点都是模型的原文：它偶尔吐一长串没有空格的字符（URL、hash、一整行 JSON）。
+ * 允许在任意位置断行，否则那串东西会顶出面板、把右边的按钮挤没——
+ * 宿主那边虽然截到 200/120 字，仍然够宽到撑破这一栏。
+ */
+.group-summary__text,
+.group-summary__points li {
+  overflow-wrap: anywhere;
+}
+
 /* 覆盖到哪、还有几条新的。它比要点更次要，所以更小更淡 */
 .group-summary__meta {
   margin: 6px 0 0;

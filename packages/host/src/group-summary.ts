@@ -23,6 +23,17 @@ export const SUMMARY_MIN_MESSAGES = 3;
 export const SUMMARY_POINTS_MAX = 5;
 
 /**
+ * 一句话总述的字数上限。
+ *
+ * 摘要把整段话塞进 text 是常见的跑偏（尤其降级时模型回了一整篇）；200 字够说完一个群
+ * 在聊什么，再长的部分对"扫一眼"没有帮助，只会把下面的要点顶出视野。
+ */
+export const SUMMARY_TEXT_MAX_CHARS = 200;
+
+/** 单条要点的字数上限：一条 5000 字的"要点"会把面板撑成一堵墙 */
+export const SUMMARY_POINT_MAX_CHARS = 120;
+
+/**
  * 单条消息最多带多少字。
  *
  * 一条长回复（贴了一整段日志）就足以把上下文预算吃掉；摘要要的是"聊了什么"，
@@ -43,6 +54,13 @@ export const SUMMARY_SYSTEM_PROMPT = [
   '{"text":"一句话说清这个群聊了什么、定了什么","points":["要点1","要点2","要点3"]}',
   "points 给 2-4 条，每条一句话，不要重复 text 里的原句。",
 ].join("\n");
+
+/** 一次解析的结果。degraded 只表示"没从 JSON 里读出结构"，不代表没有内容 */
+export interface ParsedSummary {
+  text: string;
+  points: string[];
+  degraded: boolean;
+}
 
 /** 拼上下文用的最小消息形状：这一层不依赖 store 的行类型，测试喂什么都能拼 */
 export interface SummaryLine {
@@ -67,10 +85,10 @@ export function messageText(parts: ReadonlyArray<{ kind: string; content: string
 }
 
 /** 超长截断：按码点切，表情不会被劈成半个代理对 */
-function clip(text: string): string {
+function clipTo(text: string, max: number): string {
   const chars = Array.from(text);
-  if (chars.length <= LINE_MAX_CHARS) return text;
-  return `${chars.slice(0, LINE_MAX_CHARS).join("")}…`;
+  if (chars.length <= max) return text;
+  return `${chars.slice(0, max).join("")}…`;
 }
 
 /**
@@ -90,7 +108,7 @@ export function buildTranscript(lines: readonly SummaryLine[]): string {
         : line.role === "system"
           ? "（系统）"
           : (line.authorName ?? "某位同事");
-    rows.push(`${who}：${clip(text)}`);
+    rows.push(`${who}：${clipTo(text, LINE_MAX_CHARS)}`);
   }
   return rows.join("\n");
 }
@@ -106,50 +124,124 @@ export function summarizeInstruction(transcript: string): string {
   ].join("\n");
 }
 
-/** 模型输出里可能包着代码块；剥掉再解析，剩下的原样不猜 */
-function stripCodeFence(raw: string): string {
-  const text = raw.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(text);
-  return fenced?.[1]?.trim() ?? text;
+/**
+ * 从一段话里扫出第一个完整的 JSON 值（对象或数组）。
+ *
+ * 真网关的乱法是"JSON 外面裹了点东西"（代码块、寒暄、结尾的"希望有帮助"），
+ * 所以这里不写"先剥代码块、剥不掉再找前后文字"那种瀑布——只有一条规则：
+ * 从第一个 { 或 [ 起按括号配平（跳过字符串里的括号与转义），配平处就是终点。
+ * 配不平 = 这不是一段完整 JSON，返回 null，交给降级。
+ */
+function findJsonValue(text: string): string | null {
+  const start = text.search(/[[{]/u);
+  if (start < 0) return null;
+  // charAt 而不是 text[start]：下标访问在 noUncheckedIndexedAccess 下是 string | undefined
+  const open = text.charAt(start);
+  const close = open === "{" ? "}" : "]";
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const char = text.charAt(i);
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === open) depth += 1;
+    else if (char === close) {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
 }
 
-/** 只留非空字符串要点，去掉首尾空白，最多 SUMMARY_POINTS_MAX 条 */
+/** 第一层键名。抄提示词里的示例时，模型偶尔写成 summary/bullets */
+const TEXT_KEYS = ["text", "summary"];
+const POINT_KEYS = ["points", "bullets"];
+
+/** 取第一个存在的键：别名的优先级只在这里判一次，下游不再分叉 */
+function pickField(record: Record<string, unknown>, keys: readonly string[]): unknown {
+  for (const key of keys) {
+    if (Object.hasOwn(record, key)) return record[key];
+  }
+  return undefined;
+}
+
+/** 列表项自带的 "- "、"1. "：不剥掉的话界面上会画出"- - 要点" */
+function stripListMarker(line: string): string {
+  return line.replace(/^\s*(?:[-*•·]+\s*|\d+[.、)]\s*)/u, "").trim();
+}
+
+/**
+ * 要点：真网关两种都给过——数组，或者一整段"要点1\n要点2"。
+ *
+ * 非字符串与空串丢掉（模型会把 null/数字塞进列表），逐条截断，最多 SUMMARY_POINTS_MAX 条：
+ * 50 条要点不叫要点，界面也不该被它撑爆。
+ */
 function readPoints(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((p): p is string => typeof p === "string")
-    .map((p) => p.trim())
-    .filter((p) => p !== "")
+  const lines = typeof value === "string" ? value.split("\n") : Array.isArray(value) ? value : [];
+  return lines
+    .filter((line): line is string => typeof line === "string")
+    .map((line) => clipTo(stripListMarker(line), SUMMARY_POINT_MAX_CHARS))
+    .filter((line) => line !== "")
     .slice(0, SUMMARY_POINTS_MAX);
+}
+
+/** 对象/数组 → 一句话 + 要点。任何一种形状都只经过这里一次 */
+function readPayload(value: unknown): { text: string; points: string[] } {
+  // 顶层数组 = 模型直接吐了一串要点，语义上就是"只有 points"
+  if (Array.isArray(value)) return { text: "", points: readPoints(value) };
+  if (typeof value !== "object" || value === null) return { text: "", points: [] };
+  const record = value as Record<string, unknown>;
+  const text = pickField(record, TEXT_KEYS);
+  return {
+    text: typeof text === "string" ? clipTo(text.trim(), SUMMARY_TEXT_MAX_CHARS) : "",
+    points: readPoints(pickField(record, POINT_KEYS)),
+  };
+}
+
+/** 降级：模型的原话当总述、要点留空。截断是一道硬闸，别让 5000 字的散文把面板撑爆 */
+function degradedFrom(raw: string): ParsedSummary {
+  return { text: clipTo(raw, SUMMARY_TEXT_MAX_CHARS), points: [], degraded: true };
 }
 
 /**
  * 解析模型输出。**解析失败不是错误**。
  *
- * 模型没按 JSON 回（回了一段散文、忘了引号、多写了一句解释）时，把整段话当成
- * 总述、要点留空，并标 degraded。界面上不许出现"摘要失败"：用户至少能读到那段话，
- * 而这比一句"生成失败，请重试"有用得多。
+ * 只有两条路径，读代码就能看出某个输入走哪条：
+ * ① 找得到完整 JSON → 归一化成"一句话 + 要点"，degraded 为 false；
+ * ② 找不到 / 解析不了 / JSON 里没有任何可用内容 → 降级：原话当总述，degraded 为 true。
+ *
+ * 降级不是失败：用户至少能读到那段话，而这比一句"生成失败，请重试"有用得多。
  */
-export function parseSummaryOutput(raw: string): {
-  text: string;
-  points: string[];
-  degraded: boolean;
-} {
+export function parseSummaryOutput(raw: string): ParsedSummary {
   const trimmed = raw.trim();
-  let parsed: unknown;
+  const json = findJsonValue(trimmed);
+  if (json === null) return degradedFrom(trimmed);
+  let payload: unknown;
   try {
-    parsed = JSON.parse(stripCodeFence(trimmed));
+    payload = JSON.parse(json);
   } catch {
-    return { text: trimmed, points: [], degraded: true };
+    return degradedFrom(trimmed);
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { text: trimmed, points: [], degraded: true };
-  }
-  const record = parsed as Record<string, unknown>;
-  const text = typeof record["text"] === "string" ? record["text"].trim() : "";
-  // 有 JSON 但没有 text：等于没总结出"一句话"，退回整段原话
-  if (text === "") return { text: trimmed, points: [], degraded: true };
-  return { text, points: readPoints(record["points"]), degraded: false };
+
+  const { text, points } = readPayload(payload);
+  if (text !== "") return { text, points, degraded: false };
+
+  /*
+   * 只有要点、没有一句话：把第一点抬成总述，其余留作要点。
+   *
+   * 为什么不是空 text：摘要区的主位只有一行文字，空着就成了"有要点没结论"的空心块；
+   * 为什么不留着第一点：同一句话在屏幕上出现两次比缺一句话更刺眼。
+   * 一条要点都没有（空对象、纯数字、{}）= 什么都没总结出来，退回原话。
+   */
+  const [head, ...rest] = points;
+  if (head === undefined) return degradedFrom(trimmed);
+  return { text: head, points: rest, degraded: false };
 }
 
 /**
@@ -164,7 +256,48 @@ export const SUMMARY_MOCK_REPLY = {
   points: ["周五交周报", "回复要顺手补上测试"],
 } as const;
 
+/**
+ * 【仅测试】"真网关会怎么乱回"的那一份：JSON 外面裹着寒暄与代码块、字段名写成 summary、
+ * 要点是一段换行文本而不是数组。E2E 用它证明归一化真的发生在真进程里
+ * （面板上读到的是一句话 + 要点，而不是一坨 JSON 文字）。
+ *
+ * attempt 是这次进程里的第几次摘要调用，写进 text 里让"连点两次有没有叠出两次调用"
+ * 变成看得见的东西：真叠了两次，面板上写的就是"第 2 次"。
+ */
+export function messySummaryReply(attempt: number): string {
+  return [
+    "好的，以下是我整理的摘要：",
+    "```json",
+    JSON.stringify(
+      {
+        summary: `第 ${attempt} 次：这个群在定周五的周报，顺带提醒补测试。`,
+        points: "周五交周报\n- 回复要顺手补上测试",
+      },
+      null,
+      2,
+    ),
+    "```",
+    "希望对你有帮助。",
+  ].join("\n");
+}
+
+/** HIBOT_MOCK_SUMMARY_STYLE 的三个取值：strict（默认，模型听话）/ messy（真网关式乱回）/ prose（纯散文） */
+type MockSummaryStyle = "strict" | "messy" | "prose";
+
+/** 怎么替模型回这一句。三种形态各一条分支，读一眼就知道会走哪条 */
+function mockSummaryReply(style: MockSummaryStyle, attempt: number): string {
+  if (style === "messy") return messySummaryReply(attempt);
+  // 纯散文：走降级那条路（整段当总述、要点留空），面板会多一句"没按格式回"
+  if (style === "prose") {
+    return `第 ${attempt} 次：这个群主要在定周五的周报，顺带提醒大家把测试补上。`;
+  }
+  return JSON.stringify(SUMMARY_MOCK_REPLY);
+}
+
 export function createSummaryMockProvider(base: LlmProvider): LlmProvider {
+  const raw = process.env["HIBOT_MOCK_SUMMARY_STYLE"]?.trim();
+  const style: MockSummaryStyle = raw === "messy" || raw === "prose" ? raw : "strict";
+  let attempts = 0;
   return {
     id: base.id,
     async *chat(request) {
@@ -173,7 +306,8 @@ export function createSummaryMockProvider(base: LlmProvider): LlmProvider {
         yield* base.chat(request);
         return;
       }
-      yield { type: "text_delta", text: JSON.stringify(SUMMARY_MOCK_REPLY) };
+      attempts += 1;
+      yield { type: "text_delta", text: mockSummaryReply(style, attempts) };
       yield { type: "usage", inputTokens: 100, outputTokens: 20 };
       yield { type: "done", finishReason: "stop" };
     },

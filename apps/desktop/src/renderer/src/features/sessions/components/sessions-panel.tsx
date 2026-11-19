@@ -321,15 +321,29 @@ export function SessionsPanel({
   const [summarizing, setSummarizing] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const groupId = currentGroup?.id ?? null;
+  /*
+   * 「正在总结」的闸必须在 ref 里，不能只看 state。
+   *
+   * state 要等一次渲染才变：同一帧里的第二次点击（回车 + 点击、程序化连点）看到的
+   * 还是"没在总结"，于是"更新摘要"能叠出两次模型调用——那是两份钱。ref 是同步的，
+   * 第一次进来就置位，第二次直接在这里返回。
+   */
+  const summarizingRef = useRef(false);
+  /** 当前站在哪个群：await 回来之后拿它判断这份摘要还该不该画（state 里拿到的是旧值） */
+  const groupIdRef = useRef<string | null>(null);
 
   /**
    * 换到另一个群才去读摘要。**打开面板不生成**：生成是一次真实模型调用，
    * 不能让"翻一下对话列表"顺手花掉用户的钱。
    */
   useEffect(() => {
+    groupIdRef.current = groupId;
     setSummary(null);
     setStaleCount(0);
     setSummaryError(null);
+    // 上一个群还在跑的生成不该占着这个群的按钮：它的回应回来会被下面的群校验丢掉
+    summarizingRef.current = false;
+    setSummarizing(false);
     if (groupId === null) return;
     // 关掉面板/换群之后回来的响应一律丢掉：否则切到 A 再切到 B，A 的摘要会盖上 B 的
     let cancelled = false;
@@ -338,6 +352,8 @@ export function SessionsPanel({
       try {
         const res = await client.getSessionSummary(groupId);
         if (cancelled) return;
+        // 归属不对就不画：宁可空着，也不把 A 的摘要写到 B 头上
+        if (res.summary !== null && res.summary.sessionId !== groupId) return;
         setSummary(res.summary);
         setStaleCount(res.staleCount);
       } catch (err) {
@@ -352,17 +368,26 @@ export function SessionsPanel({
   }, [client, groupId]);
 
   async function generateSummary(): Promise<void> {
-    if (groupId === null || summarizing) return;
+    if (groupId === null || summarizingRef.current) return;
+    // 同步置位，再走渲染：这一帧里点第二下也进不来
+    summarizingRef.current = true;
     setSummarizing(true);
     setSummaryError(null);
     try {
       const res = await client.generateSessionSummary(groupId);
+      /*
+       * 一次模型调用要几秒，这段时间用户完全可能已经换了群（甚至关掉面板再打开）。
+       * 回应按发起时的群校验：不是当前群就整份丢掉，别让它把 B 的面板涂成 A 的摘要。
+       */
+      if (groupIdRef.current !== groupId) return;
+      if (res.summary !== null && res.summary.sessionId !== groupId) return;
       setSummary(res.summary);
       setStaleCount(res.staleCount);
     } catch (err) {
       // 失败只说在这个块里：摘要挂了不该把整个「对话」面板变成错误态
-      setSummaryError(errorText(err));
+      if (groupIdRef.current === groupId) setSummaryError(errorText(err));
     } finally {
+      summarizingRef.current = false;
       setSummarizing(false);
     }
   }
