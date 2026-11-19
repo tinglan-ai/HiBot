@@ -82,6 +82,9 @@ const GLOBAL_ROWS: readonly (readonly string[])[] = [
   ["open-sessions", "open-tasks", "open-approvals", "open-settings-direct"],
   ["open-settings"],
   ["new-session"],
+  // 外壳级的键（preload 里接管）也进表：速查表的意义是"我把想按的键都忘了"，
+  // 漏掉一条真能按的键，用户会以为它不存在
+  ["new-window"],
   ["toggle-theme"],
   ["open-keymap"],
 ];

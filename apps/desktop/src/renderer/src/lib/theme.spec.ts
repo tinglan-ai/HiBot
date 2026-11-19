@@ -17,6 +17,7 @@ import {
   subscribeTheme,
   toggleTheme,
   writeTheme,
+  type StorageEventSource,
   type SystemThemeMedia,
   type ThemeDocument,
   type ThemeStore,
@@ -107,13 +108,41 @@ function makeMedia(initial: boolean): FakeMedia {
   return media;
 }
 
-/** 一次 initTheme 的全套依赖，返回假环境里那三样，方便断言 */
+/**
+ * 假的 storage 事件源（多窗口）：窗口对象只需要这两个方法与"推一个事件进去"。
+ * 不引 jsdom 的理由和别处一样——被测的是"收到事件之后怎么处理"，不是浏览器怎么派发。
+ */
+interface FakeEvents extends StorageEventSource {
+  emit(key: string | null): void;
+  listenerCount(): number;
+}
+
+function makeEvents(): FakeEvents {
+  const listeners = new Set<(event: { readonly key: string | null }) => void>();
+  return {
+    addEventListener(_type: "storage", listener: (event: { readonly key: string | null }) => void) {
+      listeners.add(listener);
+    },
+    removeEventListener(_type: "storage", listener: (event: { readonly key: string | null }) => void) {
+      listeners.delete(listener);
+    },
+    emit(key: string | null) {
+      for (const listener of listeners) listener({ key });
+    },
+    listenerCount() {
+      return listeners.size;
+    },
+  };
+}
+
+/** 一次 initTheme 的全套依赖，返回假环境里那几样，方便断言 */
 function initWith(options: { stored?: Record<string, string>; systemDark?: boolean } = {}) {
   const store = makeStore(options.stored ?? {});
   const document = makeDocument();
   const media = makeMedia(options.systemDark ?? false);
-  initTheme({ store, document, media });
-  return { store, document, media };
+  const events = makeEvents();
+  initTheme({ store, document, media, events });
+  return { store, document, media, events };
 }
 
 describe("readTheme", () => {
@@ -272,6 +301,52 @@ describe("主题 store", () => {
     const { media } = initWith();
     initTheme({ store: makeStore(), document: makeDocument(), media });
     expect(media.listenerCount()).toBe(1);
+  });
+
+  it("另一扇窗口改了主题：storage 事件到达后本窗口的属性与状态跟着变，订阅者被通知一次", () => {
+    const { store, document, events } = initWith({ systemDark: false });
+    const listener = vi.fn();
+    subscribeTheme(listener);
+
+    // 模拟"另一扇窗口在设置里选了深色 + 琥珀"：只写存储，不经过本窗口的 setTheme
+    writeTheme(store, { mode: "dark", accent: "amber" });
+    events.emit(THEME_STORAGE_KEY);
+
+    expect(document.attrs.get("data-theme")).toBe("dark");
+    expect(document.attrs.get("data-accent")).toBe("amber");
+    expect(document.styles.get("color-scheme")).toBe("dark");
+    expect(getTheme()).toEqual({ mode: "dark", accent: "amber", resolved: "dark" });
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("别的键变化不理会；值没变时也不重复通知", () => {
+    const { document, events } = initWith();
+    const listener = vi.fn();
+    subscribeTheme(listener);
+
+    events.emit("hibot.whatever");
+    expect(listener).not.toHaveBeenCalled();
+
+    // 存储里没有主题值，读回来还是默认：不该让整棵树白重渲染
+    events.emit(THEME_STORAGE_KEY);
+    expect(listener).not.toHaveBeenCalled();
+    expect(document.attrs.get("data-theme")).toBe("light");
+  });
+
+  it("key 为 null（存储被清空）也重新读一遍：退回默认主题", () => {
+    const { store, document, events } = initWith({ stored: { [THEME_STORAGE_KEY]: "dark" } });
+    expect(document.attrs.get("data-theme")).toBe("dark");
+
+    store.data.clear();
+    events.emit(null);
+    expect(document.attrs.get("data-theme")).toBe("light");
+    expect(getTheme().mode).toBe("system");
+  });
+
+  it("重复 init 也不会挂出两份 storage 监听", () => {
+    const { events } = initWith();
+    initTheme({ store: makeStore(), document: makeDocument(), media: makeMedia(false), events });
+    expect(events.listenerCount()).toBe(1);
   });
 });
 /**

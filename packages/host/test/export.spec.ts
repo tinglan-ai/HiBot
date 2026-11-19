@@ -362,6 +362,183 @@ describe("导出接口本身", () => {
   });
 });
 
+
+/** 造一条"写文件 → 跑测试"的任务（含两条步骤与一个产物），返回它挂在哪 */
+function seedTask(host: ReturnType<typeof makeHost>): { sessionId: string; taskId: string } {
+  const session = host.sessions.create({ agentId: "default", title: "跑构建" });
+  const task = host.tasks.insert({ sessionId: session.id, agentId: null, jobId: `job-${session.id}`, command: "npm test" });
+  host.tasks.addStep({
+    taskId: task.id,
+    messageId: null,
+    toolName: "write_file",
+    label: "写文件 · report.md",
+    status: "ok",
+    startedAt: 1_000,
+    finishedAt: 1_200,
+    note: null,
+  });
+  host.tasks.addStep({
+    taskId: task.id,
+    messageId: null,
+    toolName: "run_command",
+    label: "运行命令 · npm test",
+    status: "error",
+    startedAt: 1_200,
+    finishedAt: 1_900,
+    note: "退出码 1",
+  });
+  host.tasks.addArtifact({ taskId: task.id, path: "D:\\ws\\report.md", bytes: 42, messageId: null, createdAt: 1_300 });
+  return { sessionId: session.id, taskId: task.id };
+}
+
+/**
+ * 任务步骤与产物跟着任务一起搬（HIB-068 之后新增的表）。
+ *
+ * 这里守的是"换台机器导入后点开任务还能看见它做了什么"：只导 task_runs 的话，
+ * 任务列表在、详情里却是空的，比没导更让人以为数据丢了。
+ */
+describe("任务的步骤与产物随包走", () => {
+  it("导出：任务里内联着步骤与产物，counts 也数了这两项", async () => {
+    const host = makeHost();
+    seedTask(host);
+
+    const res = await host.app.request("/v1/export?scope=full", { headers: auth });
+    expect(res.status).toBe(200);
+    const bundle = (await res.json()) as ExportBundle;
+
+    expect(bundle.meta.counts["taskRuns"]).toBe(1);
+    expect(bundle.meta.counts["taskSteps"]).toBe(2);
+    expect(bundle.meta.counts["taskArtifacts"]).toBe(1);
+
+    const run = bundle.taskRuns?.[0];
+    expect(run?.command).toBe("npm test");
+    // 步骤按发生顺序，状态原样带出来（失败那一步不该在包里变成"成功"）
+    expect(run?.steps?.map((step) => step.label)).toEqual(["写文件 · report.md", "运行命令 · npm test"]);
+    expect(run?.steps?.map((step) => step.status)).toEqual(["ok", "error"]);
+    expect(run?.steps?.[1]?.note).toBe("退出码 1");
+    expect(run?.artifacts).toEqual([{ path: "D:\\ws\\report.md", bytes: 42, createdAt: 1_300 }]);
+  });
+
+  it("导入到另一个库：步骤与产物挂在**新任务**上，顺序与状态都不变", async () => {
+    const source = makeHost();
+    const { taskId: sourceTaskId } = seedTask(source);
+    const exported = (await (
+      await source.app.request("/v1/export?scope=full", { headers: auth })
+    ).json()) as unknown;
+
+    const parsed = parseImportBundle(exported);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const target = makeHost();
+    const outcome = target.transfer.importBundle(toImportInput(parsed.bundle, { providers: [] }));
+    expect(outcome.imported).toMatchObject({ taskRuns: 1, taskSteps: 2, taskArtifacts: 1 });
+    expect(outcome.skipped).toEqual([expect.objectContaining({ table: "bots", count: 1 })]);
+
+    const tasks = target.tasks.list("all", 10);
+    expect(tasks).toHaveLength(1);
+    const task = tasks[0];
+    if (task === undefined) throw new Error("任务没导进来");
+    // 任务 id 是新生成的：包里根本不带 id，步骤得照着新 id 才查得到
+    expect(task.id).not.toBe(sourceTaskId);
+    expect(task.command).toBe("npm test");
+
+    const { steps, artifacts } = target.tasks.listSteps(task.id);
+    expect(steps.map((step) => step.label)).toEqual(["写文件 · report.md", "运行命令 · npm test"]);
+    expect(steps.map((step) => step.status)).toEqual(["ok", "error"]);
+    // 每一行都指向导入后的那条任务，而不是原机器上的 id
+    expect(steps.map((step) => step.taskId)).toEqual([task.id, task.id]);
+    expect(artifacts.map((artifact) => artifact.taskId)).toEqual([task.id]);
+    expect(artifacts.map((artifact) => artifact.path)).toEqual(["D:\\ws\\report.md"]);
+    // 任务挂在导入后的那份会话上，而不是原会话 id
+    expect(target.sessions.get(task.sessionId)?.title).toBe("跑构建");
+  });
+
+  it("老包（第 1 版格式，没有 taskRuns）照样能导：按空处理", () => {
+    const host = makeHost();
+    const parsed = parseImportBundle({
+      meta: { formatVersion: EXPORT_FORMAT_VERSION, scope: "full", exportedAt: 1, appVersion: "0.1.0", counts: { bots: 0 } },
+      providers: [],
+      bots: [],
+      ui: null,
+      sessions: [],
+      messages: [],
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.bundle.taskRuns).toEqual([]);
+
+    const outcome = host.transfer.importBundle(toImportInput(parsed.bundle, { providers: [] }));
+    expect(outcome.imported["taskRuns"]).toBe(0);
+    expect(outcome.skipped).toEqual([]);
+  });
+
+  it("任务所属的会话没进来时，任务连同它的步骤/产物一起跳过并计入 skipped", () => {
+    const host = makeHost();
+    const outcome = host.transfer.importBundle({
+      bots: [],
+      sessions: [],
+      messages: [],
+      taskRuns: [
+        {
+          sessionId: "s-不存在",
+          botName: null,
+          command: "npm test",
+          status: "done",
+          createdAt: 1,
+          startedAt: 1,
+          finishedAt: 2,
+          exitCode: 0,
+          outputBytes: 10,
+          steps: [
+            { seq: 1, toolName: "run_command", label: "运行命令 · npm test", status: "ok", startedAt: 1, finishedAt: 2, note: null },
+          ],
+          artifacts: [{ path: "D:\\ws\\a.md", bytes: 1, createdAt: 2 }],
+        },
+      ],
+    });
+    expect(outcome.imported["taskRuns"]).toBe(0);
+    expect(outcome.skipped).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ table: "taskRuns", count: 1 }),
+        expect.objectContaining({ table: "taskSteps", count: 1 }),
+        expect.objectContaining({ table: "taskArtifacts", count: 1 }),
+      ]),
+    );
+    expect(host.tasks.list("all", 10)).toEqual([]);
+  });
+
+  it("包里的任务是「运行中」：导入后是「已中断」，不会永远转圈", async () => {
+    const host = makeHost();
+    const session = host.sessions.create({ agentId: "default", title: "跑到一半" });
+    host.transfer.importBundle({
+      bots: [],
+      sessions: [
+        { id: session.id, botName: "HiBot", title: "跑到一半", createdAt: 1, updatedAt: 1, participants: ["HiBot"] },
+      ],
+      messages: [],
+      taskRuns: [
+        {
+          sessionId: session.id,
+          botName: "HiBot",
+          command: "npm run build",
+          status: "running",
+          createdAt: 1,
+          startedAt: 1,
+          finishedAt: null,
+          exitCode: null,
+          outputBytes: 0,
+          steps: [],
+          artifacts: [],
+        },
+      ],
+    });
+    const [task] = host.tasks.list("all", 10);
+    // 这台机器上没有那个进程：照抄 running 会让界面一直等一个永远不会来的结果
+    expect(task?.status).toBe("interrupted");
+  });
+});
+
 describe("审计 CSV", () => {
   it("逗号、引号、换行都转义，列不会错位", () => {
     const csv = toAuditCsv([

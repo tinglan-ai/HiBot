@@ -56,3 +56,52 @@ export function applyMotionPreference(document: MotionDocument, preference: Moti
   if (preference === "reduced") document.documentElement.setAttribute("data-motion", "reduced");
   else document.documentElement.removeAttribute("data-motion");
 }
+
+/** `storage` 事件源的可用子集（与 lib/theme 的 StorageEventSource 同一个形状） */
+export interface MotionEventSource {
+  addEventListener(type: "storage", listener: (event: { readonly key: string | null }) => void): void;
+  removeEventListener(type: "storage", listener: (event: { readonly key: string | null }) => void): void;
+}
+
+/**
+ * 跟着别的窗口改偏好（多窗口：ADR-0012）。
+ *
+ * storage 事件**只在别的窗口改动时触发**，同一个窗口写 localStorage 不会惊动自己，
+ * 正好是"另一扇窗口改了 → 我这边跟着变"要的那半。
+ * 返回退订器：监听是能摘掉的，不然热重载会一层层叠上去。
+ */
+export function startMotionSync(env: {
+  store: MotionStore | null;
+  document: MotionDocument;
+  events: MotionEventSource;
+}): () => void {
+  const listener = (event: { readonly key: string | null }): void => {
+    // key 为 null = 整个存储被清空：也重新读一遍（退回跟随系统）
+    if (event.key !== null && event.key !== MOTION_STORAGE_KEY) return;
+    applyMotionPreference(env.document, readMotionPreference(env.store));
+  };
+  env.events.addEventListener("storage", listener);
+  return () => {
+    env.events.removeEventListener("storage", listener);
+  };
+}
+
+function browserStore(): MotionStore | null {
+  try {
+    return window.localStorage;
+  } catch {
+    // 存储被禁：读不到偏好就等于"跟随系统"，监听留着也无害
+    return null;
+  }
+}
+
+/**
+ * 模块加载时就挂上。
+ *
+ * 渲染器里没有别的地方会订阅动效偏好（main.tsx 只在首帧 apply 一次，开关状态在 App 的
+ * useState 里），所以监听挂在这里；模块只加载一次，监听也就只挂一次。
+ * 单测跑在 node 里没有 window：整段跳过，环境判断写在前面而不是靠 try 兜。
+ */
+if (typeof window !== "undefined") {
+  startMotionSync({ store: browserStore(), document, events: window });
+}
