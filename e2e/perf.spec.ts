@@ -415,8 +415,12 @@ test("冷启动：3 次真进程启动到可交互", async () => {
    *   所以「包体/窗口时机/骨架」三样加起来也没把它送进线内，别再往这三个方向使劲。
    * 四次都没进线（最乐观 874ms），现在加断言只会 100% 红。
    *
-   * 什么时候补：判据是「数据库宽命中 ≤ 180ms」（这一版回填走 LIKE，基准从 146 涨到 166–170）
-   * 的机器状态下稳定量到 < 800ms，再加回来。
+   * 什么时候补（判据 2026-11-20 更新，依据见下面的第四次复测）：
+   * 「数据库宽命中 6 次的中位 ≤ 190ms 且最坏 ≤ 210ms」。190/210 是今天两簇实测的中点
+   * （清静簇中位 172.8/179.1、最坏 192.3/205.7；忙簇 202.1/204.2、最坏 215.3/256.3）。
+   * 旧的「≤ 180ms」太紧：今天这份 spec 原样跑是 168.9/182.7（合格），而只是略微忙一点的
+   * 批次就 191.7/201.6——条件没变却被判成"不可比"，那不是更严，是刻度不够。
+   * 判据只用来分「清静/忙」两档，别拿它做细判决：这个数自己的批内极差就有 8–38%。
    *
    * 2026-11-20 补查（《07》§14）：剩下的 ~269ms **不是界面代码在花**，三条证据：
    * - 可交互 → 首次内容绘制 = 262–269ms（e2e/lcp.spec.ts 新增的分段；机器比 §13 忙 ~100ms
@@ -434,6 +438,26 @@ test("冷启动：3 次真进程启动到可交互", async () => {
    *   if (REAL_WINDOW) budget(median(lcp), 800, "首屏 LCP P50");
    * headless 通常无帧、拿不到 LCP，但**偶尔也拿得到**（2026-11-20 那次 3 次里有 1 次是
    * 747.9ms，像凭空达标）。不加判断会变成"有时跳过、有时用没有帧的样本判"，比不加还糟。
+   *
+   * 2026-11-20 第四次复测（《07》§17）：**宽命中 165ms 与 220ms 的差别是这个数的噪声，不是回归。**
+   * 起因：上一轮这份 spec 量到 220ms（早一轮 165ms），当时判不了是环境还是回归。
+   * 这次在同一台机器、同一份种子数据上跑了 9 批 × 每批 6 次（一个进程 = 一批，
+   * 每批重新灌 10 万条、重新 openDb），每批内部交错量"门禁路径 / 裸 LIKE / sync"：
+   * - 前 6 批（90 秒内跑完）：批中位 172.8 / 191.7 / 204.2 / 195.1 / 202.1 / 179.1，
+   *   最坏值 192.3–256.3；单个样本 158.3–256.3。**相邻两批就能差 31ms。**
+   * - 隔 4 分钟再跑 3 批：187.0 / 197.2 / **356.2**（那一批所有格同时翻倍，
+   *   窄命中 74→154.5、回填 2.8→3.7 秒，是别的活抢了机器）。
+   * - 于是 165 → 220（+33%）落在"一行代码不改也能漂出来"的范围里；而且这期间
+   *   packages/store 的 search.ts / messages.ts 与这份 spec 的检索段**一行没改**
+   *   （git log -S "10 万消息下的搜索与分页" 只有创建那一条），回归在构造上就不成立。
+   *   同一晚三次跑这份 spec 的落点就是这把尺子的刻度：165 → 220 → 171.3。
+   * - 那 220ms 是什么：裸 LIKE 全表扫 179.7ms + 每次顺带刷 500 行索引 13.1ms。
+   *   真正贵的是**命中 2.5 万条之后的 GROUP BY + ORDER BY**——同批窄命中只 76.2ms、
+   *   FTS5 的 MATCH 只要 8.9ms，两条路在宽命中下都是被那 2.5 万行拖住的。
+   * 所以 **300ms 预算不调**，但"余量还有多少"不该只报一个数：
+   * 清静档 300−(159–183) ≈ **117–141ms**，忙档 300−(204–256) ≈ **44–96ms**。
+   * 要往消息流里加东西，按 44ms 规划；而这一格的分辨率只有 ±20ms 起，
+   * 单次跑出来的红/绿都别当信号（§11.3 已经为同类现象红过一次）。
    */
   saveResult("env", machine());
 });
@@ -823,6 +847,9 @@ interface StoreModule {
     ): { messages: unknown[]; hasMore: boolean };
     listBySession(sessionId: string, limit?: number, beforeSeq?: number): unknown[];
     get(id: string): unknown;
+    /** 存量回填：要把它推到 done 才量得到"预热之后"那条路（见下面的 FTS 那一段） */
+    syncSearchIndex(options?: { batchSize?: number; maxBatches?: number }): { done: boolean; remaining: number };
+    indexState(): { mode: "fts5" | "like"; warmup: "pending" | "running" | "done" };
   };
 }
 interface BenchDb {
@@ -942,7 +969,8 @@ test("数据库检索：10 万消息下的搜索与分页（不跑 Electron）",
     const messages = store.createMessagesRepo(db);
     /**
      * 三个查询各有各的用途，不能只报一个数：
-     * - hitQuery 会命中约 1.26 万条（正文语料里本来就有"数据库迁移"这个词），
+     * - hitQuery 会命中 25100 条（语料里"数据库迁移……"这句占 8 句中的 2 个位置 = 25%，
+     *   再加 100 个埋点；2026-11-20 两次实测都是 25100，旧注释写的"约 1.26 万"是错的），
      *   而 search 是 GROUP BY 后再 ORDER BY，LIMIT 20 并不能让它少分组；
      * - narrowQuery 只命中埋点那 100 条，用来区分"扫表成本"与"分组成本"；
      * - missQuery 一条都不命中，是最坏情况（一定要扫完 10 万行）。
@@ -970,6 +998,42 @@ test("数据库检索：10 万消息下的搜索与分页（不跑 Electron）",
     // 所以直接数一遍（只用于写报告，不进计时）
     const matchCount = (db.prepare("SELECT COUNT(*) AS n FROM message_parts WHERE kind = 'text' AND content LIKE ?").get("%数据库迁移%") as { n: number }).n;
 
+    /**
+     * 预热之后的同一句宽命中（**只报数，不进预算**）。
+     *
+     * 为什么必须补这一格：上面那 6 次量的是"索引还没刷完、搜索整体退回 LIKE"的成本，
+     * 那是升级后头几秒的用户体验；日常那次搜索走的是 FTS5。上一轮报告里这两个数被
+     * 混着引用了——"索引之后 1-2ms"其实是窄命中的数（store 那份基准里命中只有 5 条），
+     * 拿来估宽命中的余量会把余量算大一个数量级。
+     *
+     * 2026-11-20 实测（9 批 × 6 次，同机同数据）：预热后宽命中批中位 150.7–246.5ms
+     * （9 批中位 198.4），和 LIKE 的 172.8–204.2 是**同一量级**——贵的不是匹配
+     * （MATCH 只要 7–10ms），是命中 2.5 万条之后那个 GROUP BY（≈129ms）+ ORDER BY。
+     * 所以"上了 FTS5 宽命中就变快"这句话对宽命中不成立，只有窄命中成立（1-2ms）。
+     *
+     * 为什么只打印、不门禁：这条比 LIKE 那条更响（同一份代码 90 秒内批间漂 15–50%，
+     * LIKE 是 8–38%、且与机器负载不相关）。把噪音更大的那条塞进 300ms 门禁，
+     * 只会让它按机器忙闲红绿乱跳（§11.3 已经为同类现象红过一次），
+     * 而它并不会让"搜索到底慢不慢"这个判决更准——宽命中下它和 LIKE 是同一个成本。
+     *
+     * dbSizeMb 是在这一步**之前**取的，所以仍是 42.7MB 那个和历次可比的数；
+     * 刷满索引之后库会到 77.9MB（索引约占 35MB），别拿两个数互相比。
+     */
+    const backfillAt = performance.now();
+    let progress = messages.syncSearchIndex({ batchSize: 500, maxBatches: 20 });
+    while (!progress.done) progress = messages.syncSearchIndex({ batchSize: 500, maxBatches: 20 });
+    const backfillMs = performance.now() - backfillAt;
+    const indexState = messages.indexState();
+    /*
+     * 模式必须是 fts5：不是的话下面这 6 次量的还是 LIKE，报出去就是一个
+     * 顶着"预热后"名头的假数——宁可在没有 FTS5 的构建上红，也不要有这种数。
+     * （store 的基准用例对"没有 FTS5"已经硬性红过，这里是同一件事的第二道闸。）
+     */
+    expect(indexState).toEqual({ mode: "fts5", warmup: "done" });
+    // 首查单独一笔：虚表刚灌满，第一次去查它要立查询计划，和"第 2–7 次"不是一个成本
+    const ftsFirst = timeRuns(() => messages.search({ agentId: seeded.agentId, query: hitQuery, limit: 20 }), 1);
+    const searchFts = timeRuns(() => messages.search({ agentId: seeded.agentId, query: hitQuery, limit: 20 }), 6);
+
     const result = {
       machine: machine(),
       seed: seedResult,
@@ -990,6 +1054,16 @@ test("数据库检索：10 万消息下的搜索与分页（不跑 Electron）",
         missMs: searchMiss.map(round1),
         missMedianMs: round1(median(searchMiss.slice(1))),
         missWorstMs: round1(Math.max(...searchMiss)),
+        /** 预热之后（走 FTS5）的同一句宽命中：报数，不进预算，理由见上面那段注释 */
+        ftsAfterBackfill: {
+          mode: indexState.mode,
+          warmup: indexState.warmup,
+          backfillMs: round1(backfillMs),
+          firstMs: round1(ftsFirst[0] ?? 0),
+          ms: searchFts.map(round1),
+          medianMs: round1(median(searchFts)),
+          worstMs: round1(Math.max(...searchFts)),
+        },
       },
       page: {
         firstPageMs: firstPage.map(round1),
@@ -1007,8 +1081,24 @@ test("数据库检索：10 万消息下的搜索与分页（不跑 Electron）",
         "ms／不命中 中位数 " + result.search.missMedianMs + "ms（最坏 " + result.search.missWorstMs +
         "ms）／按 seq 取一页 中位数 " + result.page.firstPageMedianMs + "ms／库 " + sizeMb + "MB",
     );
+    console.log(
+      "[perf] 预热后同一句宽命中（走 FTS5）：中位数 " + result.search.ftsAfterBackfill.medianMs +
+        "ms（最坏 " + result.search.ftsAfterBackfill.worstMs + "ms，首查 " + result.search.ftsAfterBackfill.firstMs +
+        "ms）／回填 10 万条约 " + result.search.ftsAfterBackfill.backfillMs + "ms（只报数，不进预算）",
+    );
 
-    // 预算：搜索 < 300ms、按 seq 取一页 < 5ms
+    /*
+     * 预算：搜索 < 300ms、按 seq 取一页 < 5ms。
+     *
+     * **300 不动，口径也不动**（2026-11-20 复核）。这一格量的仍然是"升级后、索引还没
+     * 刷完，搜索退回 LIKE"的那 6 次，取最坏值——它不随索引状态漂，是最诚实的上界。
+     * 曾经考虑过"两条路都报、worst 只算更慢的那个"：复核后没改，因为
+     *  1) 宽命中下 FTS 并不更快（147–247ms vs LIKE 173–204ms），谁的 worst 更慢是随机的；
+     *  2) FTS 那条与机器负载强相关（相关 0.80），LIKE 那条不相关（−0.37），
+     *     换成更响的那条只会让门禁按机器忙闲红绿乱跳，判决反而不稳；
+     *  3) 它还得让这份 spec 多付一次 10 万行回填（2.5–4.0 秒），换到的判决与现在一样。
+     * 所以 FTS 那一格只打印（见上面 ftsAfterBackfill），不进 budget()。
+     */
     budget(result.search.hitWorstMs, 300, "10 万消息搜索（宽命中）");
     budget(result.search.narrowWorstMs, 300, "10 万消息搜索（窄命中）");
     budget(result.search.missWorstMs, 300, "10 万消息搜索（不命中）");
