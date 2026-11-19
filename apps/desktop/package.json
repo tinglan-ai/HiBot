@@ -8,6 +8,7 @@
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "package:win": "electron-vite build && electron-builder --win",
+    "verify:package": "node ../../scripts/verify-package.mjs",
     "test": "vitest run"
   },
   "dependencies": {
