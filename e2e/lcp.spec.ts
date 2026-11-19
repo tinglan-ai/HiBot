@@ -254,6 +254,14 @@ interface BootSample {
   /** 可交互那一刻骨架是否已经摘掉：摘晚了它会一直盖着界面 */
   skeletonGoneAtInteractive: boolean;
   procToVisibleMs: number | null;
+  /**
+   * 进程创建 → 文档创建（渲染器 timeOrigin）。
+   *
+   * 这一格是《07》§14 里"另一段地板"的直接读数：它之前是 Electron 二进制 + 主进程 bundle +
+   * 宿主启动 + new BrowserWindow，之后才是"文档建出来到首帧上屏"。两段各自定预算时都用得上，
+   * 也是判断"这一轮改的是启动还是首帧"的唯一分界。
+   */
+  procToDocMs: number | null;
   procToInteractiveMs: number | null;
   procToFcpMs: number | null;
   procToLcpMs: number | null;
@@ -405,6 +413,7 @@ async function bootOnce(run: number): Promise<BootSample> {
       lcpIsSkeleton: lcp !== null && lcp.className.includes("boot-skeleton"),
       skeletonGoneAtInteractive,
       procToVisibleMs: visible.ms,
+      procToDocMs: round1(renderer.timeOrigin - procStart),
       procToInteractiveMs: at("hibot:first-interactive"),
       procToFcpMs: fcp === undefined ? null : renderer.timeOrigin + fcp - procStart,
       procToLcpMs: lcp === null ? null : renderer.timeOrigin + lcp.startTime - procStart,
@@ -444,6 +453,7 @@ function report(label: string, samples: BootSample[]): void {
     console.log(
       "  #" + String(sample.run) +
         " show " + String(sample.procToShownMs === null ? "?" : round1(sample.procToShownMs)) +
+        " 文档 " + String(sample.procToDocMs === null ? "?" : round1(sample.procToDocMs)) +
         " 可见 " + String(sample.procToVisibleMs === null ? "?" : round1(sample.procToVisibleMs)) +
         " 可交互 " + String(sample.procToInteractiveMs) +
         " FCP " + String(sample.procToFcpMs) +
@@ -453,7 +463,14 @@ function report(label: string, samples: BootSample[]): void {
         "；可交互→可见 " + String(sample.interactiveToVisibleMs) +
         "，可见→LCP " + String(sample.visibleToLcpMs) +
         "，可交互→FCP " + String(sample.interactiveToFcpMs) +
-        "，FCP→LCP " + String(sample.fcpToLcpMs) + "）",
+        "，FCP→LCP " + String(sample.fcpToLcpMs) +
+        "，文档→FCP " +
+          String(
+            sample.procToDocMs === null || sample.procToFcpMs === null
+              ? "?"
+              : round1(sample.procToFcpMs - sample.procToDocMs),
+          ) +
+        "）",
     );
     // 长任务 / LoAF 只在有东西可报时才单独打一行：headless 下它们一般都是空的
     if (sample.longTasks.length > 0 || sample.loaf.length > 0) {
@@ -475,6 +492,10 @@ test((REAL_WINDOW ? "真窗口" : "headless") + "首屏 LCP：3 次冷启动", a
   const shown = samples.map((s) => s.procToShownMs).filter((v): v is number => v !== null);
   const interactive = samples.map((s) => s.procToInteractiveMs).filter((v): v is number => v !== null);
   const fcp = samples.map((s) => s.procToFcpMs).filter((v): v is number => v !== null);
+  const doc = samples.map((s) => s.procToDocMs).filter((v): v is number => v !== null);
+  const docToFcp = samples
+    .map((s) => (s.procToDocMs === null || s.procToFcpMs === null ? null : round1(s.procToFcpMs - s.procToDocMs)))
+    .filter((v): v is number => v !== null);
   const interactiveToVisible = samples.map((s) => s.interactiveToVisibleMs).filter((v): v is number => v !== null);
   const visibleToLcp = samples.map((s) => s.visibleToLcpMs).filter((v): v is number => v !== null);
   const interactiveToFcp = samples.map((s) => s.interactiveToFcpMs).filter((v): v is number => v !== null);
@@ -500,6 +521,12 @@ test((REAL_WINDOW ? "真窗口" : "headless") + "首屏 LCP：3 次冷启动", a
     },
     procToInteractiveMs: { values: interactive.map(round1), median: round1(median(interactive)) },
     procToFcpMs: { values: fcp.map(round1), median: fcp.length === 0 ? null : round1(median(fcp)) },
+    procToDocMs: { values: doc.map(round1), median: doc.length === 0 ? null : round1(median(doc)) },
+    docToFcpMs: {
+      values: docToFcp,
+      median: docToFcp.length === 0 ? null : round1(median(docToFcp)),
+      note: "文档创建 → 首次内容绘制：§15 里那两段地板的分界（之前是启动，之后是首帧上屏）",
+    },
     interactiveToVisibleMs: { values: interactiveToVisible.map(round1), median: interactiveToVisible.length === 0 ? null : round1(median(interactiveToVisible)) },
     visibleToLcpMs: { values: visibleToLcp.map(round1), median: visibleToLcp.length === 0 ? null : round1(median(visibleToLcp)) },
     budgetMs: LCP_BUDGET_MS,
@@ -511,13 +538,15 @@ test((REAL_WINDOW ? "真窗口" : "headless") + "首屏 LCP：3 次冷启动", a
   console.log(
     "[perf/lcp] 中位：窗口 show " + String(summary.procToShownMs.median) +
       "ms／窗口可见(isVisible 上界) " + String(summary.procToVisibleMs.median) +
+      "ms／文档 " + String(summary.procToDocMs.median) +
       "ms／可交互 " + String(summary.procToInteractiveMs.median) +
       "ms／FCP " + String(summary.procToFcpMs.median) +
       "ms／LCP " + String(summary.procToLcpMs.median) +
       "ms（预算 " + String(LCP_BUDGET_MS) + "ms，最大 " + String(lcp.length === 0 ? null : round1(Math.max(...lcp))) + "ms）",
   );
   console.log(
-    "[perf/lcp] 拆分：可交互→FCP 中位 " + String(summary.interactiveToFcpMs.median) +
+    "[perf/lcp] 拆分：文档→FCP 中位 " + String(summary.docToFcpMs.median) +
+      "ms／可交互→FCP 中位 " + String(summary.interactiveToFcpMs.median) +
       "ms／FCP→LCP 中位 " + String(summary.fcpToLcpMs.median) +
       "ms（trace " + (TRACE_ENABLED ? "开" : "关") + "）",
   );
