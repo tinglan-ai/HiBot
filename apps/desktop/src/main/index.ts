@@ -1,10 +1,12 @@
+import { writeSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import { BrowserWindow, app, dialog, ipcMain, safeStorage, screen, shell } from "electron";
 import { startHost, type HostHandle, type SecretBox } from "@hibot/host";
 import {
   DEEP_LINK_CHANNEL,
   DEEP_LINK_PROTOCOL,
+  describeRegistration,
   findDeepLink,
   parseDeepLink,
   type DeepLinkTarget,
@@ -50,6 +52,23 @@ startupLog.stage("userData", { dir: dataDir });
 const headless = process.env.HIBOT_HEADLESS === "1";
 /** 开机自启带的参数：这次启动只到托盘，不把窗口弹到用户脸上 */
 const startHidden = process.argv.includes(AUTOSTART_ARG);
+
+/**
+ * 显式要求这次启动把 hibot:// 注册给系统。
+ *
+ * 为什么要有：setAsDefaultProtocolClient 至今没有任何自动化测试真正执行过它——无头跑测试
+ * 不该改这台机器的注册表，于是"注册到底成不成"一直只能靠读代码相信。带上这个开关就可以
+ * 一条命令验证完，结果进启动日志（protocol.registered），失败带原因。
+ */
+const shouldRegisterProtocol = process.argv.includes("--register-protocol");
+
+/**
+ * 只打印"按当前平台会注册成什么"并退出，**不写注册表**。
+ *
+ * 这是协议注册唯一能自动跑的验证路径：它打印的就是 describeRegistration 的结果，
+ * 与真正注册用的是同一份计算，所以"打印对了、注册却不对"只可能出在注册表那一侧。
+ */
+const printProtocol = process.argv.includes("--print-protocol");
 
 /** 崩溃详情进日志前截断：一个超长堆栈不该把启动日志撑成几 MB */
 const CRASH_TEXT_MAX = 4000;
@@ -170,26 +189,54 @@ function deliverDeepLink(target: DeepLinkTarget): void {
   contents.send(DEEP_LINK_CHANNEL, target);
 }
 
+/** 注册与打印共用的入参：只从 process 上取那三个字段，保证两条路径算的是同一件事 */
+function registrationInput(): { defaultApp: boolean; execPath: string; entry: string | undefined } {
+  return { defaultApp: process.defaultApp === true, execPath: process.execPath, entry: process.argv[1] };
+}
+
+/**
+ * 只打印"会注册成什么"然后退出。
+ *
+ * 放在单实例锁与 whenReady 之前：这条路径不建窗口、不起宿主、不碰注册表，
+ * 所以另一台 HiBot 正在运行时它照样能回答，跑一次只花一次 Electron 启动的时间。
+ */
+if (printProtocol) {
+  // writeSync：process.exit 会截断管道里还没刷出去的异步 stdout，自动化就什么都断言不到
+  writeSync(
+    1,
+    JSON.stringify({ kind: "protocol-registration", ...describeRegistration(registrationInput()) }) + "\n",
+  );
+  process.exit(0);
+}
+
 /**
  * 把 hibot:// 注册给本应用。
  *
  * 未打包时（process.defaultApp）必须把 execPath 与入口一起交给系统：只注册协议名
  * 的话，系统会去启动一个裸的 electron.exe，它不知道要跑哪个应用——这是 Electron
- * 文档里明确要求分开处理的分支。
+ * 文档里明确要求分开处理的分支。这条判断只有一份，在 describeRegistration（deep-link.ts）。
  *
  * 失败只 warn：注册表被组策略锁住、或用户另外装了一个抢注同一协议的软件时，
  * 深链不生效而已，应用必须照常启动。
  */
 function registerDeepLinkProtocol(): void {
+  const plan = describeRegistration(registrationInput());
   try {
-    const entry = process.argv[1];
     const registered =
-      process.defaultApp === true && entry !== undefined
-        ? app.setAsDefaultProtocolClient(DEEP_LINK_PROTOCOL, process.execPath, [resolve(entry)])
+      plan.args.length > 0
+        ? app.setAsDefaultProtocolClient(DEEP_LINK_PROTOCOL, plan.executable, plan.args)
         : app.setAsDefaultProtocolClient(DEEP_LINK_PROTOCOL);
-    startupLog.stage("deepLink", { registered });
+    // 真机验证时要能一眼看出"注册了没有、没成是为什么"，所以结论与原因写在同一行日志里
+    startupLog.stage(
+      "protocol",
+      registered ? { registered } : { registered, reason: "系统没有接受注册（组策略锁住或已被别的程序占用）" },
+    );
     if (!registered) console.warn("[hibot] hibot:// 没能注册（深链将不可用）");
   } catch (error) {
+    startupLog.stage("protocol", {
+      registered: false,
+      reason: error instanceof Error ? error.message : String(error),
+    });
     console.warn("[hibot] 注册 hibot:// 失败（深链将不可用）", error);
   }
 }
@@ -493,8 +540,9 @@ if (!gotLock) {
       autostart: isAutostartEnabled(),
     });
     // 注册 hibot:// 是"锦上添花"：失败只在日志里留一行，不影响启动。
-    // 无头（E2E / 截图）时不注册——测试不该去改这台机器的注册表。
-    if (!headless) registerDeepLinkProtocol();
+    // 无头（E2E / 截图）时不注册——测试不该去改这台机器的注册表；
+    // --register-protocol 是例外：那不是测试替用户决定，是有人明确要求验一次注册。
+    if (!headless || shouldRegisterProtocol) registerDeepLinkProtocol();
 
     createWindow();
     startupLog.stage("window");

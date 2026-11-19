@@ -1,5 +1,12 @@
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { MAX_DEEP_LINK_LENGTH, findDeepLink, parseDeepLink } from "./deep-link.js";
+import {
+  DEEP_LINK_PROTOCOL,
+  MAX_DEEP_LINK_LENGTH,
+  describeRegistration,
+  findDeepLink,
+  parseDeepLink,
+} from "./deep-link.js";
 
 /**
  * 深链是外部输入：任何程序、任何网页都能构造一条 hibot:// 丢给系统。
@@ -74,5 +81,34 @@ describe("从 argv 里找深链", () => {
 
   it("非 hibot: 开头的参数根本不进解析", () => {
     expect(findDeepLink(["https://example.com/hibot://open/tasks"])).toBeNull();
+  });
+});
+
+/**
+ * 注册给系统的命令。
+ *
+ * 这段逻辑以前埋在 main/index.ts 里，只能靠"读代码相信它"；拆成纯函数之后，
+ * 至少"会注册成什么"这条能被断言，--print-protocol 打印的也是同一份结果。
+ * 注意它证明的只是**算出来的命令**：注册表有没有真的被写进去，本仓库仍然没有自动化覆盖。
+ */
+describe("注册成什么命令", () => {
+  const execPath = "C:\\Program Files\\HiBot\\HiBot.exe";
+
+  it("打包版只登记 exe，不塞入口参数（系统只把 URL 交给它）", () => {
+    expect(describeRegistration({ defaultApp: false, execPath })).toEqual({
+      protocol: DEEP_LINK_PROTOCOL,
+      executable: execPath,
+      args: [],
+    });
+  });
+
+  it("开发版必须把应用入口一起交出去：少了它系统只会启动一个裸的 electron.exe", () => {
+    const plan = describeRegistration({ defaultApp: true, execPath, entry: "apps/desktop" });
+    expect(plan.args).toEqual([resolve("apps/desktop")]);
+    expect(plan.executable).toBe(execPath);
+  });
+
+  it("开发版拿不到入口时退回只登记协议名（老行为，别在这里抛异常）", () => {
+    expect(describeRegistration({ defaultApp: true, execPath, entry: undefined }).args).toEqual([]);
   });
 });

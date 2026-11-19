@@ -142,6 +142,40 @@ export function toolActionLabel(toolName: string): string {
   return TOOL_ACTION_LABELS[toolName] ?? DEFAULT_ACTION_LABEL;
 }
 
+/**
+ * 工具 → 类别名词（"删除"、"命令"）。审批中心的合并卡标题用它：「3 个同类操作 · 删除」。
+ *
+ * 和上面那份动词表是**两个词性、一份词源**：审批卡要说"它要做什么"（「删除 · build」），
+ * 合并卡要说"这是哪一类事"（「3 个同类操作 · 删除」）。词性不同不能共用一条字符串，
+ * 但账本只能有一本——分头写两份的结果已经见过：delete_path 一处叫「删除」、
+ * 另一处叫「删掉」，用户以为在说两件事。
+ *
+ * 与 TOOL_ACTION_LABELS 的措辞差异是刻意保留的，别顺手"统一"：
+ * search_files 的动作是「搜索文件」，塞进合并卡标题会变成「3 个同类操作 · 搜索文件」，
+ * 比「· 找文件」长一截，窄面板里标题会被挤断。
+ */
+const TOOL_NOUNS: Readonly<Record<string, string>> = {
+  delete_path: "删除",
+  run_command: "命令",
+  write_file: "写文件",
+  edit_file: "改文件",
+  read_file: "读文件",
+  list_dir: "看目录",
+  search_files: "找文件",
+};
+
+/**
+ * 没登记名词的工具给通用类别。
+ *
+ * 导出它是因为调用方要区分"查到了"和"没查到"：合并卡对没查到的工具还会再试一次
+ * 描述前缀，把兜底词写死在两处就是又一次可漂移的复制。
+ */
+export const UNKNOWN_TOOL_NOUN = "操作";
+
+export function toolNoun(toolName: string): string {
+  return TOOL_NOUNS[toolName] ?? UNKNOWN_TOOL_NOUN;
+}
+
 /** 标题上限：再长就会换行盖住"允许"按钮，用户反而看不见那个要点的东西。 */
 const MAX_DESCRIPTION_CHARS = 400;
 
