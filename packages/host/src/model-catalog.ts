@@ -2,7 +2,14 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ModelCapabilities } from "@hibot/protocol";
-import { capabilityCacheKey, classifyProbe, probeRequestBody } from "./capability.js";
+import {
+  type ProbeResponse,
+  capabilityCacheKey,
+  classifyProbe,
+  classifyStreamProbe,
+  probeRequestBody,
+  probeStreamRequestBody,
+} from "./capability.js";
 import { readProvidersConfig, type ProviderConfig } from "./config.js";
 import type { SecretStore } from "./secrets.js";
 
@@ -49,8 +56,8 @@ export interface ModelCatalog {
   /**
    * 探测这个网关+模型支不支持工具调用。
    *
-   * 会真的发一次 chat/completions（约 1 token），所以只由用户点「检测」触发，
-   * 24 小时内的结论直接回缓存（refresh=true 强制重测）。
+   * 会真的发两次极小的 chat/completions（各约 1 token；先 tools 再 stream），
+   * 所以只由用户点「检测」触发，24 小时内的结论直接回缓存（refresh=true 强制重测）。
    * 探测失败一律回 unknown，不抛错——"测不出来"不是一个需要用户处理的错误。
    */
   probeCapabilities(providerId: string, options?: { refresh?: boolean }): Promise<ModelCapabilities>;
@@ -74,7 +81,7 @@ export interface ModelCatalogOptions {
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_TTL_MS = 60 * 60 * 1000;
-/** 探测结论比模型清单更"贵"（真的花了一次请求），缓存久一点，用户重开设置不必再花钱 */
+/** 探测结论比模型清单更"贵"（真的花了两次请求），缓存久一点，用户重开设置不必再花钱 */
 const DEFAULT_PROBE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** 缓存文件名。与 config.json 同目录：备份 dataDir 时一起带走 */
@@ -128,11 +135,25 @@ function parseProbes(raw: unknown): Record<string, ModelCapabilities> {
     if (typeof value !== "object" || value === null) continue;
     const item = value as Record<string, unknown>;
     const tools = item["tools"];
+    const stream = item["stream"];
+    const streamReason = item["streamReason"];
     const reason = item["reason"];
     const probedAt = item["probedAt"];
     if (tools !== true && tools !== false && tools !== "unknown") continue;
     if (typeof reason !== "string" || typeof probedAt !== "number" || !Number.isFinite(probedAt)) continue;
-    probes[key] = { tools: tools === true || tools === false ? tools : "unknown", reason, probedAt };
+    probes[key] = {
+      tools: tools === true || tools === false ? tools : "unknown",
+      /*
+       * 旧缓存条目只有 tools（上一版探测只测了这一项）。
+       *
+       * 缺了就当 unknown，绝不能当 false：false 会让宿主把整轮对话改成非流式，
+       * 等于因为"这一项还没测过"而替用户改掉默认行为。
+       */
+      stream: stream === true || stream === false ? stream : "unknown",
+      reason,
+      ...(typeof streamReason === "string" ? { streamReason } : {}),
+      probedAt,
+    };
   }
   return probes;
 }
@@ -206,6 +227,24 @@ function writeCache(path: string, file: CacheFile): void {
   }
 }
 
+/**
+ * 只读响应开头的一块就断开。
+ *
+ * 探测要的证据是"响应头/首字节是不是事件流"，而一条真的事件流可能持续很久：
+ * 把它读完等于让一次探测有挂住的风险。读到第一块就 cancel 掉——
+ * 判定够用了，也不会让设置页卡在一个迟迟不结束的网关上。
+ */
+async function readHead(res: Response): Promise<string> {
+  if (res.body === null) return "";
+  const reader = res.body.getReader();
+  try {
+    const { value } = await reader.read();
+    return value === undefined ? "" : new TextDecoder().decode(value);
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
 /** 把上游错误里的密钥擦掉再给人看：有的网关会把带 key 的 URL/请求头写进错误页 */
 function sanitizeDetail(text: string, apiKey: string): string {
   const noKey = apiKey === "" ? text : text.split(apiKey).join("***");
@@ -241,31 +280,59 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
   const cachePath = join(dataDir, MODELS_CACHE_FILE);
 
   /**
-   * 一次真实但极小的工具探测。
+   * 发一次真实但极小的探测请求。
    *
-   * 判结论的是 capability.ts 里的纯函数，这里只负责"把请求发出去、把响应体拿回来"，
+   * 判结论的是 capability.ts 里的纯函数，这里只负责"把请求发出去、把响应拿回来"，
    * 顺手擦掉可能被网关回显的密钥（有的网关真会把请求头写进错误页）。
+   *
+   * read 由调用方给：工具探测要整段响应体，流式探测只读开头一块就断开
+   * （见 readHead）。拿不到响应时统一报 status: 0，让分类函数按现状说人话。
    */
-  async function fetchCapabilities(baseURL: string, apiKey: string, model: string): Promise<ModelCapabilities> {
+  async function probeRequest(
+    baseURL: string,
+    apiKey: string,
+    body: Record<string, unknown>,
+    read: (res: Response) => Promise<string>,
+  ): Promise<ProbeResponse & { contentType: string }> {
     let res: Response;
     try {
       res = await doFetch(`${baseURL}/chat/completions`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify(probeRequestBody(model)),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       // 没有响应就没有状态码：交给分类函数按 "status: 0" 判成 unknown 并给出人话原因
       if (error instanceof Error && error.name === "TimeoutError") {
         const limit = timeoutMs < 1000 ? `${timeoutMs} 毫秒` : `${Math.round(timeoutMs / 1000)} 秒`;
-        return classifyProbe({ status: 0, bodyText: `网关没有响应（超过 ${limit}）` }, now());
+        return { status: 0, bodyText: `网关没有响应（超过 ${limit}）`, contentType: "" };
       }
       const detail = error instanceof Error ? error.message : String(error);
-      return classifyProbe({ status: 0, bodyText: sanitizeDetail(`连不上网关：${detail}`, apiKey) }, now());
+      return { status: 0, bodyText: sanitizeDetail(`连不上网关：${detail}`, apiKey), contentType: "" };
     }
-    const bodyText = sanitizeDetail(await res.text().catch(() => ""), apiKey);
-    return classifyProbe({ status: res.status, bodyText }, now());
+    const bodyText = sanitizeDetail(await read(res).catch(() => ""), apiKey);
+    return { status: res.status, bodyText, contentType: res.headers.get("content-type") ?? "" };
+  }
+
+  /**
+   * 两项能力，两次极小的请求。
+   *
+   * 顺序固定：先 tools（既有判定一字不动），再 stream。分成两次而不是一次带全：
+   * 网关拒绝时才能分清是哪一项的问题——一次带全的请求被拒，用户仍然不知道
+   * 该换模型还是该换个网关。
+   */
+  async function fetchCapabilities(baseURL: string, apiKey: string, model: string): Promise<ModelCapabilities> {
+    const toolsResponse = await probeRequest(baseURL, apiKey, probeRequestBody(model), (res) => res.text());
+    const streamResponse = await probeRequest(
+      baseURL,
+      apiKey,
+      probeStreamRequestBody(model),
+      // 2xx 才是"可能是事件流"，只读开头；错误响应要整段，判词在响应体里
+      (res) => (res.ok ? readHead(res) : res.text()),
+    );
+    const at = now();
+    return { ...classifyProbe(toolsResponse, at), ...classifyStreamProbe(streamResponse) };
   }
 
   /**
@@ -368,10 +435,12 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
       const at = now();
       // 配置不全不是"探测失败"，是一个还得先补的前提：说清楚缺哪一项，别让用户以为网关坏了
       if (provider.baseURL === "") {
-        return { tools: "unknown", reason: "还没填网关地址", probedAt: at };
+        return { tools: "unknown", stream: "unknown", reason: "还没填网关地址", probedAt: at };
       }
       const apiKey = provider.keyId === null ? null : secrets.get(provider.keyId);
-      if (apiKey === null) return { tools: "unknown", reason: "还没填 API Key", probedAt: at };
+      if (apiKey === null) {
+        return { tools: "unknown", stream: "unknown", reason: "还没填 API Key", probedAt: at };
+      }
 
       const key = capabilityCacheKey(providerId, provider.baseURL, keySuffixOf(provider), provider.model);
       if (probeOptions.refresh !== true) {
@@ -384,9 +453,10 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
        * 只缓存确定的结论。
        *
        * unknown（限流、超时、5xx）写进缓存的话，用户把额度充上之后仍会在 24 小时里
-       * 看到"未检测"，而这类结论对降级没有任何用处——它本来就等于"照旧带 tools"。
+       * 看到"未检测"，而这类结论对降级没有任何用处——它本来就等于默认行为。
+       * 两项各判各的：只要有一项测准了就值得存下来（另一项读回来仍是 unknown）。
        */
-      if (capabilities.tools !== "unknown") {
+      if (capabilities.tools !== "unknown" || capabilities.stream !== "unknown") {
         const file = readCache(cachePath);
         writeCache(cachePath, {
           version: 1,

@@ -8,7 +8,7 @@ import type {
   SaveModelSettingsInput,
   SaveProviderInput,
 } from "@hibot/protocol";
-import { capabilityCacheKey, gateToolsByCapability } from "./capability.js";
+import { capabilityCacheKey, gateToolsByCapability, nonStreamFetch } from "./capability.js";
 import {
   DEFAULT_PROVIDER_ID,
   DEFAULT_PROVIDER_NAME,
@@ -314,10 +314,33 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
       // 模型名：Bot 的覆盖优先；空字符串当成没覆盖（界面清空模型框 = 回到网关默认）
       const model = agent?.model ? agent.model : target.model;
 
-      const cacheKey = `${target.baseURL}|${target.keyId}`;
+      /*
+       * 探测结论（这里不花钱，只是读缓存）。按"网关+密钥+模型"缓存，
+       * 键在这里重算一次，和探测那边同一把钥匙。
+       */
+      const capabilities = readProbeCache(dataDir)[
+        capabilityCacheKey(target.id, target.baseURL, keySuffixOf(target), model)
+      ];
+
+      /*
+       * 已知不支持流式：在 http 这一层把请求改成非流式，拿到整块回包再摊成一条事件
+       * （见 capability.nonStreamFetch）。宿主默认按流式发，网关一降级就是整轮对话失败，
+       * 所以这一项一旦测准了就必须落到出网的请求上。
+       *
+       * 只在确定 false 时动手：unknown（没测过、限流、超时）照旧走默认的流式。
+       * 档位写进实例缓存键：同一个网关从"支持"翻到"不支持"时要换一个实例，
+       * 否则重新检测之后仍然用着带旧 fetch 的那个。
+       */
+      const downgraded = capabilities?.stream === false;
+      const cacheKey = `${target.baseURL}|${target.keyId}|${downgraded ? "no-stream" : "stream"}`;
       let provider = cached.get(cacheKey);
       if (provider === undefined) {
-        provider = createOpenAiCompatibleProvider({ id: "gateway", baseURL: target.baseURL, apiKey });
+        provider = createOpenAiCompatibleProvider({
+          id: "gateway",
+          baseURL: target.baseURL,
+          apiKey,
+          ...(downgraded ? { fetchImpl: nonStreamFetch(doFetch) } : {}),
+        });
         cached.set(cacheKey, provider);
       }
 
@@ -326,11 +349,8 @@ export function createModelRuntime(options: ModelRuntimeOptions): ModelRuntime {
        *
        * 只在确定 false 时动手：unknown（没测过、限流、超时）照旧带 tools——
        * 宁可让网关再报一次 400，也不能让一个其实支持工具的模型白白失去能力。
-       * 探测结论按"网关+密钥+模型"缓存，键在这里重算一次，和探测那边同一把钥匙。
+       * 两层降级互不干扰：tools 那层改请求内容，stream 那层改 http 形状，可以同时生效。
        */
-      const capabilities = readProbeCache(dataDir)[
-        capabilityCacheKey(target.id, target.baseURL, keySuffixOf(target), model)
-      ];
       return { provider: capabilities === undefined ? provider : gateToolsByCapability(provider, capabilities), model };
     },
   };
