@@ -19,12 +19,21 @@ import {
   WINDOW_BACKGROUND,
   pickUiPatch,
   readUiFile,
+  uiPrefsFile,
   writeUiPrefs,
-  writeWindowState,
   type UiFile,
   type UiPrefs,
 } from "./ui-prefs.js";
-import { MIN_HEIGHT, MIN_WIDTH, clampToVisibleScreen, type DisplayLike } from "./window-state.js";
+import {
+  MIN_HEIGHT,
+  MIN_WIDTH,
+  cascade,
+  clampToVisibleScreen,
+  readWindowLayout,
+  writeWindowLayout,
+  type DisplayLike,
+} from "./window-state.js";
+import { MAX_WINDOWS, createWindowRegistry } from "./windows.js";
 
 // P-01：启动期日志必须早于 electron-log / pino，也必须早于单实例锁。
 // 拿不到锁时正式日志根本不会初始化，而"启动即静默退出"正是从这条路径来的。
@@ -96,7 +105,14 @@ process.on("unhandledRejection", (reason) => {
 if (process.platform === "win32") app.setAppUserModelId("com.hibot.app");
 
 let host: HostHandle | undefined;
-let mainWindow: BrowserWindow | undefined;
+/**
+ * 所有窗口的登记处，取代原来的 mainWindow 单例。
+ *
+ * 多窗口之后"把窗口叫到眼前"问的是"最近那扇在哪"，而单例只答得出"最后创建的那扇"：
+ * 用户在窗口 B 里打字、托盘点「打开 HiBot」，却弹出 A——就是这条分支写错的样子。
+ * 为什么是它而不是裸 Map：见 main/windows.ts 顶部。
+ */
+const windows = createWindowRegistry<BrowserWindow>();
 /** 托盘对象必须留一个引用：交给 GC 之后图标会自己消失 */
 let tray: Electron.Tray | null = null;
 
@@ -141,27 +157,40 @@ function displayList(): DisplayLike[] {
  *
  * 用 getNormalBounds()：最大化/全屏状态下 getBounds() 给的是整块屏幕，
  * 拿它当"窗口大小"记忆，用户取消最大化后就得到一个满屏的普通窗口。
+ *
+ * 逐槽位读-改-写，而不是整体重写：**已经关掉的窗口的槽位必须留着**。整体重写会让
+ * "关掉窗口 2 再开一扇"退化成默认位置，用户看到的是"位置记忆坏了"。
+ *
+ * @param one 只记这一扇（关窗那一刻用）；不传就记下所有活着的窗口（退出时用）
  */
-function saveWindowState(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+function saveWindowState(one?: BrowserWindow): void {
   if (!uiFile.rememberWindow) return;
-  const bounds = mainWindow.getNormalBounds();
-  writeWindowState(dataDir, { ...bounds, maximized: mainWindow.isMaximized() });
-}
-
-/** 把窗口拎到眼前：隐藏、最小化、已经关掉三种情况都要能叫回来 */
-function showMainWindow(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    createWindow();
-    return;
+  const file = uiPrefsFile(dataDir);
+  const layout = readWindowLayout(file);
+  for (const win of one === undefined ? windows.list() : [one]) {
+    const slot = windows.slotOf(win.id);
+    if (slot === undefined || win.isDestroyed()) continue;
+    layout[slot] = { ...win.getNormalBounds(), maximized: win.isMaximized() };
   }
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  writeWindowLayout(file, layout);
 }
 
 /**
- * 窗口还没加载完时先攒着的深链目标（HIB-148）。
+ * 把"最近那扇窗口"拎到眼前：隐藏、最小化、已经关掉三种情况都要能叫回来。
+ * 一扇都不剩（全关了 / 冷启动）就新建一扇——托盘「打开 HiBot」、macOS activate、
+ * 第二次启动、深链全走这条路径。
+ */
+function showMostRecentWindow(): BrowserWindow | undefined {
+  const recent = windows.recent();
+  if (recent === undefined) return createWindow();
+  if (recent.isMinimized()) recent.restore();
+  recent.show();
+  recent.focus();
+  return recent;
+}
+
+/**
+ * 还没窗口可发时先攒着的深链目标（HIB-148）。
  *
  * 攒着的原因：主进程在 did-finish-load 之前发过去的消息落在空文档上，
  * 渲染器一侧根本没挂监听。首启就带 hibot://... 时这是**必然**发生的时序。
@@ -169,9 +198,18 @@ function showMainWindow(): void {
 let pendingDeepLink: DeepLinkTarget | null = null;
 
 /**
+ * 已经有窗口、但那扇还没加载完时的深链，按窗口 id 分开攒。
+ *
+ * 不能跟上面共用一格：多窗口时 A 的 did-finish-load 会把派人给 B 的链接发到 A 上，
+ * 用户点了链接却落在另一个窗口里。窗口真关掉时这一格要一起清（见 closed 事件）。
+ */
+const pendingDeepLinkByWindow = new Map<number, DeepLinkTarget>();
+
+/**
  * 把深链送到渲染器：能叫到前台、坏了也不影响审批。
  *
- * 窗口不在（被关掉）时 showMainWindow 会重建一个，重建的窗口加载完再补发，
+ * 发给**最后获得焦点的**窗口：那是用户正在看的那个，也是他期待的落点。
+ * 窗口全没了时 showMostRecentWindow 会重建一个，重建的窗口加载完再补发，
  * 所以"点链接 → 应用起来 → 落在需要你面板"这条路径不依赖窗口是否已存在。
  */
 function deliverDeepLink(target: DeepLinkTarget): void {
@@ -180,13 +218,19 @@ function deliverDeepLink(target: DeepLinkTarget): void {
     pendingDeepLink = target;
     return;
   }
-  showMainWindow();
-  const contents = mainWindow?.webContents;
-  if (contents === undefined || contents.isLoadingMainFrame()) {
+  // 开始投递就把手里攒的那份作废：否则同一份链接会留在"还没窗口时"这一格里，
+  // 下一扇窗口建好时又被放一遍
+  pendingDeepLink = null;
+  const win = showMostRecentWindow();
+  if (win === undefined) {
     pendingDeepLink = target;
     return;
   }
-  contents.send(DEEP_LINK_CHANNEL, target);
+  if (win.webContents.isLoadingMainFrame()) {
+    pendingDeepLinkByWindow.set(win.id, target);
+    return;
+  }
+  win.webContents.send(DEEP_LINK_CHANNEL, target);
 }
 
 /** 注册与打印共用的入参：只从 process 上取那三个字段，保证两条路径算的是同一件事 */
@@ -241,12 +285,31 @@ function registerDeepLinkProtocol(): void {
   }
 }
 
-function createWindow(): void {
-  // 记忆优先：先算出"一定看得见"的矩形，再交给 BrowserWindow。窗口一旦以屏幕外的坐标创建，
-  // 用户拿不到它，只能杀进程——P-01 里"双击没反应"就是这个样子。
-  const restored = clampToVisibleScreen(uiFile.rememberWindow ? uiFile.window : null, displayList());
+/**
+ * 开一扇窗口。第一次调用是启动那扇，之后是 Ctrl+Shift+N 与托盘「新建窗口」。
+ *
+ * 位置三选一（优先级从高到低）：这个槽位记住的矩形 → 最近那扇窗口往右下级联 32px →
+ * 主屏居中。三者最后都要过 clampToVisibleScreen：窗口一旦以屏幕外的坐标创建，
+ * 用户拿不到它，只能杀进程（P-01 里"双击没反应"就是这个样子）。
+ */
+function createWindow(): BrowserWindow | undefined {
+  if (windows.count() >= MAX_WINDOWS) {
+    // 按住 Ctrl+Shift+N 时 keydown 会连发：到顶就聚焦，不再开新的（每扇 = 一个渲染进程）
+    return showMostRecentWindow();
+  }
 
-  mainWindow = new BrowserWindow({
+  // 记忆优先：算出"一定看得见"的矩形，再交给 BrowserWindow
+  const file = uiPrefsFile(dataDir);
+  const layout = uiFile.rememberWindow ? readWindowLayout(file) : [];
+  // 槽位决定恢复哪一组位置记忆：0 号是启动那扇，之后的号由"最小空闲"分配
+  const slot = windows.nextSlot();
+  const recent = windows.recent();
+  const stored =
+    layout[slot] ??
+    (recent === undefined ? null : cascade({ ...recent.getNormalBounds(), maximized: recent.isMaximized() }));
+  const restored = clampToVisibleScreen(stored, displayList());
+
+  const win = new BrowserWindow({
     x: restored.x,
     y: restored.y,
     width: restored.width,
@@ -273,48 +336,90 @@ function createWindow(): void {
     },
   });
 
-  if (restored.maximized) mainWindow.maximize();
+  if (restored.maximized) win.maximize();
 
   // 自启带 --hidden 时第一扇窗只进托盘；无头模式（E2E/截图）也不弹窗，但页面照常渲染
   const showNow = !headless && !pendingHiddenStart;
   pendingHiddenStart = false;
-  if (showNow) mainWindow.once("ready-to-show", () => mainWindow?.show());
+  if (showNow) {
+    win.once("ready-to-show", () => {
+      if (!win.isDestroyed()) win.show();
+    });
+  }
 
   /*
    * 点 × 的语义：收进托盘（默认）或直接退出。
    *
    * saveWindowState 放在拦截之前：托盘常驻时窗口几乎不会真的 close，
    * 等到退出那一刻再记，记住的是"上次隐藏时的位置"，托盘里放一夜就过期了。
+   *
+   * 关掉最后一扇窗口时行为不变：closeToTray 开着就只是隐藏（进程留在托盘里），
+   * 关掉时 window-all-closed 照旧在非 macOS 上退出应用。
    */
-  mainWindow.on("close", (event) => {
-    saveWindowState();
+  win.on("close", (event) => {
+    saveWindowState(win);
     // 无头模式不拦截：Playwright 的 app.close() 靠这条路径退出
-    if (headless || isQuitting || !uiFile.closeToTray) {
-      mainWindow = undefined;
-      return;
-    }
+    if (headless || isQuitting || !uiFile.closeToTray) return;
     event.preventDefault();
-    mainWindow?.hide();
+    win.hide();
   });
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  // 真关掉之后才从注册表摘掉：close 里摘会让"最近窗口"指向一扇正在死的窗口
+  win.on("closed", () => {
+    windows.remove(win.id);
+    pendingDeepLinkByWindow.delete(win.id);
+  });
+
+  // 深链、托盘、单实例、activate 问的都是"最后获得焦点的那扇"
+  win.on("focus", () => windows.noteFocused(win.id));
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
     return { action: "deny" };
   });
 
-  // 页面就绪后补发攒下的深链（首启带链接、或窗口被关掉后又被链接唤起）
-  mainWindow.webContents.on("did-finish-load", () => {
-    const target = pendingDeepLink;
-    pendingDeepLink = null;
-    if (target !== null) mainWindow?.webContents.send(DEEP_LINK_CHANNEL, target);
+  // 这扇窗就绪后补发攒给它的深链（首启带链接、或窗口重建后又来链接）
+  win.webContents.on("did-finish-load", () => {
+    const target = pendingDeepLinkByWindow.get(win.id);
+    pendingDeepLinkByWindow.delete(win.id);
+    if (target !== undefined && !win.isDestroyed()) win.webContents.send(DEEP_LINK_CHANNEL, target);
   });
 
+  // 登记要在 load 之前：渲染器首帧就会用 data-window-id 标记自己，那之前注册表里得先有它
+  windows.add(win, slot);
+
   if (process.env.ELECTRON_RENDERER_URL) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
+    void win.loadURL(process.env.ELECTRON_RENDERER_URL);
   } else {
-    void mainWindow.loadFile(join(__dirname, "../renderer/index.html"));
+    void win.loadFile(join(__dirname, "../renderer/index.html"));
   }
+  return win;
 }
+
+/**
+ * 渲染器 → 主进程：开一扇新窗口。
+ *
+ * Ctrl+Shift+N 由 preload 捕获后走这里，托盘「新建窗口」直接调 createWindow——
+ * 两条入口最终落在同一个函数上，行为不会分叉。通道名与 preload/index.ts 一致
+ * （preload 不 import 主进程代码：那是两套 tsconfig 与两套构建产物）。
+ */
+const NEW_WINDOW_CHANNEL = "hibot:new-window";
+ipcMain.on(NEW_WINDOW_CHANNEL, (event) => {
+  // 只认本应用自己的窗口：这条通道能开出新进程，别让它成为一个通用的开窗口入口
+  if (BrowserWindow.fromWebContents(event.sender) === null) return;
+  createWindow();
+});
+
+/**
+ * preload 同步问"我是第几号窗口"。
+ *
+ * 用同步 IPC（sendSync）是为了渲染器首帧就能把它写进 data-window-id：异步的话
+ * 这个属性会晚一帧才出现，任何在那一帧读它的断言都会抖（E2E 用两个窗口的 id 区分页面）。
+ */
+const WINDOW_ID_CHANNEL = "hibot:window-id";
+ipcMain.on(WINDOW_ID_CHANNEL, (event) => {
+  event.returnValue = BrowserWindow.fromWebContents(event.sender)?.id ?? null;
+});
 
 /** 导出文本的大小上限：对话导出不会超过这个量级，超过就是有人在滥用通道 */
 const MAX_EXPORT_BYTES = 20 * 1024 * 1024;
@@ -439,7 +544,9 @@ ipcMain.handle("hibot:ui-prefs-set", (_event, input: unknown) => {
     }
   }
 
-  if (patch.rememberWindow === false) writeWindowState(dataDir, null);
+  // 关掉"记住窗口"就顺手抹掉旧矩形：保留旧矩形的话，用户把这个开关关掉再打开，
+  // 窗口还是弹在上次的位置，那个开关就等于没关
+  if (patch.rememberWindow === false) writeWindowLayout(uiPrefsFile(dataDir), []);
 
   const written = writeUiPrefs(dataDir, patch);
   if (!written.ok) error = `设置没能保存到磁盘：${written.error}`;
@@ -507,8 +614,9 @@ if (!gotLock) {
       deliverDeepLink(target);
       return;
     }
-    // 第二次启动要能把"收进托盘"的窗口叫回来，所以走 showMainWindow 而不是 focus
-    showMainWindow();
+    // 第二次启动要能把"收进托盘"的窗口叫回来，所以走 showMostRecentWindow 而不是 focus：
+    // 它同时处理隐藏、最小化、以及一扇都不剩时重建
+    showMostRecentWindow();
   });
 
   // macOS 的深链不走 argv，走 open-url（可能发生在 ready 之前，deliverDeepLink 会攒着）
@@ -558,11 +666,18 @@ if (!gotLock) {
     // 托盘与无头模式互斥：跑测试的机器上不该堆一排图标
     if (!headless) {
       tray = createTray({
-        open: () => showMainWindow(),
+        // 「打开 HiBot」= 有窗口就把最近那扇叫回来，一扇都没有才新建
+        open: () => {
+          showMostRecentWindow();
+        },
+        // 「新建窗口」：多窗口的第一条入口（另一条是渲染器的 Ctrl+Shift+N）
+        newWindow: () => {
+          createWindow();
+        },
         newChat: () => {
-          showMainWindow();
+          const win = showMostRecentWindow();
           // 渲染器只做"聚焦输入框"：真正新建会话要动会话树（App.tsx），不属于外壳职责
-          mainWindow?.webContents.send("hibot:focus-composer");
+          win?.webContents.send("hibot:focus-composer");
         },
         quit: () => {
           // 不置位的话，下面这个 quit 会被 close 处理器拦成又一次 hide（见 isQuitting）
@@ -574,7 +689,7 @@ if (!gotLock) {
     }
 
     app.on("activate", () => {
-      showMainWindow();
+      showMostRecentWindow();
     });
   });
 

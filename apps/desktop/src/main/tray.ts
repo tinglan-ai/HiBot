@@ -14,8 +14,10 @@ const TRAY_ICON_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAdklEQVR42mNYk3iXAQuWWJN4N2pN4t1qKI6CimGoxaZx7prEu/9x4LnoBiFrtlyTePcJHs0w/ASqFsUACSI1IxsigWzAXBI0I3uHAWb7fzKxBAM0hMk1IIoBGk3kGlBNFQMo9gLFgUhxNFIlIVGclKmSmcjKzgDSY5qXG1UaPwAAAABJRU5ErkJggg==";
 
 export interface TrayHandlers {
-  /** 把窗口拎到眼前（隐藏/最小化/已关闭都算） */
+  /** 把最近那扇窗口拎到眼前（隐藏/最小化/已关闭都算）；一扇都没有就新建 */
   open(): void;
+  /** 开一扇新窗口：与渲染器的 Ctrl+Shift+N 走同一个主进程入口（ADR-0012） */
+  newWindow(): void;
   /** 打开窗口并把光标放进输入框——"新建一条对话"要动渲染器的会话树，那不属于外壳职责 */
   newChat(): void;
   /** 真退出：调用方负责置 isQuitting，否则 close 处理器会把这次退出也拦成"收进托盘" */
@@ -34,8 +36,11 @@ export function createTray(handlers: TrayHandlers): Tray | null {
     const tray = new Tray(createIcon());
     tray.setToolTip("HiBot");
     tray.setContextMenu(
+      // 顺序按"用户多常点"排：「打开」永远第一，然后是「新建窗口」「新建对话」——
+      // 三件事都是"我想要一块新的地方"，只是层级不同
       Menu.buildFromTemplate([
         { label: "打开 HiBot", click: handlers.open },
+        { label: "新建窗口", click: handlers.newWindow },
         { label: "新建对话", click: handlers.newChat },
         { type: "separator" },
         { label: "退出 HiBot", click: handlers.quit },

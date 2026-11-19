@@ -75,6 +75,14 @@ import { TypingIndicator } from "./features/chat/components/typing-indicator.js"
  * 而"归档确认"是误触代价最高的一层——为它多一次本地读取不值得。
  */
 
+/**
+ * 本窗口的 Electron 编号（preload 启动时同步问主进程要的，见 preload/index.ts）。
+ *
+ * 只用在根元素的 data-window-id 上：多窗口调试与 E2E 靠它分辨"这是哪一扇"。
+ * 类型就地声明而不去扩 env.d.ts：那是渲染器的公共桥面，而窗口编号只有这一处用得上。
+ */
+const WINDOW_ID = (window.hibot as unknown as { readonly windowId?: number | null }).windowId ?? null;
+
 type Conn = "connecting" | "online" | "offline";
 
 /** 首屏与每次「加载更早」的条数：50 条在 760px 宽下约两三屏，翻页感不重、首屏也快 */
@@ -416,6 +424,17 @@ export function App(): React.JSX.Element {
 
   // 左栏、顶栏、对话面板都读这一条：派生值，不另存一份 state，否则要多处手工同步
   const currentAgent = agents.find((a) => a.id === currentAgentId) ?? null;
+  /**
+   * 窗口标题跟着当前 Bot 变：`<Bot 名> · HiBot`（ADR-0012）。
+   *
+   * 多窗口之后这是任务栏与 Alt+Tab 里唯一能分清两扇窗口的线索——用户可能在 A 里
+   * 跟小周聊后端、在 B 里跟 HiBot 聊别的。只改本窗口的 document.title 就够：
+   * 渲染器状态本来就是每扇窗口一份，A 切 Bot 改不到 B 的标题，不需要任何主进程配合。
+   */
+  const currentBotName = currentAgent?.name ?? null;
+  useEffect(() => {
+    document.title = currentBotName === null ? "HiBot" : `${currentBotName} · HiBot`;
+  }, [currentBotName]);
   // 群聊里每条消息的作者不同，按 id 查一次比每条消息线性扫一遍列表省事
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   // 正在输入的 Bot 名字：查不到（刚被归档/删掉）时给个人话，别把裸 id 摆给用户看
@@ -1936,7 +1955,8 @@ export function App(): React.JSX.Element {
   const BotForm = mountablePanel(panels.botForm, LazyBotFormModal);
 
   return (
-    <div className="shell">
+    // data-window-id：多窗口下这扇页面的身份（值来自 preload）。取不到就不带这个属性
+    <div className="shell" data-window-id={WINDOW_ID ?? undefined}>
       <header className="topbar">
         <div className="topbar__left">
           {/*
