@@ -193,6 +193,13 @@ export interface HibotClient {
    * 界面必须当场说明，而不是等用户点了保存、发现什么都没变。
    */
   getPermissionSettings(): Promise<PermissionSettings>;
+  /**
+   * 改宿主的全局档位（设置 → 权限）。写完当场生效，不需要重启。
+   *
+   * 回包就是新的现状：界面直接用它渲染，不必再 GET 一次——
+   * 两次请求之间档位再被别处改掉的话，"刚设置的"和"现在生效的"就会打架。
+   */
+  setGlobalPermission(global: PermissionSettings["global"]): Promise<PermissionSettings>;
   /** 模型接入配置；密钥只回流尾号，明文永远不出宿主进程 */
   getModelSettings(): Promise<ModelSettings>;
   /** 保存后返回最新配置；apiKey 省略 = 沿用已存的密钥 */
@@ -670,6 +677,12 @@ export function createClient(origin: string, token: string): HibotClient {
     },
 
     getPermissionSettings: () => json<PermissionSettings>("/v1/settings/permission"),
+
+    setGlobalPermission: (global) =>
+      json<PermissionSettings>("/v1/settings/permission", {
+        method: "PUT",
+        body: JSON.stringify({ global }),
+      }),
 
     getModelSettings: () => json<ModelSettings>("/v1/settings/model"),
 

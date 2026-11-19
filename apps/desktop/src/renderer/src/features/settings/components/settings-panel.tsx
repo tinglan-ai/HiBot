@@ -25,6 +25,7 @@ import {
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { ModelNameField } from "./model-name-field.js";
 import { NotifySection } from "../sections/notify-section.js";
+import { PermissionSection } from "../sections/permission-section.js";
 import { SystemSection } from "../sections/system-section.js";
 import { UsageSection } from "../sections/usage-section.js";
 
@@ -478,6 +479,7 @@ export function SettingsPanel({
             </label>
           </section>
 
+          <PermissionSection client={client} />
           <SystemSection />
           {/* 通知与用量各自一条支线在填，面板只负责把它们按顺序摆好 */}
           <NotifySection />

@@ -19,6 +19,7 @@ import {
   RewritePersonaResult,
   RollbackPersonaInput,
   SaveModelSettingsInput,
+  SavePermissionInput,
   SaveProviderInput,
   SearchResponse,
   SendMessageInput,
@@ -50,6 +51,7 @@ import { createResumeRoutes, TASK_RESUMABLE } from "./routes/resume.js";
 import { createTaskStepsRoutes } from "./routes/task-steps.js";
 import { createTransferRoutes } from "./routes/transfer.js";
 import { AvatarValidationError, type AvatarStore } from "./avatars.js";
+import { readGlobalTier, writeGlobalTier } from "./config.js";
 import type { EventBus } from "./events.js";
 import { ModelCatalogError, type ModelCatalog } from "./model-catalog.js";
 import type { ModelRuntime } from "./model-runtime.js";
@@ -537,6 +539,26 @@ export function buildApp(options: BuildAppOptions): Hono {
   let agentsFailuresLeft = options.agentsFailures ?? 0;
 
   /**
+   * 全局权限档位（宿主的硬上限）是**活的**。
+   *
+   * 它以前就是启动参数里的一枚常量：用户没有任何入口能改它，Bot 设置里选「完全」
+   * 永远不生效，界面只能干看着说"选它不会生效"。现在设置里能改了，而"改完要重启才生效"
+   * 在这个产品里等于一次谎——所以这里读的是进程内变量，不是启动快照：
+   *   · 构造时先看 permission.json，没有/不可信才用启动参数（降级方向永远是更严）；
+   *   · PUT /v1/settings/permission 写盘成功后当场刷新。
+   * 下面每一处判定（每回合的 effectiveTier、断点续跑、任务重跑）读的都是它，
+   * 所以"改完下一条消息就按新档执行"不需要重启（E2E 与单测各守一条）。
+   */
+  const configuredTier = readGlobalTier(options.dataDir);
+  let globalTier: PermissionTier = configuredTier ?? options.tier;
+
+  /**
+   * 这个值从哪来：读到配置就是 config，退回启动参数才是 default。
+   * 界面靠它说清"这是你设的"还是"这是它自己挑的"——两者都不算错，但用户有权知道。
+   */
+  let globalTierSource: "config" | "default" = configuredTier === null ? "default" : "config";
+
+  /**
    * 人格为空时的保底设定。
    *
    * 有它和没它差很多：没有系统提示时模型会滑向"通用助手"的口吻，
@@ -809,7 +831,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       model: string;
     }): Promise<string> => {
       const { agent, provider, model: modelName } = plan;
-      const { assistantMessageId, failed } = await runAssistantTurn(turnDeps(effectiveTier(options.tier, agent)), {
+      const { assistantMessageId, failed } = await runAssistantTurn(turnDeps(effectiveTier(globalTier, agent)), {
         sessionId,
         authorAgentId: agent.id,
         authorName: agent.name,
@@ -917,7 +939,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     const resolved = pickModel(agent ?? undefined);
     if (resolved === null) return null;
     const tier: PermissionTier =
-      agent === null || tierRank(agent.tier) >= tierRank(options.tier) ? options.tier : agent.tier;
+      agent === null || tierRank(agent.tier) >= tierRank(globalTier) ? globalTier : agent.tier;
     return { provider: resolved.provider, model: resolved.model, tier };
   }
 
@@ -1957,7 +1979,8 @@ export function buildApp(options: BuildAppOptions): Hono {
       agents,
       workspaceRoot: options.workspaceRoot,
       toTaskDto,
-      tier: options.tier,
+      // 传读取器而不是值：档位现在能当场改，只读守卫要按"点下按钮那一刻"的档位判
+      tier: () => globalTier,
       logger,
     }),
   );
@@ -2183,14 +2206,63 @@ export function buildApp(options: BuildAppOptions): Hono {
    * （effectiveTier），默认全局就是「工作区」——用户选了「完全」照样被拦，而界面一个字都不提。
    * 表单要能说出"选它不会生效，上限是工作区"，就得先能问到这里。
    *
+   * 说清"改不动"还不够——那等于承认这台机器上没有出口。所以紧跟着一条 PUT：
+   * 设置 → 权限 里能改这个档位，改完整只 Bot 的上限跟着变（下一节）。
+   *
    * 不塞进 GET /v1/agents：那是 Bot 自己的字段，而这是宿主的策略，两者混在一起以后
    * "这只 Bot 能干什么"就没法在一处读出来了。
    */
   app.get(`${API_PREFIX}/settings/permission`, (c) =>
     // global 与 ceiling 今天恒等（全局档位就是硬上限）；分开返回是因为语义不同：
-    // 前者是"宿主配的档"，后者是"Bot 实际能到哪"，界面只该读后者
-    c.json({ global: options.tier, ceiling: options.tier } satisfies PermissionSettings),
+    // 前者是"宿主配的档"，后者是"Bot 实际能到哪"，界面只该读后者。
+    // source 让设置里能说清"这是你设的"还是"这是默认的"——只说值不说来源，
+    // 用户改回去之后分不清自己到底改成功了没有
+    c.json({
+      global: globalTier,
+      ceiling: globalTier,
+      source: globalTierSource,
+    } satisfies PermissionSettings),
   );
+
+  /**
+   * 改全局档位（设置 → 权限）。写完**当场生效**，不需要重启。
+   *
+   * 顺序不能反：先写盘、写成功才改内存。反过来在"磁盘满了 / 目录只读"这类情况下
+   * 会出现"界面说已生效、重启后打回原样"——而用户刚刚为了放宽权限读了一整屏代价，
+   * 那句"已生效"就变成了最坏的一种谎。
+   */
+  app.put(`${API_PREFIX}/settings/permission`, async (c) => {
+    const parsed = SavePermissionInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      // 枚举外的值一步都不许进 permission.json：坏值虽然会被"退回默认档"兜住，
+      // 但那意味着用户设的东西无声消失，比当场 400 差得多
+      return c.json(
+        makeProblem("VALIDATION_FAILED", {
+          detail: "档位只能是 readonly（只读）、workspace（工作区）或 full（完全）。",
+        }),
+        400,
+      );
+    }
+    const next = parsed.data.global;
+    try {
+      writeGlobalTier(options.dataDir, next);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      logger.warn("全局档位没能写进 permission.json，保持原档", { tier: next, detail });
+      return c.json(
+        makeProblem("INTERNAL", { detail: "没能保存这个档位（写不进数据目录），权限没有变化。" }),
+        500,
+      );
+    }
+    globalTier = next;
+    globalTierSource = "config";
+    logger.info("全局权限档位已修改", { tier: next });
+    return c.json({
+      global: globalTier,
+      ceiling: globalTier,
+      source: globalTierSource,
+    } satisfies PermissionSettings);
+  });
 
   // ── 模型设置 ────────────────────────────────────────────────
   // 三个接口都不返回明文密钥：界面只能看到"配没配"和尾号（《05》§3）。
@@ -2911,7 +2983,7 @@ export function buildApp(options: BuildAppOptions): Hono {
         (task) =>
           bus.emit({ type: "agent.typing", sessionId: plan.sessionId, agentId: task.agent.id, active: true }),
         async (task) => {
-          await runAssistantTurn(turnDeps(effectiveTier(options.tier, task.agent)), {
+          await runAssistantTurn(turnDeps(effectiveTier(globalTier, task.agent)), {
             sessionId: plan.sessionId,
             authorAgentId: task.agent.id,
             authorName: task.agent.name,

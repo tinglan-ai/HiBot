@@ -86,3 +86,29 @@
   color: var(--color-text-primary);
   font-weight: 600;
 }
+
+/* ---------- 权限（宿主的全局档位） ---------- */
+/*
+ * 这一段复用 .system 的分隔线与标题（.system / .system__title / .system__group），
+ * 三个档位选项复用 Bot 表单那一格（.bot-tier / .bot-tier__option），
+ * 「完全」的警示复用 .bot-tier__cap——同一类消息重写一份，等于给以后改样式留两处后果。
+ * 这里只补一个说明块。
+ */
+
+/*
+ * 说明块：「这是宿主的硬上限，每只 Bot 只能更严」。
+ *
+ * 这一句是整个面板里最容易被误解的地方（"我改了 Bot 的档为什么没用"），
+ * 所以给它一条看得见的边界和一块底色，而不是混在灰色小字里被读过去。
+ * 颜色走语义 token：浅色/深色下都只是换明度，写死一个 #hex 会立刻坏一套主题。
+ */
+.permission__note {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}

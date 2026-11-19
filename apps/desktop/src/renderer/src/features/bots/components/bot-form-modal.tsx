@@ -377,7 +377,7 @@ export function BotFormModal({
             <>
               {/* 上限写在选项正下方：用户刚读完三档的代价，正好接上"再多也没用"这一句 */}
               <p className="bot-tier__ceiling" data-testid="bot-tier-ceiling">
-                当前上限：{tierLabel(ceiling)}（由宿主的全局档位决定）
+                当前上限：{tierLabel(ceiling)}（由宿主的全局档位决定，可在 设置 → 权限 里调整）
               </p>
               {overCeiling ? (
                 <p className="bot-tier__cap" role="status" data-testid="bot-tier-cap">
