@@ -2630,10 +2630,21 @@ export function buildApp(options: BuildAppOptions): Hono {
 
   // 启动时把“审批已批准、但工具还没执行”的断点接上。必须在所有函数定义之后调用：
   // 恢复本身会走 resumeApproval → turnDeps，依赖上面的闭包。
-  recovery.recoverApprovedCheckpoints();
+  const checkpointScan = recovery.recoverApprovedCheckpoints();
   // 群聊回合计划也要在所有函数定义之后恢复。放在断点恢复之后：
   // 断点续跑会先占住会话，计划恢复发现会话忙就保留到下次启动，不会抢同一条消息流。
-  recovery.recoverTurnPlans();
+  const planScan = recovery.recoverTurnPlans();
+  /**
+   * 恢复是异步的（这两次调用回来时链才刚排上），所以启动**只记账、不等它**：
+   * 等下去就是把几十分钟的续跑搬到开窗之前，而且恢复失败更不该把宿主起崩。
+   * 以前扫描失败只有 logger 深处一行 error，外面看不出"这一次压根没扫成"；
+   * 现在把两边的结果并成一行，排障时一眼能分清"没东西要恢复"和"恢复没扫成"。
+   */
+  logger.info("启动恢复已排队", {
+    checkpointSessions: checkpointScan.resumed,
+    planSessions: planScan.resumed,
+    failed: checkpointScan.failed + planScan.failed,
+  });
 
   return app;
 }

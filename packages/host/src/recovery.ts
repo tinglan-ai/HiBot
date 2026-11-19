@@ -137,12 +137,27 @@ export interface RecoveryDeps {
   planPumps: Map<string, Promise<void>>;
 }
 
+/**
+ * 一次启动扫描的结果。
+ *
+ * 只统计**扫描这一刻**能确定的事，不假装知道异步续跑的成败——那是每条会话链自己
+ * 记日志、approvals.resume_error 自己告诉用户的事。给调用方这个结构，是因为
+ * "启动恢复排了几趟 / 扫描压根就失败了"以前只藏在 logger 深处：启动流程拿不到结果，
+ * 就只能回一句"已经恢复过了"。现在调用方能把这段事实写进一行启动日志。
+ */
+export interface RecoveryScan {
+  /** 排进恢复链的会话数（每会话一条串行链，里面的断点 / 计划在链里跑完） */
+  resumed: number;
+  /** 扫描本身失败的次数：1 = 连库都读不出来，0 = 扫描正常走完 */
+  failed: number;
+}
+
 /** 宿主拿到手的东西：路由与启动钩子调的就是这几个。 */
 export interface Recovery {
   /** 把「审批已批准、但断点还在」的回合接着跑完；不传 sessionId = 扫全部 */
-  recoverApprovedCheckpoints(sessionId?: string): void;
+  recoverApprovedCheckpoints(sessionId?: string): RecoveryScan;
   /** 启动时扫一遍没跑完的群聊回合计划 */
-  recoverTurnPlans(): void;
+  recoverTurnPlans(): RecoveryScan;
   /** 这个断点现在能不能续（busy / not_resumable / null 表示能续） */
   resumeBlocker(row: JournalRow): ResumeBlocker | null;
   /** 从断点续跑一条已决定的审批 */
@@ -315,8 +330,19 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
          * 不在这里补的话，那一轮要等用户下次重启才接着跑——而界面上的"正在输入"
          * 早已灭掉，用户看到的是半场回复加一句解释都没有。pumpTurnPlans 自带并发闸，
          * 恢复链尾部也会调它，两边不会打架。
+         *
+         * 必须挂 .catch：这一趟没人 await（恢复链要么已经跑完、要么走的是另一条路径）。
+         * 而 pumpTurnPlans 会 reject——resumeTurnPlan 在它自己的 try 之外还要读会话、
+         * 读原始用户消息、拼参与者名单、写完成名单，任何一步抛出来都在那里。丢掉这个
+         * Promise 就等于把"哪一趟补跑炸了"变成一条 unhandled rejection：进程不崩
+         * （没开 --unhandled-rejections=strict），但日志里只剩噪音、失败被吞干净。
          */
-        void pumpTurnPlans(row.sessionId);
+        void pumpTurnPlans(row.sessionId).catch((error: unknown) => {
+          logger.warn("恢复收尾补跑群聊计划失败", {
+            sessionId: row.sessionId,
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        });
       }
     })();
     resuming.set(row.approvalId, run);
@@ -332,17 +358,18 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
    * 跑不起来的（Bot 被归档、网关没了）不删断点，把原因写进 approvals.resume_error，
    * 由 GET /v1/approvals 带 resumeError 如实告诉用户。
    */
-  function recoverApprovedCheckpoints(sessionId?: string): void {
+  function recoverApprovedCheckpoints(sessionId?: string): RecoveryScan {
     let rows: JournalRow[];
     try {
       rows = sessionId === undefined ? journal.listAll() : journal.listBySession(sessionId);
     } catch (error) {
-      // 一条坏断点不该让宿主起不来；续跑要完整现场，但启动扫描可以跳过并留日志
+      // 一条坏断点不该让宿主起不来；续跑要完整现场，但启动扫描可以跳过并留日志。
+      // 但"跳过"必须让调用方知道：failed:1 才会出现在启动日志里，否则只剩库深处那行 error
       logger.error("启动恢复扫描断点失败", {
         sessionId: sessionId ?? null,
         detail: error instanceof Error ? error.message : String(error),
       });
-      return;
+      return { resumed: 0, failed: 1 };
     }
     /**
      * 按会话排队，而不是边扫边起。
@@ -356,7 +383,9 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
     for (const row of rows) {
       if (journalKeep(row)) touched.add(row.sessionId);
     }
+    // 扫描只管排队、不等恢复跑完：recoverSession 返回的 Promise 不会 reject（见它的定义）
     for (const sid of touched) void recoverSession(sid);
+    return { resumed: touched.size, failed: 0 };
   }
 
   /** 启动扫描的清理与筛选：只有"决定已落定、断点还在、会话还活着"的才值得续跑 */
@@ -421,6 +450,10 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
    * 把一个会话的断点续跑排成一条串行链。
    *
    * 启动扫描与回合收尾都会调它。同会话两次调用必须排队：并发起来就又是"第二条撞 busy"。
+   *
+   * 返回的 Promise **不会 reject**：链体（resumeSessionCheckpoints）里每一步失败都在
+   * run() 的 .catch 里记过了。所以所有调用点都可以「void recoverSession(...)」——
+   * 这是"扫描只管排队、不等恢复跑完"的代价，也是它不需要调用方兜底的原因。
    */
   function recoverSession(sessionId: string): Promise<void> {
     const run = (): Promise<void> =>
@@ -438,9 +471,15 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
      */
     const next = prev === undefined ? run() : prev.then(run);
     sessionRecoveryChains.set(sessionId, next);
-    void next.finally(() => {
+    /**
+     * 收尾用 then 双侧而不是 finally：finally 会**造一个新 Promise**，丢掉它以后一旦
+     * reject 就没人接——这里正好是本次要修的那类隐患。next 目前不会 reject（run() 挂了
+     * .catch，prev 又只是更早的 next），但这层保证靠推理，不该靠一个悬空 Promise 去赌。
+     */
+    const settle = (): void => {
       if (sessionRecoveryChains.get(sessionId) === next) sessionRecoveryChains.delete(sessionId);
-    });
+    };
+    void next.then(settle, settle);
     return next;
   }
 
@@ -475,12 +514,23 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
          * 会话被**外部**回合占着（用户抢先发了消息、或另一次续跑正在跑）。
          * 这里不能空转等：那一轮的 finally 会再触发一次恢复（recoverApprovedCheckpoints）。
          * 文案也要说实话——现在是"等它结束就自动重试"，而不是要用户再重启一次。
+         *
+         * 走 continue 而不是 return，两件事：
+         * 1. 「忙」是**会话级**的——这一条跑不了，同会话剩下的每一条也一样。可 return 会
+         *    连"为什么没执行"都不写，那几条审批在界面上就是"已批准"却一直没动过操作、
+         *    连个解释都没有；逐条写清原因才是这个模块的一贯口径。
+         * 2. return 还会跳过尾巴上那次 pumpTurnPlans。忙的时候那次补跑确实什么都不做
+         *    （它看到 running 还在就直接返回），但"出这个函数之前一定补过一次计划"
+         *    是这里的出口约定，不该因为一个分支就破掉。
+         *
+         * continue 不会让同一条断点空转：这一趟就是对一份快照的**一次**遍历，走完就结束。
+         * 真正的重试仍然由"那一轮收尾再触发恢复"或下次启动完成。
          */
         approvals.setResumeError(
           row.approvalId,
           "这个会话还在回复另一条消息，这个操作尚未执行。等它结束后会自动重试。",
         );
-        return;
+        continue;
       }
       if (blocker === "not_resumable") {
         approvals.setResumeError(
@@ -701,16 +751,17 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
   }
 
   /** 启动时扫一遍没跑完的群聊回合计划。一个计划失败不阻塞其他会话。 */
-  function recoverTurnPlans(): void {
+  function recoverTurnPlans(): RecoveryScan {
     let rows: TurnPlanRow[];
     try {
       rows = turnPlans.listRunning();
     } catch (error) {
-      // 一条坏计划不该让宿主起不来；恢复要完整名单，但启动扫描可以跳过并留日志
+      // 一条坏计划不该让宿主起不来；恢复要完整名单，但启动扫描可以跳过并留日志。
+      // 同样要把"没扫成"回给调用方（failed:1），否则启动日志只会说"已排队 0 个"
       logger.error("启动恢复扫描群聊回合计划失败", {
         detail: error instanceof Error ? error.message : String(error),
       });
-      return;
+      return { resumed: 0, failed: 1 };
     }
     /**
      * 走同一条按会话排队的恢复链，而不是直接 resumeTurnPlan。
@@ -718,9 +769,9 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
      * 直接起跑会和断点续跑抢会话：断点先占住，计划就只剩"下次启动再补"一条路。
      * 排进链里则天然有序——先续跑断点，再补这一轮的参与者，全在同一次启动内完成。
      */
-    for (const sessionId of new Set(rows.map((plan) => plan.sessionId))) {
-      void recoverSession(sessionId);
-    }
+    const sessionIds = new Set(rows.map((plan) => plan.sessionId));
+    for (const sessionId of sessionIds) void recoverSession(sessionId);
+    return { resumed: sessionIds.size, failed: 0 };
   }
 
   return { recoverApprovedCheckpoints, recoverTurnPlans, resumeBlocker, resumeApproval };
