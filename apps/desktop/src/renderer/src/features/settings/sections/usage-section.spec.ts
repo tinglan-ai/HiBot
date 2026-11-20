@@ -1,8 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { UsageProviderGroup } from "@hibot/protocol";
-import { UsageProviderTable } from "./usage-section.js";
+import type { UsageProviderGroup, UsageResponse } from "@hibot/protocol";
+import { UsageProviderTable, UsageStat } from "./usage-section.js";
 
 /**
  * 「按网关」小表的渲染口径（M3：用户配了几个网关，要看出贵的那家花了多少）。
@@ -21,6 +21,38 @@ const group = (overrides: Partial<UsageProviderGroup> = {}): UsageProviderGroup 
   costUsd: 1.5,
   estimated: true,
   ...overrides,
+});
+
+/** 一个口径的合计：六个字段全给齐，免得"只填 total"把类型漂移藏起来 */
+const usage = (overrides: Partial<UsageResponse["total"]> = {}): UsageResponse => ({
+  total: { promptTokens: 400_000, completionTokens: 200_000, totalTokens: 600_000, costUsd: 2.4, ...overrides },
+  groups: [],
+  groupBy: "day",
+  byProvider: [],
+  currency: "USD",
+  estimated: true,
+});
+
+describe("UsageStat", () => {
+  it("6 位数的 token 数整段出现在 DOM 里，不留任何被截断的余地", () => {
+    const html = renderToStaticMarkup(
+      createElement(UsageStat, { label: "全部", usage: usage(), testId: "usage-all" }),
+    );
+
+    // 用户对着账单要核对的数，必须是完整的一串，而不是「600,000 to...」
+    expect(html).toContain("600,000 tokens");
+    expect(html).not.toContain("600,000 to...");
+    // 数字与单位在同一个节点里：拆成两截渲染的话，任一处都能悄悄少几个字符
+    expect(html).toContain('<span class="usage__stat-tokens" data-testid="usage-all-tokens">600,000 tokens</span>');
+  });
+
+  it("7 位数（1,234,567）也不缩短", () => {
+    const html = renderToStaticMarkup(
+      createElement(UsageStat, { label: "全部", usage: usage({ totalTokens: 1_234_567 }), testId: "usage-all" }),
+    );
+
+    expect(html).toContain("1,234,567 tokens");
+  });
 });
 
 describe("UsageProviderTable", () => {

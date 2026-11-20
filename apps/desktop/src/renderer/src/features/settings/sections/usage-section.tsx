@@ -408,7 +408,8 @@ export function UsageProviderTable({ rows }: { rows: readonly UsageProviderGroup
       </table>
       {rows.some((row) => !row.estimated) ? (
         // 带星号的行要当面解释一句：不解释的话用户不知道那个星号算不算数
-        <p className="settings__hint">
+        // usage__provider-note 只负责把这句话与表格、与下面的「每日上限」分开（见 49-usage.css）
+        <p className="settings__hint usage__provider-note">
           带 * 的那一行里有型号不在内置价格表里，金额按默认中档单价估的（与上面总计同一套算法），
           以供应商账单为准。
         </p>
@@ -417,8 +418,13 @@ export function UsageProviderTable({ rows }: { rows: readonly UsageProviderGroup
   );
 }
 
-/** 一个口径的合计。构成相同（token + 估算花费），所以抽出来共用一套样式与断言 */
-function UsageStat({
+/**
+ * 一个口径的合计。构成相同（token + 估算花费），所以抽出来共用一套样式与断言。
+ *
+ * 导出是为了单测能直接渲染这一格：6 位数（600,000）被 CSS 截成「600,000 to...」
+ * 是视觉清单 #1，那个数字必须完整写进 DOM，不能被格式化层先缩掉。
+ */
+export function UsageStat({
   label,
   usage,
   testId,

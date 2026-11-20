@@ -226,6 +226,30 @@ test("按网关：两个网关各聊一句，用量按金额从多到少排两�
     await expect(rows.nth(1).locator("[data-testid=usage-provider-model]")).toHaveText("gpt-4o-mini");
     await expect(rows.nth(1).locator("[data-testid=usage-provider-cost]")).toHaveText("≈ $0.09");
 
+    /*
+     * 视觉清单 #1：6 位数的 token 数会被 ellipsis 截成「600,000 to...」。
+     * 改前三张卡都量到 scrollWidth 100 > clientWidth 88（420px 面板）；
+     * 这条断言要的是"数字整个放得下"，不是"看起来差不多"。
+     */
+    await expect(section.locator("[data-testid=usage-all-tokens]")).toHaveText("600,000 tokens");
+    const tokenCells = await section.locator(".usage__stat-tokens").evaluateAll((els) =>
+      els.map((el) => ({
+        text: el.textContent ?? "",
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      })),
+    );
+    expect(tokenCells).toHaveLength(3);
+    for (const cell of tokenCells) {
+      expect(cell.scrollWidth, `"${cell.text}" 被截断了`).toBeLessThanOrEqual(cell.clientWidth);
+    }
+
+    // 三张卡同高：token 数换行时只有一格长高的话，底边会参差
+    const cardHeights = await section.locator(".usage__stat").evaluateAll((els) =>
+      els.map((el) => Math.round(el.getBoundingClientRect().height)),
+    );
+    expect(new Set(cardHeights).size).toBe(1);
+
     // 那句"这是估算、不是账单"不能因为多了一张表就消失
     await expect(section.locator("[data-testid=usage-note]")).toContainText("估算");
   } finally {
