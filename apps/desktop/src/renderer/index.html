@@ -37,7 +37,12 @@
        * 底色刻意不画：窗口自己的 backgroundColor 就是当前主题的底色
        * （main/index.ts 的 WINDOW_BACKGROUND，值来自 ui.json）。骨架再铺一层底色就变成
        * "用系统偏好猜主题"——用户手动选了深色而系统是浅色时，这一屏会白闪，
-       * 那正是 M2 修过的缺陷。灰块用半透明中性色，深浅两套主题下都成立。
+       * 那正是 M2 修过的缺陷。
+       *
+       * 灰块必须是实色，不能再用半透明叠色：rgb(127 118 112 / 14%) 叠在暗色底 #130e0c 上
+       * 只有 1.15:1，暗色用户看到的就是一屏空白（视觉清单 #6）。深浅两套值见下面两个
+       * background 声明；同一组十六进制值也抄进了 src/lib/skeleton-contrast.spec.ts，
+       * 两边必须一起改——那个 spec 会读这份 index.html 校验，只改一边会红。
        *
        * pointer-events: none 是安全阀：骨架万一没被摘掉（React 首次提交失败），
        * 它盖住界面但不会吃掉点击。
@@ -61,8 +66,8 @@
       .boot-skeleton__brand {
         font: 600 14px/1 ui-sans-serif, system-ui, sans-serif;
         letter-spacing: -0.02em;
-        /* --n-700 / --n-400：这里还没有 token，两个值和浅/深两套主题里的一级提示色一致 */
-        color: #706762;
+        /* --n-800 / --n-200：这里还没有 token。实测浅色 8.64:1、暗色 16.61:1，都过正文 4.5:1 */
+        color: #4e4642;
       }
       .boot-skeleton__body { display: flex; flex: 1 1 auto; min-height: 0; }
       .boot-skeleton__sidebar {
@@ -75,7 +80,8 @@
         height: 40px;
         margin: 0 8px 2px;
         border-radius: 8px;
-        background: rgb(127 118 112 / 14%);
+        /* 亮色实色 #e7e1de（--n-300）对 #faf7f5 1.21:1：看得见，又不比内容抢眼 */
+        background: #e7e1de;
       }
       .boot-skeleton__main {
         display: flex;
@@ -87,7 +93,8 @@
       }
       .boot-skeleton__block {
         border-radius: 12px;
-        background: rgb(127 118 112 / 12%);
+        /* 与行同色：骨架只是占位，不该比侧栏列表更重 */
+        background: #e7e1de;
       }
       /* 三段对应真实界面：标题行、对话区、输入区（输入区约 88px 高，见 35-composer.css） */
       .boot-skeleton__block--head { flex: 0 0 auto; width: 40%; height: 28px; }
@@ -102,17 +109,25 @@
       /*
        * 启动状态的这两行是骨架里唯一"看得懂"的东西，也是首屏最大的一块内容
        * （LCP 就是它，见 e2e/lcp.spec.ts）。字号/行高按 --text-lg 抄；
-       * 颜色同样只能用字面量，深浅两套主题各一份，取的是 --n-700 / --n-400（5.5:1 以上）。
+       * 颜色同样只能用字面量，深浅两套主题各一份：浅色 #4e4642 / 暗色 #f2eeeb。
+       * 注意它落在 .boot-skeleton__block--body 上，不是直接落在窗口底色上：
+       * 实测对块底色 #e7e1de / #6b6156 是 7.12:1 / 5.25:1——正文门槛 4.5:1，别改浅了。
        */
       .boot-skeleton__status {
         margin: 0;
-        color: #706762;
+        color: #4e4642;
         font: 400 20px/1.5 ui-sans-serif, system-ui, sans-serif;
         text-align: center;
       }
       @media (prefers-color-scheme: dark) {
         .boot-skeleton__brand,
-        .boot-skeleton__status { color: #d7cfcb; }
+        .boot-skeleton__status { color: #f2eeeb; }
+        /*
+         * 暗色实色 #6b6156 对 #130e0c 3.17:1：非文本图形门槛 3:1。
+         * 再深一档 #3a322e 只有 1.53:1，等于没画，别用。
+         */
+        .boot-skeleton__row,
+        .boot-skeleton__block { background: #6b6156; }
       }
     </style>
     <title>HiBot</title>
