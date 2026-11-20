@@ -419,13 +419,16 @@ export function TasksPanel({
                 <ol className="job__timeline">
                   {steps.map((step) => (
                     <li
-                      className={`job__point job__point--${stepTone(step.status)}`}
+                      className={`job__point job__step job__point--${stepTone(step.status)}`}
                       key={step.id}
                       data-testid="task-step"
                       data-status={step.status}
-                      // 颜色不是唯一的信息载体：读屏与悬停都要能说出这一步成没成
-                      aria-label={`第 ${step.seq} 步：${step.label}，${STEP_STATUS_LABEL[step.status]}，耗时 ${formatStepMs(step.finishedAt - step.startedAt)}`}
-                      title={step.note ?? step.label}
+                      /*
+                       * 长命令会被省略号截掉一半：悬停和读屏必须能拿到**完整**的
+                       * 命令与结果摘要。title 只放 note 会让被截的 label 永远看不见。
+                       */
+                      aria-label={`第 ${step.seq} 步：${step.label}${step.note === null ? "" : `，${step.note}`}，${STEP_STATUS_LABEL[step.status]}，耗时 ${formatStepMs(step.finishedAt - step.startedAt)}`}
+                      title={step.note === null ? step.label : `${step.label} · ${step.note}`}
                     >
                       <span className="job__step-seq">{step.seq}</span>
                       <span className="job__step-label">{step.label}</span>

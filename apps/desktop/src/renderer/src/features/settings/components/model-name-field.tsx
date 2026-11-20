@@ -6,6 +6,45 @@ import { formatModelCacheAge, modelCatalogLabel, modelOptions, probeProviderCapa
 import { ErrorState } from "../../../components/feedback.js";
 
 /**
+ * 探测后的主说明：只说三项结论各自的原因。
+ *
+ * 不是把「原因 · 刚刚检测 · 测的是网关上配的那个模型」串成一句：检测时间和检测对象
+ * 是这份结论的元信息，塞在原因后面会变成第三段，把一句本来两行能说完的话拉成三行
+ * （视觉清单 #8）。它们由下面的 capabilitySource 单独一行说。
+ */
+export function capabilitySummary(capabilities: ModelCapabilities): string {
+  return capabilityReasons(capabilities).map(readableReason).join("；");
+}
+
+/** 悬停用的完整文案：保留网关原始回包，视觉上被两行上限压掉的细节从这里取 */
+export function capabilityDetail(capabilities: ModelCapabilities): string {
+  return capabilityReasons(capabilities).join("；");
+}
+
+/** 三项原因按顺序取出来；旧宿主缺哪项就跳过，不留下空的分号 */
+function capabilityReasons(capabilities: ModelCapabilities): string[] {
+  return [capabilities.reason, capabilities.streamReason, capabilities.reasoningReason].filter(
+    (line): line is string => typeof line === "string" && line !== "",
+  );
+}
+
+/**
+ * 网关的错误体会被宿主压平后原样带进 reason（常见是一整段 JSON）。
+ *
+ * 两行说明里铺一段 JSON，真正的原因就被挤没了——所以界面上只留「网关不接受 tools
+ * 参数（HTTP 400）」这种人话前缀，JSON 详情仍可从悬停的完整 title 里看。
+ */
+function readableReason(reason: string): string {
+  const rawBody = reason.indexOf("：{");
+  return rawBody === -1 ? reason : reason.slice(0, rawBody);
+}
+
+/** 结论旁注：什么时候测的、测的是哪个模型。单独一行，字号与颜色都比主说明弱一档 */
+export function capabilitySource(capabilities: ModelCapabilities, now: number): string {
+  return `${formatModelCacheAge(capabilities.probedAt, now)}检测 · 测的是网关上配的那个模型`;
+}
+
+/**
  * 模型名输入 + 「获取模型列表」。
  *
  * 设置面板和 Bot 设置都要挑模型，抄两遍就会出现两套加载/错误文案；
@@ -155,9 +194,12 @@ export function ModelNameField({
   const capabilityHint =
     capabilities === null
       ? "会发三次极小的真实请求：前两次各约 1 token，问思考的那次最多 64 token（思考模型在小上限下常常还没开始就被截断），确认这个模型支不支持工具调用、流式输出与思考内容。"
-      : `${[capabilities.reason, capabilities.streamReason, capabilities.reasoningReason]
-          .filter((line) => typeof line === "string" && line !== "")
-          .join("；")} · ${formatModelCacheAge(capabilities.probedAt, Date.now())}检测 · 测的是网关上配的那个模型`;
+      : capabilitySummary(capabilities);
+  /** 探测过才有旁注；未检测时那行"会发三次..."本身就是操作说明，不需要再加元信息 */
+  const capabilitySourceText =
+    capabilities === null ? null : capabilitySource(capabilities, Date.now());
+  /** 悬停用的完整文案：比两行主说明多出被省略掉的网关原始回包 */
+  const capabilityFullText = capabilities === null ? null : capabilityDetail(capabilities);
 
   return (
     <div className="settings__field">
@@ -248,9 +290,21 @@ export function ModelNameField({
               {probeBusy ? "检测中…" : capabilities === null ? "检测能力" : "重新检测"}
             </button>
           </div>
-          <span className="settings__hint" data-testid="model-capability-hint">
+          <span
+            // 未检测时那段"会发三次、各花多少 token"是操作说明，必须完整可见；
+            // 两行上限只管探测后的原因列表。
+            className={`settings__hint${capabilities === null ? "" : " model-capability__hint"}`}
+            data-testid="model-capability-hint"
+            // 两行以外会截断，完整文案必须能从 title 拿到（和步骤行同一个原则）
+            title={capabilityFullText ?? undefined}
+          >
             {capabilityHint}
           </span>
+          {capabilitySourceText === null ? null : (
+            <span className="model-capability__source" data-testid="model-capability-source">
+              {capabilitySourceText}
+            </span>
+          )}
           {probeError === null ? null : (
             <span className="settings__error" data-testid="model-probe-error">
               {probeError}

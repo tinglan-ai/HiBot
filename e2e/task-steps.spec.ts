@@ -19,8 +19,11 @@ const SHOT_DIR = resolve(__dirname, "../.tmp");
  * 还没结果 → 发计划里的第一个调用；有一个 → 第二个；够了 → 说一句话收尾。
  */
 
-/** 一条超过 5 秒的命令：5 秒窗口一过就转后台，任务中心才会有一条任务 */
-const LONG = `node -e "console.log('bg');setTimeout(() => {}, 60000)"`;
+/**
+ * 一条超过 5 秒的命令：5 秒窗口一过就转后台，任务中心才会有一条任务。
+ * 长度刻意超过 120 字：步骤行的标签必须单行省略，不能把整条命令折行后把耗时挤出可视区。
+ */
+const LONG = `node -e "console.log('bg');setTimeout(() => {}, 60000)/*${"x".repeat(80)}*/"`;
 
 function frame(delta: Record<string, unknown>, finish: string): string {
   return (
@@ -207,6 +210,38 @@ test("任务详情：一步写文件 + 一步长命令，步骤两条都 ok、�
     // 状态落在 DOM 上（颜色不是唯一的信息载体），两条都该是 ok
     await expect(steps.nth(0)).toHaveAttribute("data-status", "ok");
     await expect(steps.nth(1)).toHaveAttribute("data-status", "ok");
+
+    /*
+     * 超长命令（120+ 字）是这条用例的重点：步骤行的标签要单行省略，
+     * 耗时列不能被挤走，整行也不能被撑成两行——否则每一步都变成一块阅读障碍。
+     */
+    expect(LONG.length).toBeGreaterThanOrEqual(120);
+    const longStep = steps.nth(1);
+    await expect(longStep.locator(".job__step-ms")).toBeVisible();
+    const layout = await longStep.evaluate((el) => {
+      const label = el.querySelector(".job__step-label");
+      const ms = el.querySelector(".job__step-ms");
+      if (label === null || ms === null) throw new Error("步骤行缺标签或耗时");
+      const row = el.getBoundingClientRect();
+      const msBox = ms.getBoundingClientRect();
+      return {
+        rowHeight: row.height,
+        lineHeight: Number.parseFloat(getComputedStyle(el).lineHeight),
+        msWidth: msBox.width,
+        msHeight: msBox.height,
+        labelClipped: label.scrollWidth > label.clientWidth,
+        title: el.getAttribute("title") ?? "",
+        labelText: label.textContent ?? "",
+      };
+    });
+    // 耗时既要有宽度也要有高度：display:none / 被压成 0 宽都算失败
+    expect(layout.msWidth).toBeGreaterThan(0);
+    expect(layout.msHeight).toBeGreaterThan(0);
+    // 单行：步骤行的高度就是一行行高（允许 1px 亚像素误差）
+    expect(layout.rowHeight).toBeLessThanOrEqual(layout.lineHeight + 1);
+    // 长标签确实被省略（不是靠把行撑宽）；全量文本另有出口：title 必须包含完整标签
+    expect(layout.labelClipped).toBe(true);
+    expect(layout.title).toContain(layout.labelText);
 
     // 产物：只有写入的那个文件，而且磁盘上真的有它
     await expect(win.locator("[data-testid=task-artifact]")).toHaveCount(1);

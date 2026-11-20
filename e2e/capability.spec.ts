@@ -164,6 +164,40 @@ function firstChatBody(requests: Seen[]) {
   return chatBody(requests, 0);
 }
 
+/**
+ * 能力说明必须拆成两块：主说明只讲原因，元信息（何时检测、测的是谁）单独一行。
+ *
+ * 视觉清单 #8 的原状是一条「原因 · 刚刚检测 · 测的是网关上配的那个模型」的三段串，
+ * 折行后读起来吃力。这里从用户能看到的三处钉住：主说明不含元信息、最多两行、
+ * 完整文案在 title 里；旁注单独一行说清元信息。
+ */
+async function expectCapabilityHintSplit(win: Page): Promise<void> {
+  const hint = win.locator("[data-testid=model-capability-hint]");
+  await expect(hint).toBeVisible();
+  await expect(hint).not.toContainText("刚刚检测");
+  await expect(hint).not.toContainText("测的是网关上配的那个模型");
+  const info = await hint.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return {
+      clamp: getComputedStyle(el).webkitLineClamp,
+      lineHeight: Number.parseFloat(getComputedStyle(el).lineHeight),
+      height: box.height,
+      text: el.textContent ?? "",
+      title: el.getAttribute("title") ?? "",
+    };
+  });
+  // 两行是视觉上限：内容超了由 line-clamp 截，完整文案必须留着出口
+  expect(info.clamp).toBe("2");
+  expect(info.height).toBeLessThanOrEqual(info.lineHeight * 2 + 1);
+  // title 是完整版：至少不比屏幕上的文案少（有原始回包时会更长）
+  expect(info.title.length).toBeGreaterThanOrEqual(info.text.length);
+  expect(info.title).not.toBe("");
+
+  const source = win.locator("[data-testid=model-capability-source]");
+  await expect(source).toContainText("刚刚检测");
+  await expect(source).toContainText("测的是网关上配的那个模型");
+}
+
 /** 探测按钮在模型名那一格下面；点它之前先说清"会发三次请求、各花多少 token" */
 async function probeCapability(win: Page): Promise<void> {
   await expect(win.locator("[data-testid=model-capability]")).toHaveText("未检测");
@@ -193,6 +227,7 @@ test("探测说这个模型不支持工具：Bot 设置写明「不支持工具�
      * 它**不改任何请求**（没有统一的关闭思考参数可发），所以下面发消息那条路径不受影响。
      */
     await expect(win.locator("[data-testid=model-capability-reasoning]")).toHaveText("思考：不支持");
+    await expectCapabilityHintSplit(win);
     await win.locator("[data-testid=bot-cancel]").click();
     await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
 
@@ -234,6 +269,7 @@ test("探测说网关把流式降级了：徽标写「流式：不支持」，�
     await expect(win.locator("[data-testid=model-capability]")).toHaveText("支持工具", { timeout: 20_000 });
     await expect(win.locator("[data-testid=model-capability-stream]")).toHaveText("流式：不支持");
     await expect(win.locator("[data-testid=model-capability-hint]")).toContainText("整块 JSON");
+    await expectCapabilityHintSplit(win);
     await win.locator("[data-testid=bot-cancel]").click();
     await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
 
@@ -272,6 +308,7 @@ test("探测请求体：第一次带一个 tool、1 个 token，第三次问思�
     await expect(win.locator("[data-testid=model-capability]")).toHaveText("不支持工具（只能纯对话）", {
       timeout: 20_000,
     });
+    await expectCapabilityHintSplit(win);
 
     const probe = firstChatBody(gateway.requests);
     // 没有这一个 tool，"支不支持 tools"这个问题就等于没问
@@ -349,6 +386,7 @@ test("网关会透出思考内容：徽标写「思考：支持」，徽章行�
     await expect(win.locator("[data-testid=model-capability-stream]")).toHaveText("流式：支持");
     await expect(win.locator("[data-testid=model-capability-reasoning]")).toHaveText("思考：支持");
     await expect(win.locator("[data-testid=model-capability-hint]")).toContainText("reasoning_content");
+    await expectCapabilityHintSplit(win);
 
     /*
      * 三枚徽章 + 一颗按钮已经接近面板内宽：这个容器必须能换行，否则窄面板下
