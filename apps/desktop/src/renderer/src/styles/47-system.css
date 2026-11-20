@@ -87,28 +87,50 @@
   font-weight: 600;
 }
 
-/* ---------- 权限（宿主的全局档位） ---------- */
+/* ---------- 块级注释（.note） ---------- */
 /*
- * 这一段复用 .system 的分隔线与标题（.system / .system__title / .system__group），
- * 三个档位选项复用 Bot 表单那一格（.bot-tier / .bot-tier__option），
- * 「完全」的警示复用 .bot-tier__cap——同一类消息重写一份，等于给以后改样式留两处后果。
- * 这里只补一个说明块。
- */
-
-/*
- * 说明块：「这是宿主的硬上限，每只 Bot 只能更严」。
+ * .note：块级注释（解释一句话），不是状态行，也不是警告。
  *
- * 这一句是整个面板里最容易被误解的地方（"我改了 Bot 的档为什么没用"），
- * 所以给它一条看得见的边界和一块底色，而不是混在灰色小字里被读过去。
- * 颜色走语义 token：浅色/深色下都只是换明度，写死一个 #hex 会立刻坏一套主题。
+ * 上一轮这一块有两套长相：权限区的说明是灰底 + 左侧竖线 + 6px 圆角，
+ * 「完全」的警示是红底 + 8px 圆角。同一个面板里"解释一句"长成两样，
+ * 用户每读一处都要重新判断"这段是提醒还是危险"。这里收敛成一套尺寸：
+ * 灰底、圆角、--text-sm、上下留白；危险只换颜色，不改形状。
+ *
+ * 背景用 --color-raised 而不是 --color-hover：后者是"鼠标悬停"的语义，
+ * 而且暗色下 n-800 是一块中灰，同一段文字压上去只有 7.1:1——技术上过线，
+ * 但在一屏近黑的面板里它是最亮的一块，眼睛会先看到底而不是字。
+ * --color-raised（暗色 #2a2320）把这段文字抬到 11.9:1，层级回到"注释"。
+ *
+ * 颜色全部走语义 token：浅色/深色下只换明度，写死一个 #hex 会立刻坏一套主题。
+ *
+ * .note--danger 也列进基础选择器：万一有人只写修饰符，方块也得是同一套几何。
  */
-.permission__note {
+.note,
+.note--danger {
   margin: 0;
   padding: var(--space-2) var(--space-3);
-  border-left: 2px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-hover);
+  border-radius: var(--radius-md);
+  background: var(--color-raised);
   color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-  line-height: 18px;
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+
+/*
+ * 危险与解释不是一类消息，所以保留独立修饰符，不硬合并进 .note。
+ * 但尺寸、圆角、内距全部继承 .note：同一块面板里的方块只有一套几何。
+ */
+.note--danger {
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+}
+
+/*
+ * 来源行只占一行：默认态下它下面没有状态行占位，不为"可能出现的第二行"预留高度。
+ * 文案是固定的短句；真遇到更长的语言/缩放，宁可省略号也不要换行把版心撑开。
+ */
+.permission__source {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

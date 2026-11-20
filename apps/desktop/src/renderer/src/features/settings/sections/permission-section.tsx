@@ -99,14 +99,16 @@ export function PermissionSection({ client }: { client: HibotClient }): React.JS
           「完全」单独一句警示：这一档不再把"工作区"当边界。
           只描述真的会发生的事——越界访问仍然每次弹审批，所以别写成"完全不受限制"，
           那样用户会因为"和我看到的不一样"而不再信这条提示。
+          用 .note--danger 而不是复用 Bot 表单的 .bot-tier__cap：危险和解释不是一类，
+          但方块尺寸要和本面板的注释一致（见 47-system.css 的 .note）。
         */}
         {current === "full" ? (
-          <p className="bot-tier__cap" role="status" data-testid="settings-permission-warn">
+          <p className="note note--danger" role="status" data-testid="settings-permission-warn">
             完全档能让它访问工作区以外的路径（每次越界仍会问你一次），也能对这台机器执行任意命令。
           </p>
         ) : null}
 
-        <p className="permission__note" data-testid="settings-permission-note">
+        <p className="note" data-testid="settings-permission-note">
           这是宿主的硬上限。每只 Bot 的档位只能比它更严，不能更松。
         </p>
 
@@ -114,19 +116,26 @@ export function PermissionSection({ client }: { client: HibotClient }): React.JS
           来源：值对还不够，用户还要知道"这是我要的"还是"这是它自己挑的"。
           改回去之后如果分不清这两件事，他没法确认自己到底改成功了没有。
         */}
-        <p className="bot-tier__ceiling" data-testid="settings-permission-source">
+        <p className="bot-tier__ceiling permission__source" data-testid="settings-permission-source">
           {settings === null
             ? "正在读取宿主的全局档位…"
             : `当前来源：${settings.source === "config" ? "你设置的" : "默认值"}`}
         </p>
 
-        <p
-          className={`settings__status ${status === null ? "" : `settings__status--${status.tone}`}`}
-          role="status"
-          data-testid="settings-permission-status"
-        >
-          {status?.text ?? ""}
-        </p>
+        {/*
+          没消息就不渲染这一行：以前这里是个常驻的空 <p>（min-height: 20px），
+          默认态下「当前来源」下面凭空多出约 27px 空白，看起来像少了一行内容。
+          状态本身也是"解释一句"，用 .note；失败只是换成危险色，不再另起一套样式。
+        */}
+        {status === null ? null : (
+          <p
+            className={`note${status.tone === "bad" ? " note--danger" : ""}`}
+            role="status"
+            data-testid="settings-permission-status"
+          >
+            {status.text}
+          </p>
+        )}
       </div>
     </section>
   );
