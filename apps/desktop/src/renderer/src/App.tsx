@@ -141,6 +141,22 @@ function discardsReason(entries: readonly DiscardedSend[]): string {
   return [...new Set(entries.map((entry) => briefError(entry.reason, 120)))].join("；");
 }
 
+/**
+ * 正文错误态的依据：一条「没能读到」只属于**当前这段对话**。
+ *
+ * 「新建对话」会先把当前会话摘掉（sessionId 置空）再去建新的，这段窗口里正文没有对象可读——
+ * 手上留着的那条错误说的是上一段对话。照原样挂上去就是个没有出口的假错误：
+ * 用户看到「没能读到这段对话」，而既没有这段对话可重读，也没有任何能点的东西
+ * （onRetry 只能给 undefined，ErrorState 便不画按钮），只能关面板重来。
+ *
+ * 所以没有当前会话时这条错误不成立、不显示。真正读失败的那一次一定已经有 sessionId——
+ * loadSession 先落 id 再发请求（见那里的注释），所以"错误态可见"与"有对话可重读"永远同时成立，
+ * 「重试」也就永远在，点了真的重读。
+ */
+export function chatLoadErrorFor(sessionId: string | null, error: string | null): string | null {
+  return sessionId === null ? null : error;
+}
+
 /** 错误条 + 它对应的动作。error 一起存：避免旧动作挂到一条新错误上 */
 interface RetryPlan {
   error: string;
@@ -2089,6 +2105,13 @@ export function App(): React.JSX.Element {
   const Keymap = mountablePanel(panels.keymap, LazyKeymapOverlay);
   const BotForm = mountablePanel(panels.botForm, LazyBotFormModal);
 
+  /*
+   * 正文错误态只认当前这段对话（见 chatLoadErrorFor 的注释）。
+   * 用它算一次、两个地方（显示与否、显示的原因）读同一个值，
+   * 免得"错误态可见"和"有对话可重读"哪天各说各话。
+   */
+  const chatLoadError = chatLoadErrorFor(sessionId, sessionLoadError);
+
   return (
     // data-window-id：多窗口下这扇页面的身份（值来自 preload）。取不到就不带这个属性
     <div className="shell" data-window-id={WINDOW_ID ?? undefined}>
@@ -2375,11 +2398,13 @@ export function App(): React.JSX.Element {
                   */}
                   {loadingSession || (agentsLoading && agents.length === 0) ? (
                     <DelayedSkeleton lines={5} label="正在读取这段对话" testId="chat-skeleton" />
-                  ) : sessionLoadError !== null ? (
+                  ) : chatLoadError !== null ? (
+                    // 有错误就一定有出口：chatLoadErrorFor 保证此刻 sessionId 非 null，
+                    // 而 loadSession 早就把 id 落下了——「重试」重读的就是这段对话本身
                     <ErrorState
                       title="没能读到这段对话"
-                      detail={sessionLoadError}
-                      onRetry={sessionId === null ? undefined : retryLoadSession}
+                      detail={chatLoadError}
+                      onRetry={retryLoadSession}
                       testId="chat-load-error"
                       retryTestId="chat-load-retry"
                     />
