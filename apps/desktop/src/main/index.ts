@@ -156,12 +156,21 @@ let headlessSkipsCloseIntercept = headless;
 let pendingHiddenStart = startHidden;
 
 /**
- * 把 { origin, token } 安全地交给渲染器。
- * 不走 argv（会被其它进程看到），走 preload 的 additionalArguments + contextBridge。
+ * 把宿主 origin/token 与首帧主题交给渲染器。
+ * 不走页面 URL（会留在地址栏/历史记录里），走 preload 的 additionalArguments + contextBridge。
  */
 function bootstrapArgs(): string[] {
   if (!host) return [];
-  return [`--hibot-origin=${host.origin}`, `--hibot-token=${host.token}`];
+  return [
+    `--hibot-origin=${host.origin}`,
+    `--hibot-token=${host.token}`,
+    /*
+     * 首帧骨架的配色必须和窗口底色同一个来源：ui.json 里已经解析好的 light|dark（见上面
+     * backgroundColor）。preload 在文档创建时把它写到 <html data-theme>，早于首帧；
+     * 否则 index.html 只能拿系统偏好猜，用户手选深色 + 系统浅色时骨架会是一块浅灰。
+     */
+    `--hibot-theme=${uiFile.theme}`,
+  ];
 }
 
 /**

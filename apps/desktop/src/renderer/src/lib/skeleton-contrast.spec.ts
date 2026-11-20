@@ -49,6 +49,31 @@ describe("首屏骨架配色", () => {
     expect(contrastRatio(LIGHT_TEXT, LIGHT_BLOCK)).toBeGreaterThanOrEqual(4.5);
   });
 
+  it("内联 CSS 同时认 data-theme 的浅/深两态，浅色不会被系统深色覆盖", () => {
+    /*
+     * 文本级校验：真渲染由 e2e/skeleton-theme.spec.ts 用两个交叉组合覆盖
+     * （ui.json 深 + 系统浅、ui.json 浅 + 系统深）。这里只保证选择器没写回"只认系统偏好"。
+     */
+    // 1) 显式两态都必须是根级选择器：data-theme 由 preload 写在 <html> 上
+    expect(indexHtml).toContain(':root[data-theme="dark"] .boot-skeleton__row');
+    expect(indexHtml).toContain(':root[data-theme="dark"] .boot-skeleton__block');
+    expect(indexHtml).toContain(':root[data-theme="light"] .boot-skeleton__row');
+    expect(indexHtml).toContain(':root[data-theme="light"] .boot-skeleton__block');
+
+    // 2) 浅色那套必须真的落成色值，不能只靠"没匹配到深色"的默认值
+    expect(indexHtml).toContain(':root[data-theme="light"] .boot-skeleton__block { background: #e7e1de; }');
+    expect(indexHtml).toContain(':root[data-theme="dark"] .boot-skeleton__block { background: #6b6156; }');
+
+    // 3) 媒体查询只兜 data-theme 缺席：里面每条骨架规则都必须带 :root:not([data-theme])。
+    //    裸 .boot-skeleton 选择器会连 data-theme="light" 一起染黑，正是要防的回退。
+    const mediaBlocks = indexHtml.match(/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{[\s\S]*?\n      \}/g) ?? [];
+    const skeletonMediaBlocks = mediaBlocks.filter((block) => block.includes(".boot-skeleton__"));
+    expect(skeletonMediaBlocks.length).toBe(1);
+    for (const block of skeletonMediaBlocks) {
+      expect(block).not.toMatch(/(^|\n)\s*\.boot-skeleton/);
+    }
+  });
+
   it("index.html 的内联 CSS 用的是同一组值（只改一边会红）", () => {
     // 块必须是实色：两个主题各一条 background 声明
     expect(indexHtml).toContain(`background: ${LIGHT_BLOCK};`);

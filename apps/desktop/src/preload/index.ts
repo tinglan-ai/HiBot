@@ -22,6 +22,56 @@ if (!origin || !token) {
 }
 
 /**
+ * 首帧骨架的主题：主进程按 ui.json 解析好的 light|dark，由 additionalArguments 带进来。
+ *
+ * 为什么必须在这里落地：index.html 的内联 CSS 要在入口包下载、执行之前就画出骨架，
+ * 而那一刻唯一能读到主题的脚本就是 preload。main.tsx 里的 initTheme 要到入口包执行后
+ * 才跑，晚于骨架；等它上色的话，用户手选深色而系统是浅色的交叉组合会先闪一屏浅灰。
+ *
+ * 时序：preload 执行时 document 已经存在，但 documentElement 还是 null（实测 Electron 45），
+ * 所以直接赋值会抛。用 MutationObserver 等 <html> 被解析出来就立刻打上——那一刻样式表
+ * 还没开始算，早于首帧；不能等 DOMContentLoaded，那已经在模块脚本（main.tsx）之后了。
+ *
+ * preload 的 node tsconfig 没有 DOM lib，只声明用到的成员。
+ */
+interface BootRoot {
+  dataset: { theme?: string };
+}
+
+interface BootDocument {
+  readonly documentElement: BootRoot | null;
+}
+
+interface MutationObserverLike {
+  observe(target: BootDocument, options: { childList: boolean; subtree: boolean }): void;
+  disconnect(): void;
+}
+
+type MutationObserverCtor = new (callback: () => void) => MutationObserverLike;
+
+const bootTheme = readArg("hibot-theme");
+const bootDocument = (globalThis as { document?: BootDocument }).document;
+// 只认这两个值：认不出的（旧外壳、手改参数）留给 CSS 退回系统偏好，别写出一个不存在的主题
+if (bootDocument !== undefined && (bootTheme === "light" || bootTheme === "dark")) {
+  const applyBootTheme = (): boolean => {
+    if (bootDocument.documentElement === null) return false;
+    bootDocument.documentElement.dataset.theme = bootTheme;
+    return true;
+  };
+  if (!applyBootTheme()) {
+    // web 那套 tsconfig 里 globalThis 自带 DOM 的 MutationObserver，两边签名不同；
+    // 先过 unknown 再收窄，避免把两套 lib 的类型混在一起比。
+    const Observer = (globalThis as unknown as { MutationObserver?: MutationObserverCtor }).MutationObserver;
+    if (Observer !== undefined) {
+      const observer = new Observer(() => {
+        if (applyBootTheme()) observer.disconnect();
+      });
+      observer.observe(bootDocument, { childList: true, subtree: true });
+    }
+  }
+}
+
+/**
  * 托盘「新建对话」发过来的通道名。
  *
  * 这一条不做成渲染器 API：真正的"新建一条会话"要动 App.tsx 的会话树，那属于渲染器状态；

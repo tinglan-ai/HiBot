@@ -8,18 +8,28 @@
     />
     <!--
       首帧兜底（M2-HIB-101）。
-      data-theme 刻意不写死在 HTML 里：写死 "light" 的话下面这段媒体查询永远匹配不上，
-      深色用户在 JS 落地前会先看到一屏白。
-      这套规则只在 data-theme 还缺席时生效（:not([data-theme])），main.tsx 一打上属性就整体失效，
-      配色交回 00-tokens.css。两个色值与 --n-100 / --n-1000 相同——这里还没有任何 token 可用。
+      data-theme 由 preload 在文档创建时按主进程 ui.json 解析好的主题落上（--hibot-theme），
+      早于首帧。刻意不写死在 HTML 里：写死 "light" 的话深色规则永远匹配不上，反之亦然。
+      规则同时认两件事：
+      - [data-theme="dark"] / [data-theme="light"]：用户显式选的主题（三态里的"跟随系统"
+        也已由主进程解析成结果，和窗口底色是同一个值）；
+      - data-theme 缺席时的 @media：preload 还没跑到的极端情况，退回系统偏好。
+      两个色值与 --n-100 / --n-1000 相同——这里还没有任何 token 可用。
       只能是 <style>：CSP 放开了 style-src 'unsafe-inline'，但没放开内联 script。
     -->
     <style>
       /*
-       * 底色只写进 :root:not([data-theme])。
+       * 底色必须和窗口底色同源：窗口的 backgroundColor 由主进程按 ui.json 的解析结果给
+       * （main/ui-prefs.ts 的 WINDOW_BACKGROUND），preload 把同一个值写成 data-theme。
+       * 系统偏好只在 data-theme 缺席时兜底——"用户手选深色 + 系统浅色"这种交叉组合里，
+       * 两者会给出相反答案，认错就会让这块浅色/深色压在另一种底上，比没修之前更刺眼。
+       *
        * 不能无条件给 html 上底色：html 一旦有自己的 background，body 的背景就不再
        * 传播到画布上，暗色下窗口四周（含过卷区）会露出这块浅色。
        */
+      :root[data-theme="light"] { background: #faf7f5; color-scheme: light; }
+      :root[data-theme="dark"] { background: #130e0c; color-scheme: dark; }
+      :root[data-theme="dark"] body { background: #130e0c; }
       :root:not([data-theme]) { background: #faf7f5; }
       @media (prefers-color-scheme: dark) {
         :root:not([data-theme]) { background: #130e0c; color-scheme: dark; }
@@ -34,10 +44,10 @@
        * 几何按真实布局抄（顶栏 52px / 左栏 232px / 列表项 40px，见 styles/05-base.css
        * 与 10-layout.css），摘掉骨架交给 React 时界面不跳版。
        *
-       * 底色刻意不画：窗口自己的 backgroundColor 就是当前主题的底色
-       * （main/index.ts 的 WINDOW_BACKGROUND，值来自 ui.json）。骨架再铺一层底色就变成
-       * "用系统偏好猜主题"——用户手动选了深色而系统是浅色时，这一屏会白闪，
-       * 那正是 M2 修过的缺陷。
+       * 底色不铺在骨架上：窗口自己的 backgroundColor 就是当前主题的底色
+       * （main/index.ts 的 WINDOW_BACKGROUND，值来自 ui.json），preload 又把同一个值写成
+       * <html data-theme>，:root 上的那几条规则负责画它。骨架再铺一层只会多一个和窗口
+       * 底色对不上的地方——"浅灰块压在深底上"就是这么来的（视觉清单 #6 的上一版）。
        *
        * 灰块必须是实色，不能再用半透明叠色：rgb(127 118 112 / 14%) 叠在暗色底 #130e0c 上
        * 只有 1.15:1，暗色用户看到的就是一屏空白（视觉清单 #6）。深浅两套值见下面两个
@@ -119,15 +129,29 @@
         font: 400 20px/1.5 ui-sans-serif, system-ui, sans-serif;
         text-align: center;
       }
+      /*
+       * 显式浅色：用户选了浅色就必须是浅色，系统是深色也一样。
+       * 所以下面那组深色媒体查询只包 :root:not([data-theme])，绝不碰 data-theme="light"。
+       */
+      :root[data-theme="light"] .boot-skeleton__brand,
+      :root[data-theme="light"] .boot-skeleton__status { color: #4e4642; }
+      :root[data-theme="light"] .boot-skeleton__row,
+      :root[data-theme="light"] .boot-skeleton__block { background: #e7e1de; }
+      /*
+       * 显式深色：与窗口底色同源，和系统当前偏好无关。
+       * 暗色实色 #6b6156 对 #130e0c 3.17:1：非文本图形门槛 3:1。
+       * 再深一档 #3a322e 只有 1.53:1，等于没画，别用。
+       */
+      :root[data-theme="dark"] .boot-skeleton__brand,
+      :root[data-theme="dark"] .boot-skeleton__status { color: #f2eeeb; }
+      :root[data-theme="dark"] .boot-skeleton__row,
+      :root[data-theme="dark"] .boot-skeleton__block { background: #6b6156; }
+      /* data-theme 缺席（preload 还没跑到 / 直接打开 index.html）才退回系统偏好 */
       @media (prefers-color-scheme: dark) {
-        .boot-skeleton__brand,
-        .boot-skeleton__status { color: #f2eeeb; }
-        /*
-         * 暗色实色 #6b6156 对 #130e0c 3.17:1：非文本图形门槛 3:1。
-         * 再深一档 #3a322e 只有 1.53:1，等于没画，别用。
-         */
-        .boot-skeleton__row,
-        .boot-skeleton__block { background: #6b6156; }
+        :root:not([data-theme]) .boot-skeleton__brand,
+        :root:not([data-theme]) .boot-skeleton__status { color: #f2eeeb; }
+        :root:not([data-theme]) .boot-skeleton__row,
+        :root:not([data-theme]) .boot-skeleton__block { background: #6b6156; }
       }
     </style>
     <title>HiBot</title>
