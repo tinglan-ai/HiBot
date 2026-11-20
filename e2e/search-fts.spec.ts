@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { _electron as electron, expect, test } from "@playwright/test";
 import { electronArgs } from "./launch.js";
 
@@ -24,6 +25,50 @@ function cleanup(home: string): void {
  * 中间隔着一条 JSON 接口。单测各验一半，只有起一个真的 Electron 才能证明
  * "区间是码点下标"和"界面真的按它画出来了"这两件事对得上。
  */
+/**
+ * 等到"没有未完成的助手回复"。
+ *
+ * 为什么要直接查库：这条用例要连发三句，而界面上的"这一回合结束了"没有可靠的
+ * DOM 信号——`.caret` 会在两次增量之间闪断（它在的时候才画），于是等待可能
+ * 在回合中途通过，第二句就撞上"这一轮还在跑"的 409（界面会弹错误条，
+ * 而用例的失败信息写着"这句没被回复"，排查方向全错）。
+ *
+ * `completed_at IS NULL` 是宿主写下的真值：只有回合收尾才填。用它当信号，
+ * 就不再依赖任何时序假设。库是 WAL，只读打开不干扰宿主。
+ */
+function waitTurnsDone(home: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + 30_000;
+    const tick = (): void => {
+      let count = 0;
+      try {
+        const db = new DatabaseSync(join(home, "hibot.db"), { readOnly: true });
+        try {
+          const row = db
+            .prepare("SELECT COUNT(*) AS n FROM messages WHERE role = 'assistant' AND completed_at IS NULL")
+            .get() as { n: number } | undefined;
+          count = row?.n ?? 0;
+        } finally {
+          db.close();
+        }
+      } catch {
+        // 库还没建好（第一句之前）：当作"还没完成"，下一拍再试
+        count = 1;
+      }
+      if (count === 0) {
+        resolve();
+        return;
+      }
+      if (Date.now() > deadline) {
+        reject(new Error(`等了 30 秒还有 ${String(count)} 条助手回复没完成`));
+        return;
+      }
+      setTimeout(tick, 50);
+    };
+    tick();
+  });
+}
+
 async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-search-"))) {
   const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
   const app = await electron.launch({
@@ -40,13 +85,10 @@ async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-search-"))) 
       win,
       async say(text: string): Promise<void> {
         /*
-         * 先等"这一回合真的结束"再发下一句。
-         *
-         * 单聊同一时刻只允许一个回合在跑：上一句的回声出现了，并不代表回合已经收尾，
-         * 此时 composer 还是 disabled —— fill 照样能把字写进去，回车却什么都不做，
-         * 于是失败信息看起来像"这一句没被回复"。这条用例连发三句，最容易撞上。
+         * 先等上一回合**真的收尾**（查库的 `completed_at`，见 waitTurnsDone 的注释），
+         * 再发这一句。单聊同一时刻只允许一个回合在跑，抢跑会拿到 409。
          */
-        await expect(win.locator(".caret")).toHaveCount(0, { timeout: 20_000 });
+        await waitTurnsDone(home);
         await expect(win.locator("[data-testid=composer]")).toBeEnabled({ timeout: 20_000 });
         await win.locator("[data-testid=composer]").fill(text);
         // fill 之后的值也要确认：只等 enabled 不够，值没落地时回车等于发了句空话
