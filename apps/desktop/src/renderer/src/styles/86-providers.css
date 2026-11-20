@@ -133,6 +133,28 @@
   color: var(--color-text-secondary);
 }
 
+/*
+ * 主说明只留结论与原因：三项原因用「；」分隔，最多两行。
+ *
+ * 检测时间与"测的是网关上配的那个模型"原来也被「·」串在这里，句子被拉成三段，
+ * 折行后读起来吃力（视觉清单 #8）。现在它们是下面 .model-capability__source 的旁注。
+ * 两行以外用 -webkit-line-clamp 截断，完整文案在 title 里——与步骤行同一条规则：
+ * 视觉上可以省略，信息不能没有出口。颜色用 secondary，比旁注（tertiary）更靠前。
+ */
+.model-capability__hint {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* 旁注：这份结论的元信息，不是结论本身——字号与颜色都退一档 */
+.model-capability__source {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
 .provider-form__title {
   margin: var(--space-3) 0 var(--space-1);
   color: var(--color-text-secondary);
