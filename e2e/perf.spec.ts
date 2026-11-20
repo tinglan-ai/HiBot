@@ -268,6 +268,35 @@ async function bootOnce(run: number): Promise<BootSample> {
     await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 30_000 });
     const hostReadyAt = Date.now();
 
+    /*
+     * paint timing 要用 **buffer 的 observer** 才能取到。
+     *
+     * 上面那次 `performance.getEntriesByType("paint")` 在本仓库的 Electron 上**恒为空**
+     * （真窗口也一样，实测 `paints: {}`）——所以这个 spec 过去几轮一直报 "FCP null"，
+     * 根因不是"没发生首绘"，是读法不对。lcp.spec 早前改过同一处，这里漏了。
+     *
+     * 没有 FCP，LCP 的分段②③就无从算起（整条分段断言会被跳过），所以必须修。
+     */
+    const bufferedPaints = await win.evaluate(
+      () =>
+        new Promise<Record<string, number>>((resolve) => {
+          const out: Record<string, number> = {};
+          try {
+            const observer = new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) out[entry.name] = entry.startTime;
+            });
+            observer.observe({ type: "paint", buffered: true });
+            setTimeout(() => {
+              observer.disconnect();
+              resolve(out);
+            }, 300);
+          } catch {
+            resolve(out);
+          }
+        }),
+    );
+    Object.assign(renderer.paints, bufferedPaints);
+
     // LCP 需要带 buffered 的 observer 回调，取值要等一个 tick
     const lcp = await win.evaluate(
       () =>
@@ -398,6 +427,61 @@ test("冷启动：3 次真进程启动到可交互", async () => {
   // 预算 §1.1 #2：P50 ≤ 1500ms（这里只有 3 次，"中位数"当 P50 用，样本量写进报告）
   expect(interactive.length).toBe(3);
   budget(median(interactive), 1500, "冷启动到可交互 P50");
+
+  /*
+   * 首屏 LCP 按《02》§1.1 的**口径修订**（2026-11-20）拆成三段各自断言。
+   *
+   * 为什么不再拿总量 800ms 当门禁：六轮实测（《07》§11–§18）把它拆开之后，
+   * 「进程创建 → 文档创建」411–457ms 与「文档创建 → FCP 里 Chromium 的固定地板」216ms
+   * 加起来已经 673ms，这两段一行代码都动不了（五个方向全部证伪，见下面的长注释）。
+   * 用一个被引擎地板主导的总量当门禁，等于让"界面越轻越好"这个正确方向被一个
+   * 永远达不到的数字盖住——它六轮都没进线，也就从来没守住过任何东西。
+   *
+   * 分段之后每段都有责任方：① 是启动，② 是引擎，③ **才是我们的界面绘制**。
+   * 第三段的预算（120ms）比原来那个 800ms 对界面更严（实测 26–44ms，余量 76–94ms）。
+   *
+   * REAL_WINDOW 判断不能漏：headless 通常无帧、拿不到 LCP，但**偶尔也拿得到**
+   * （2026-11-20 那次 3 次里有 1 次是 747.9ms，像凭空达标）。不加判断会变成
+   * "有时跳过、有时用没有帧的样本判"，比不加还糟。
+   */
+  if (REAL_WINDOW) {
+    /*
+     * 三段各自的取值：
+     *   ① procToWindowMs + windowToRendererNavMs = 渲染器 timeOrigin 相对进程创建
+     *   ② procToFirstPaintMs − ① = 文档创建到首次内容绘制
+     *   ③ procToLcpMs − procToFirstPaintMs = 首绘到最大内容绘制
+     * 任何一段的输入缺失（headless 常见的 null）就跳过整条断言——**宁可跳过，
+     * 也不要用半截数据判**（那会给出"通过了"的假象）。
+     */
+    const pick = (f: (s: BootSample) => number | null): number | null => {
+      const values = samples.map(f).filter((v): v is number => v !== null);
+      return values.length === 3 ? median(values) : null;
+    };
+    const docCreated = pick((s) =>
+      s.procToWindowMs === null || s.windowToRendererNavMs === null ? null : s.procToWindowMs + s.windowToRendererNavMs,
+    );
+    const firstPaint = pick((s) => s.procToFirstPaintMs);
+    const lcpAt = pick((s) => s.procToLcpMs);
+
+    if (docCreated !== null && firstPaint !== null && lcpAt !== null) {
+      const seg1 = docCreated;
+      const seg2 = firstPaint - docCreated;
+      const seg3 = lcpAt - firstPaint;
+      console.log(
+        "[perf] LCP 分段(ms): ①进程→文档 " + String(round1(seg1)) +
+          " ②文档→FCP " + String(round1(seg2)) +
+          " ③FCP→LCP " + String(round1(seg3)) +
+          " ／合计 " + String(round1(lcpAt)),
+      );
+      budget(seg1, 520, "LCP 分段①：进程创建 → 文档创建 P50");
+      budget(seg2, 560, "LCP 分段②：文档创建 → FCP P50");
+      // 这一段才是我们的界面绘制：实测 26–44ms，预算 120 比原来那个 800 对界面更严
+      budget(seg3, 120, "LCP 分段③：FCP → LCP P50");
+      budget(lcpAt, 1100, "首屏 LCP 总量 P50（兜底，不等于界面预算）");
+    } else {
+      console.log("[perf] LCP 分段：三次里有一项取不到，跳过断言（不用半截数据判）");
+    }
+  }
   /**
    * 首屏 LCP（《02》§1.1 #5，P50 ≤ 800ms）**故意不加断言**，不是忘了。
    *
