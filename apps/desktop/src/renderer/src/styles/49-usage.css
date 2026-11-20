@@ -13,6 +13,12 @@
 .usage__stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  /*
+   * 三张卡必须同高：token 数在窄卡里换行时，只有这一格长高会让三张卡底边参差。
+   * 显式写 stretch（grid 的默认值），是为了让"同高"这条约束留在代码里，
+   * 以后谁改成 align-items: start 之前能看见它是有原因的。
+   */
+  align-items: stretch;
   gap: var(--space-2);
   margin: 0 0 var(--space-3);
   padding: 0;
@@ -24,7 +30,12 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  padding: var(--space-2) var(--space-3);
+  /*
+   * 横向留白收一档（12px → 8px）：420px 面板三等分后每卡只有 114px，
+   * 减掉左右各 12px 的 padding 就只剩 88px，6 位数的「600,000 tokens」排不下。
+   * 这 8px 是让给 token 数的——它比卡片的呼吸感更值得保留。
+   */
+  padding: var(--space-2);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   /* 凹进去的一块：与面板底色区分开，又不借用色阶当背景 */
@@ -37,13 +48,19 @@
 }
 
 .usage__stat-tokens {
-  font-size: var(--text-sm);
+  /*
+   * 这是这一页最该被读到的数字之一，宁可卡片长高也不许省略号（视觉清单 #1）。
+   * 13px → 12px 加上收窄的横向 padding，420px 面板下 6 位数正好排成一行；
+   * 再长的数字在「tokens」前换行（唯一的断点在空格处，数字本身不会被拆开），
+   * 极端长度用 break-word 兜底，绝不 overflow 到邻卡上。
+   */
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--color-text-primary);
-  /* 长数字（1,234,567）在窄格里不该被挤成两行 */
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* 三张卡的位数竖着对齐，扫一眼就能比大小（1 与 7 同宽，不会让数字左右跳） */
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  overflow-wrap: break-word;
 }
 
 .usage__stat-cost {
@@ -175,6 +192,14 @@
 .usage__provider-cost,
 .usage__provider-requests {
   color: var(--color-text-secondary);
+}
+
+/*
+ * 表下那句「带 * 的那一行…」：与表格拉开一档，别读成表里的又一行；
+ * 下面也留一档，别贴住「每日上限」的标题。只调间距——配色由另一条支线统一。
+ */
+.usage__provider-note {
+  margin: var(--space-4) 0 0;
 }
 
 /* 那句"是估算，不是账单"：和上面的数字拉开一点，读起来像一个脚注 */
