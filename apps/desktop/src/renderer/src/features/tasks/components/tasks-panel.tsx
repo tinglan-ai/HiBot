@@ -16,6 +16,7 @@ import {
 } from "@hibot/protocol/pure";
 import { type HibotClient } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
+import { countLabel, type CountState } from "../../../lib/count-label.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { DelayedSkeleton, EmptyState, ErrorState } from "../../../components/feedback.js";
@@ -92,6 +93,13 @@ export function TasksPanel({
   const [steps, setSteps] = useState<TaskStep[]>([]);
   const [artifacts, setArtifacts] = useState<TaskArtifact[]>([]);
   /**
+   * 步骤与产物这一次读到了没有。
+   *
+   * 空数组既可能是"确实没有"，也可能是"这次没读到"：前者才能写「这一轮没有调用工具」，
+   * 后者一个字都不能写。标题里的 (N) 同理——读不到时不给数字，0 与旧值都不行。
+   */
+  const [stepsState, setStepsState] = useState<CountState>("loading");
+  /**
    * 刚复制的是哪一块：命令、输出、每个产物路径各有各的按钮，反馈必须对得上。
    * 用字符串键（产物是 `artifact:<path>`）而不是枚举：产物的数量由数据决定。
    */
@@ -150,8 +158,9 @@ export function TasksPanel({
      * 步骤与产物跟着输出一起拉（同一支定时器）。
      *
      * 只读一次的写法会在"刚点开、这几步还没写进库"时定格成空列表——于是一条正在跑的
-     * 任务上写着「这一轮没有调用工具」，而它明明刚跑完两步。读失败静默留空：
-     * 这块是详情里的附加信息，在它上面报错会盖住用户真正要看的输出。
+     * 任务上写着「这一轮没有调用工具」，而它明明刚跑完两步。
+     * 读失败也不能静默留空：那会把"没读到"画成"确实没有"。用一行小提示说出来，
+     * 不打断下面真正要看的输出，也不假装知道这一轮调没调工具。
      */
     const pullSteps = async (): Promise<void> => {
       try {
@@ -159,8 +168,10 @@ export function TasksPanel({
         if (cancelled) return;
         setSteps(detail.steps);
         setArtifacts(detail.artifacts);
+        setStepsState("ok");
       } catch {
-        // 见上：读不到就不显示，不打断输出
+        if (cancelled) return;
+        setStepsState("error");
       }
     };
 
@@ -171,6 +182,7 @@ export function TasksPanel({
     setOutputTruncated(false);
     setSteps([]);
     setArtifacts([]);
+    setStepsState("loading");
     void pull();
     void pullSteps();
     timer = setInterval(() => {
@@ -411,10 +423,21 @@ export function TasksPanel({
               步骤与产物（HIB-068）：时间线说的是"这条任务走到哪了"，
               这两块说的是"它具体做了哪些事、留下了哪些文件"——后者才是用户复盘时要的。
             */}
-            <div className="job__section-title">步骤（{steps.length}）</div>
+            <div className="job__section-title">{countLabel("步骤", steps.length, stepsState)}</div>
             <div data-testid="task-steps">
+              {/*
+                读失败时只说"没读到"：空数组不能替失败背书，标题也不再给数字。
+                加载中同样不画空态——数字没到之前，任何断言都是在猜。
+              */}
+              {stepsState === "error" ? (
+                <p className="job__note" role="status" data-testid="task-steps-error">
+                  步骤没读到，稍后会自动重试。
+                </p>
+              ) : null}
               {steps.length === 0 ? (
-                <p className="job__group-empty">这一轮没有调用工具</p>
+                stepsState === "ok" ? (
+                  <p className="job__group-empty">这一轮没有调用工具</p>
+                ) : null
               ) : (
                 <ol className="job__timeline">
                   {steps.map((step) => (
@@ -439,10 +462,20 @@ export function TasksPanel({
               )}
             </div>
 
-            <div className="job__section-title">产物（{artifacts.length}）</div>
+            <div className="job__section-title">{countLabel("产物", artifacts.length, stepsState)}</div>
             <div data-testid="task-artifacts">
+              {/*
+                与步骤同一个请求、同一个状态：产物为空也要等到"读到了"才敢说没有写文件。
+              */}
+              {stepsState === "error" ? (
+                <p className="job__note" role="status" data-testid="task-artifacts-error">
+                  产物没读到，稍后会自动重试。
+                </p>
+              ) : null}
               {artifacts.length === 0 ? (
-                <p className="job__group-empty">这一轮没有写文件</p>
+                stepsState === "ok" ? (
+                  <p className="job__group-empty">这一轮没有写文件</p>
+                ) : null
               ) : (
                 <ul className="job__artifacts">
                   {artifacts.map((artifact) => {
@@ -537,7 +570,11 @@ export function TasksPanel({
               </div>
             )}
             <pre className="job__output" data-testid="job-output" ref={outputRef}>
-              {output === "" ? (outputNote === null ? "（还没有输出）" : "") : output}
+              {/*
+                读失败时同样不能写「（还没有输出）」：那是断言，而我们并不知道。
+                outputNote 有值时（宿主重启、旧输出不可读）本来就有专门的说明，不重复。
+              */}
+              {output === "" ? (outputError === null && outputNote === null ? "（还没有输出）" : "") : output}
             </pre>
           </div>
         ) : null}

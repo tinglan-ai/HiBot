@@ -213,6 +213,38 @@ test("待审批拉取失败：不能画成「暂无待办」；重试后回到�
   }
 });
 
+test("已记住的授权拉取失败：标题不给数字，也不说「还没有记住任何授权」；恢复后 0 照常显示", async () => {
+  const session = await openApp();
+  try {
+    const { win } = session;
+    // 启动时那次 /v1/grants 已经成功（确实是 0 条）；从这里开始让它失败，
+    // 钉的是"先成功后失败"——旧值（0）也不能替这次失败背书
+    const match = await failEndpoint(win, "/v1/grants");
+
+    await win.locator("[data-testid=open-approvals]").click();
+    const panel = win.locator("[data-testid=approvals-panel]");
+    await expect(panel).toBeVisible({ timeout: 10_000 });
+
+    const grants = win.locator("[data-testid=approvals-grants]");
+    await expect(grants.locator("[data-testid=approvals-grants-error]")).toBeVisible({ timeout: 10_000 });
+    await expect(grants).toContainText("没读到");
+    // 失败时括号与数字都不出现；「还没有记住任何授权」是断言，也不许出现
+    await expect(grants).not.toContainText("已记住的授权（0）");
+    await expect(grants).not.toContainText("还没有记住任何授权");
+
+    // 恢复后重新拉一次：0 是有效信息，必须写回（0），不能把 0 一律藏掉
+    await win.unroute(match);
+    await panel.locator(".settings__actions .btn").click();
+    await expect(panel).toHaveCount(0);
+    await win.locator("[data-testid=open-approvals]").click();
+    await expect(win.locator("[data-testid=approvals-grants]")).toContainText("已记住的授权（0）", {
+      timeout: 10_000,
+    });
+  } finally {
+    await session.close();
+  }
+});
+
 test("对话面板加载中：慢响应先给骨架，不先画「还没有对话」", async () => {
   const session = await openApp();
   try {

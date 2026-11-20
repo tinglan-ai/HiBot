@@ -13,7 +13,7 @@ import {
 } from "../../../lib/approvals.js";
 import { formatGrantExpiry } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
-import { countText, type CountState } from "../../../lib/count-label.js";
+import { countLabel, countText, type CountState } from "../../../lib/count-label.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { DelayedSkeleton, EmptyState, ErrorState } from "../../../components/feedback.js";
 import { BotAvatar } from "../../bots/components/bot-avatar.js";
@@ -54,6 +54,8 @@ export function ApprovalsPanel({
   client,
   pending,
   grants,
+  grantsError = null,
+  grantsLoading = false,
   actionError,
   pendingError = null,
   pendingLoading = false,
@@ -66,6 +68,15 @@ export function ApprovalsPanel({
   client: HibotClient;
   pending: ApprovalSummary[];
   grants: GrantSummary[];
+  /**
+   * 已记住的授权这次没读到的原因。
+   *
+   * 与待办错误分开：授权是次要信息，不该让整个面板变错误态；但它也不能说假话——
+   * 读失败时标题不带数字，正文不说「还没有记住任何授权」。
+   */
+  grantsError?: string | null;
+  /** 已记住的授权还没成功拉到过：标题先不给数字（写 0 会让用户以为没有授权） */
+  grantsLoading?: boolean;
   /** 面板内操作的错误（审批失败/撤销失败）：必须显示在面板里，别被遮罩挡在外面 */
   actionError?: string | null;
   /**
@@ -116,6 +127,9 @@ export function ApprovalsPanel({
     historyError !== null ? "error" : history === null ? "loading" : "ok";
   const pendingCount = countText(pending.length, pendingCountState);
   const historyCount = countText(history?.length ?? 0, historyCountState);
+  /** 授权列表与待办同一个规矩：读失败或还没读到都不给数字。 */
+  const grantsCountState: CountState =
+    grantsError !== null ? "error" : grantsLoading ? "loading" : "ok";
 
   const retryPending = async (): Promise<void> => {
     if (onRetryPending === undefined) return;
@@ -428,9 +442,21 @@ export function ApprovalsPanel({
         )}
 
         <section data-testid="approvals-grants">
-          <h3 className="panel__section">已记住的授权（{grants.length}）</h3>
-          {grants.length === 0 ? (
-            <p className="panel__empty">还没有记住任何授权。批准时选「总是允许」才会出现在这里。</p>
+          {/*
+            读失败时标题只留文字：0 与旧值都在说"你记住的授权就这些"，
+            而实际上可能一条都没读到。读成功且真的是 0 时才写 (0)。
+          */}
+          <h3 className="panel__section">
+            {countLabel("已记住的授权", grants.length, grantsCountState)}
+          </h3>
+          {grantsCountState === "error" ? (
+            <p className="panel__empty" role="status" data-testid="approvals-grants-error">
+              授权列表没读到，稍后会自动重试。
+            </p>
+          ) : grants.length === 0 ? (
+            grantsCountState === "ok" ? (
+              <p className="panel__empty">还没有记住任何授权。批准时选「总是允许」才会出现在这里。</p>
+            ) : null
           ) : (
             <ul className="panel__list">
               {grants.map((grant) => (

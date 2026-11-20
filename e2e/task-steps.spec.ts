@@ -126,6 +126,11 @@ async function launch(home: string): Promise<Bridge> {
   return { app, win, origin, token };
 }
 
+/** 认「/v1/tasks/<id>/steps」：id 是随机的，只能按路径形状认 */
+function isStepsUrl(url: URL): boolean {
+  return /\/v1\/tasks\/[^/]+\/steps$/.test(url.pathname);
+}
+
 function api(base: Bridge) {
   const headers = { authorization: `Bearer ${base.token}`, "content-type": "application/json" };
   return {
@@ -267,6 +272,69 @@ test("任务详情：一步写文件 + 一步长命令，步骤两条都 ok、�
       document.documentElement.dataset["motion"] = "reduced";
     });
     await win.screenshot({ path: join(SHOT_DIR, "task-steps.png") });
+  } finally {
+    await bridge?.app.close().catch(() => undefined);
+    await gateway.close();
+    cleanup(home);
+  }
+});
+
+/**
+ * 步骤接口打 500：页面不许出现「步骤（0）」「这一轮没有调用工具」。
+ *
+ * 这条钉的是"读失败被画成确实没有"——0 与旧值都在替一次失败背书。
+ * 反向也验：接口恢复且产物确实是 0 时，必须写回「产物（0）」，不能把 0 一律藏掉。
+ */
+test("任务详情：步骤接口读失败时说「没读到」，不画「步骤（0）」和「这一轮没有调用工具」", async () => {
+  test.setTimeout(180_000);
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-steps-error-"));
+  const gateway = await startGateway([{ name: "run_command", args: { command: LONG } }]);
+  let bridge: Bridge | undefined;
+  try {
+    bridge = await launch(home);
+    const { win } = bridge;
+    await configureModel(win, bridge, gateway.baseURL);
+
+    await say(win, "跑一下构建");
+    // 自己拆开 openOnlyTask：route 必须在点开详情、第一次拉 steps 之前就挂上
+    await expect(win.locator("[data-testid=jobs-badge]")).toBeVisible({ timeout: 40_000 });
+    await win.locator("[data-testid=open-jobs]").click();
+    await expect(win.locator("[data-testid=job-item]")).toHaveCount(1);
+    await win.route(isStepsUrl, (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ code: "INTERNAL", detail: "步骤接口被故意打回 500。" }),
+      }),
+    );
+    await win.locator("[data-testid=job-view]").first().click();
+
+    // 说"没读到"，而不是把空数组画成"确实没有"
+    const stepsError = win.locator("[data-testid=task-steps-error]");
+    await expect(stepsError).toBeVisible({ timeout: 10_000 });
+    await expect(stepsError).toContainText("没读到");
+    await expect(win.locator("[data-testid=task-steps]")).not.toContainText("这一轮没有调用工具");
+    const artifactsError = win.locator("[data-testid=task-artifacts-error]");
+    await expect(artifactsError).toBeVisible();
+    await expect(artifactsError).toContainText("没读到");
+    await expect(win.locator("[data-testid=task-artifacts]")).not.toContainText("这一轮没有写文件");
+    // 标题里的 (N) 一个数字都不给：0 与旧值都不行
+    await expect(win.locator("body")).not.toContainText("步骤（0）");
+    await expect(win.locator("body")).not.toContainText("产物（0）");
+
+    // 证据：亮 + 暗各一张，错误态下的这一块排版直接看图核对
+    await win.evaluate(() => {
+      document.documentElement.dataset["motion"] = "reduced";
+    });
+    await win.screenshot({ path: join(SHOT_DIR, "task-steps-read-error-light.png") });
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.screenshot({ path: join(SHOT_DIR, "task-steps-read-error-dark.png") });
+
+    // 接口恢复：轮询会把真实数据读回来；0 个产物是有效信息，必须重新写出（0）
+    await win.unroute(isStepsUrl);
+    await expect(win.locator("[data-testid=task-step]")).toHaveCount(1, { timeout: 20_000 });
+    await expect(win.locator("body")).toContainText("步骤（1）");
+    await expect(win.locator("body")).toContainText("产物（0）");
   } finally {
     await bridge?.app.close().catch(() => undefined);
     await gateway.close();

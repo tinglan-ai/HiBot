@@ -8,13 +8,19 @@
 export type CountState = "loading" | "error" | "ok";
 
 /**
- * 「已归档（N）」。
+ * 「标题（N）」的通用形态。
  *
- * 只有真的读到了才把数字放进括号里（0 也是有效信息：确实一个都没归档）。
- * 读失败与还没读到都只留「已归档」：括号里的数字是一个承诺，读不到时这个承诺不成立。
+ * 只有真的读到了才把数字放进括号里（0 也是有效信息：确实一个都没有）。
+ * 读失败与还没读到都只留标题：括号里的数字是一个承诺，读不到时这个承诺不成立。
+ * 「步骤」「产物」「已记住的授权」都长这个样子，别为每一处再抄一遍判断。
  */
+export function countLabel(label: string, count: number, state: CountState): string {
+  return state === "ok" ? `${label}（${count}）` : label;
+}
+
+/** 「已归档（N）」：左栏那一处固定的标题。 */
 export function archiveCountLabel(count: number, state: CountState): string {
-  return state === "ok" ? `已归档（${count}）` : "已归档";
+  return countLabel("已归档", count, state);
 }
 
 /**
