@@ -303,6 +303,15 @@ export function App(): React.JSX.Element {
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [pending, setPending] = useState<ApprovalSummary[]>([]);
   const [grants, setGrants] = useState<GrantSummary[]>([]);
+  /**
+   * 已记住的授权拉到了没有、这次失败的原因。
+   *
+   * 与待办分开记：授权是面板下半段的次要信息，失败不该把整个面板打成错误态；
+   * 但它同样不能说假话——读失败时「已记住的授权（0）」和「还没有记住任何授权」
+   * 会让用户以为"总是允许"全没了，而库里可能还有一堆。
+   */
+  const [grantsLoaded, setGrantsLoaded] = useState(false);
+  const [grantsError, setGrantsError] = useState<string | null>(null);
   // 面板里的操作错误要显示在面板里：它压在上面时，对话区的红字用户根本看不到
   const [approvalsActionError, setApprovalsActionError] = useState<string | null>(null);
   /**
@@ -964,8 +973,15 @@ export function App(): React.JSX.Element {
     } else {
       setApprovalsError(pendingResult.error);
     }
-    // 授权列表是次要信息（面板下半段），失败就不动它，也不拿它当面板的错误态
-    if (grantsResult.rows !== null) setGrants(grantsResult.rows);
+    // 授权列表是次要信息（面板下半段），失败不动旧列表、也不拿它当面板的错误态；
+    // 但要把失败记下来：面板据此只写「已记住的授权」，不写数字、不写"还没有"
+    if (grantsResult.rows !== null) {
+      setGrants(grantsResult.rows);
+      setGrantsError(null);
+      setGrantsLoaded(true);
+    } else {
+      setGrantsError(grantsResult.error);
+    }
   }, [client]);
 
   // 启动时先拉一次：应用重启后审批记录还在库里，徽标不能等到下一条事件才亮
@@ -2215,7 +2231,12 @@ export function App(): React.JSX.Element {
             data-testid="open-jobs"
           >
             任务
-            {runningTasks > 0 ? (
+            {/*
+              这次刷新失败就整块不画：保留旧数字等于替一次没读到背书。
+              用 tasksError 而不是"此刻在请求"判断——请求中它保持上一次的值，
+              所以每 5 秒的轮询不会让徽标闪一下；只有真的失败才收起。
+            */}
+            {tasksError === null && runningTasks > 0 ? (
               <span className="badge" data-testid="jobs-badge">
                 {runningTasks}
               </span>
@@ -2232,7 +2253,11 @@ export function App(): React.JSX.Element {
             data-testid="open-approvals"
           >
             需要你
-            {pending.length > 0 ? (
+            {/*
+              与任务徽标同一条规矩：读失败就隐藏（首次失败本来也是隐藏），
+              不拿上一次的旧数字冒充"现在还有这些"。刷新途中 approvalsError 不变，不会闪。
+            */}
+            {approvalsError === null && pending.length > 0 ? (
               <span className="badge" data-testid="approval-badge">
                 {pending.length}
               </span>
@@ -2800,6 +2825,8 @@ export function App(): React.JSX.Element {
             client={client}
             pending={pending}
             grants={grants}
+            grantsError={grantsError}
+            grantsLoading={!grantsLoaded}
             actionError={approvalsActionError}
             pendingError={approvalsError}
             pendingLoading={!approvalsLoaded}
