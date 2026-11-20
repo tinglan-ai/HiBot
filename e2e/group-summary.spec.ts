@@ -136,6 +136,10 @@ test("群聊摘要：生成后出现一句话与要点，重启还在", async ()
       const block = win.locator("[data-testid=group-summary]");
       await expect(block).toBeVisible();
       await expect(block).toContainText("一句话了解这个群聊了什么");
+      // 块上有可见标题，而且是真的 h3：读屏能按标题列表跳进来，不是一坨大字 div
+      const heading = win.getByRole("heading", { name: "群聊摘要", level: 3 });
+      await expect(heading).toBeVisible();
+      await expect(heading).toHaveText("群聊摘要");
       // 花钱的事写在按钮旁边
       await expect(block).toContainText("会调用一次模型");
 
@@ -145,6 +149,25 @@ test("群聊摘要：生成后出现一句话与要点，重启还在", async ()
       expect(blockBox).not.toBeNull();
       expect(firstRowBox).not.toBeNull();
       expect(blockBox!.y).toBeLessThan(firstRowBox!.y);
+
+      // 摘要块与会话行的"脸"必须不一样：至少底色或圆角有一项不同，
+      // 否则扫一眼会把它当成列表里的又一条会话（第 3 条视觉问题）。
+      const skins = await win.evaluate(() => {
+        const summary = document.querySelector("[data-testid=group-summary]") as HTMLElement;
+        const row = document.querySelector("[data-testid=session-item]") as HTMLElement;
+        const a = getComputedStyle(summary);
+        const b = getComputedStyle(row);
+        return {
+          summaryBackground: a.backgroundColor,
+          summaryRadius: a.borderRadius,
+          rowBackground: b.backgroundColor,
+          rowRadius: b.borderRadius,
+        };
+      });
+      expect(
+        skins.summaryBackground !== skins.rowBackground ||
+          skins.summaryRadius !== skins.rowRadius,
+      ).toBe(true);
 
       await win.locator("[data-testid=group-summary-generate]").click();
 
@@ -201,6 +224,23 @@ test("群聊摘要：聊了新内容会提示还有几条，更新后提示消�
     await session.openSessions();
     const meta = win.locator("[data-testid=group-summary-meta]");
     await expect(meta).toContainText("之后还有 3 条新的", { timeout: 20_000 });
+
+    // 「之后还有 N 条」是行动提示，时间戳是元信息：两句必须不同色、不同字号。
+    // 读计算样式而不是 class——class 名改了不影响这条断言，真画出来什么样才算数。
+    const metaInk = await win.evaluate(() => {
+      const stale = document.querySelector("[data-testid=group-summary-freshness]") as HTMLElement;
+      const covered = document.querySelector("[data-testid=group-summary-covered]") as HTMLElement;
+      const a = getComputedStyle(stale);
+      const b = getComputedStyle(covered);
+      return {
+        staleColor: a.color,
+        staleSize: a.fontSize,
+        coveredColor: b.color,
+        coveredSize: b.fontSize,
+      };
+    });
+    expect(metaInk.staleColor).not.toBe(metaInk.coveredColor);
+    expect(metaInk.staleSize).not.toBe(metaInk.coveredSize);
 
     // 有新的才给「更新摘要」；点完覆盖点前移，提示消失
     const update = win.locator("[data-testid=group-summary-generate]");
