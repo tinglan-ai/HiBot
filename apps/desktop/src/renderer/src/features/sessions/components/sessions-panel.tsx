@@ -581,7 +581,19 @@ export function SessionsPanel({
           生成是一次真实模型调用，只由用户点按钮触发（打开面板不花钱）。
         */}
         {currentGroup === null ? null : (
-          <section className="group-summary" aria-label="群聊摘要" data-testid="group-summary">
+          <section
+            className="group-summary"
+            aria-labelledby="group-summary-title"
+            data-testid="group-summary"
+          >
+            {/*
+              块本身要有名字。以前只有 aria-label，屏幕上有图无题：第一眼看到三行字，
+              不知道它是"这个群聊了什么"还是某条消息。h3 既给视觉一个起点，
+              也让读屏把 section 念成「群聊摘要」区域（aria-labelledby 指向它）。
+            */}
+            <h3 className="group-summary__title" id="group-summary-title" data-testid="group-summary-title">
+              群聊摘要
+            </h3>
             {summary === null ? (
               <p className="group-summary__lead" data-testid="group-summary-empty">
                 {summaryLoading ? "正在读取摘要…" : "一句话了解这个群聊了什么"}
@@ -606,8 +618,20 @@ export function SessionsPanel({
                   </p>
                 ) : null}
                 <p className="group-summary__meta" data-testid="group-summary-meta">
-                  {coveredAtLabel(summary.createdAt, now)} ·{" "}
-                  {staleCount > 0 ? `之后还有 ${staleCount} 条新的` : "已是最新"}
+                  <span data-testid="group-summary-covered">
+                    {coveredAtLabel(summary.createdAt, now)}
+                  </span>
+                  {" · "}
+                  {/*
+                    「之后还有 N 条」是行动提示（点「更新摘要」才消失），不是普通时间戳：
+                    单独一个 span 才能给它更强的字色与字号，让"该更新了"先被看见。
+                  */}
+                  <span
+                    className={staleCount > 0 ? "group-summary__stale" : undefined}
+                    data-testid="group-summary-freshness"
+                  >
+                    {staleCount > 0 ? `之后还有 ${staleCount} 条新的` : "已是最新"}
+                  </span>
                 </p>
               </>
             )}

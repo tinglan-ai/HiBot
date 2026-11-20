@@ -113,15 +113,28 @@
 /* ---------- 群聊摘要（「对话」面板里，只对群聊出现） ---------- */
 /*
  * 摘要回答的是"这个群到底聊了什么、定下了什么"，和成员名单一样属于
- * "这个群是什么"的元信息，所以与 .group-manage 挨在一起、用同一套边框与底色，
- * 只是字号小一档：它该被扫一眼，不该把会话列表挤下去。
+ * "这个群是什么"的元信息。但它以前和下面的会话行同底同圆角，扫一眼就是
+ * "列表里多了一条"；现在用比会话行（--color-surface + --radius-md）高一档的
+ * --color-raised 底和 --radius-lg：底色与圆角都不同，不用读字也知道这是块元信息。
+ * 不再另加左侧品牌竖线——两种记号叠在一起只会让这个块更花。
  */
 .group-summary {
   margin: 0 0 var(--space-3);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  border-radius: var(--radius-lg);
+  background: var(--color-raised);
+}
+
+/*
+ * 块的可见标题。13px 半粗是面板里"次级标题"的档位（和设置区 .system__title 一致）：
+ * 比正文小一档但不抢面板大标题「对话」的位置，读屏则靠它把这块念成区域名。
+ */
+.group-summary__title {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 /* 没有摘要时的那句引导：说清"这块是干什么的"，而不是留一片空白 */
@@ -156,11 +169,23 @@
   overflow-wrap: anywhere;
 }
 
-/* 覆盖到哪、还有几条新的。它比要点更次要，所以更小更淡 */
+/* 覆盖到哪、还有几条新的。元信息本身比要点更次要，所以更小更淡 */
 .group-summary__meta {
   margin: 6px 0 0;
   color: var(--color-text-tertiary);
   font-size: 11px;
+}
+
+/*
+ * 「之后还有 N 条新的」是一条行动提示：它出现 = 摘要过期，用户该点「更新摘要」。
+ * 因此不能和时间戳同色同字号——用 --color-text-primary（两套 --color-raised 上
+ * 都 ≥4.5:1，且显著高于时间戳的三级文字）再提一档字号，让"该更新了"先被看见。
+ * 品牌色在暗色 --color-raised 上只有 4.05:1，达不到正文 4.5:1，所以不选。
+ */
+.group-summary__stale {
+  color: var(--color-text-primary);
+  font-size: var(--text-xs);
+  font-weight: 600;
 }
 
 /* 降级时的一句说明：格式没对上，但内容还在 */
