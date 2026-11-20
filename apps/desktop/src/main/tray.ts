@@ -31,21 +31,30 @@ function createIcon(): Electron.NativeImage {
   return icon;
 }
 
+/**
+ * 托盘菜单模板（**不含** Menu.buildFromTemplate 那一步）。
+ *
+ * 抽出来是因为它就是托盘的全部产品语义——有哪几项、什么顺序、点下去调哪个 handler——
+ * 而真托盘在无头环境里起不来：不抽的话"托盘点「新建窗口」到底开出什么"只能读代码相信。
+ * 模板是纯数据，tray.spec.ts 直接断言它；createTray 拿到的仍是同一份。
+ */
+export function buildTrayMenu(handlers: TrayHandlers): Electron.MenuItemConstructorOptions[] {
+  // 顺序按"用户多常点"排：「打开」永远第一，然后是「新建窗口」「新建对话」——
+  // 三件事都是"我想要一块新的地方"，只是层级不同
+  return [
+    { label: "打开 HiBot", click: handlers.open },
+    { label: "新建窗口", click: handlers.newWindow },
+    { label: "新建对话", click: handlers.newChat },
+    { type: "separator" },
+    { label: "退出 HiBot", click: handlers.quit },
+  ];
+}
+
 export function createTray(handlers: TrayHandlers): Tray | null {
   try {
     const tray = new Tray(createIcon());
     tray.setToolTip("HiBot");
-    tray.setContextMenu(
-      // 顺序按"用户多常点"排：「打开」永远第一，然后是「新建窗口」「新建对话」——
-      // 三件事都是"我想要一块新的地方"，只是层级不同
-      Menu.buildFromTemplate([
-        { label: "打开 HiBot", click: handlers.open },
-        { label: "新建窗口", click: handlers.newWindow },
-        { label: "新建对话", click: handlers.newChat },
-        { type: "separator" },
-        { label: "退出 HiBot", click: handlers.quit },
-      ]),
-    );
+    tray.setContextMenu(Menu.buildFromTemplate(buildTrayMenu(handlers)));
     // 双击 = 打开，和系统托盘里其它应用的肌肉记忆一致
     tray.on("double-click", handlers.open);
     return tray;
