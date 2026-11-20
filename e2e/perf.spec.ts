@@ -1169,6 +1169,17 @@ test("数据库检索：10 万消息下的搜索与分页（不跑 Electron）",
         deepPageMedianMs: round1(median(deepPage)),
         contextPageMedianMs: round1(median(contextPage)),
         byIdMedianMs: round1(median(byId)),
+        /*
+         * 分页这一项改用 **P95** 而不是最坏值。
+         *
+         * 它量的是"按 seq 取一页"这种微秒级操作（中位 0.3ms、实测 40 次里最坏 0.99ms），
+         * 而最坏值在机器忙时会被一个孤立的 6ms 样本顶穿——2026-11-20 复核时发现
+         * `HIBOT_PERF_GATE=1` 红的就是这一条，把改动 stash 掉重建 dist 后**基线同样红**，
+         * 说明红的是样本的极值抖动，不是分页退化。40 个样本的极值本来就不是稳定判据。
+         *
+         * P95 仍然能抓住"真的变慢"（真退化会让中位一起抬起来），只是不再对单次抖动报警。
+         */
+        p95PageMs: round1(percentile([...firstPage, ...deepPage], 0.95)),
         worstPageMs: round1(Math.max(...firstPage, ...deepPage)),
       },
     };
@@ -1204,7 +1215,7 @@ test("数据库检索：10 万消息下的搜索与分页（不跑 Electron）",
     budget(result.search.hitWorstMs, 300, "10 万消息搜索（宽命中）");
     budget(result.search.narrowWorstMs, 300, "10 万消息搜索（窄命中）");
     budget(result.search.missWorstMs, 300, "10 万消息搜索（不命中）");
-    budget(result.page.worstPageMs, 5, "按 seq 取一页");
+    budget(result.page.p95PageMs, 5, "按 seq 取一页（P95）");
     // 预热后走 FTS5 的宽命中：120ms 是实测 1.2ms 的 85 倍余量，只为"形状被改回去"而守（理由见上面那段注释）
     budget(result.search.ftsAfterBackfill.worstMs, 120, "预热后宽命中（走 FTS5）");
   } finally {
