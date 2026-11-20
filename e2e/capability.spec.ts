@@ -148,21 +148,30 @@ function lastChatBody(requests: Seen[]): {
   return last === undefined ? null : (JSON.parse(last.body) as never);
 }
 
-function firstChatBody(requests: Seen[]) {
+/** 第 n 条 chat 请求体（0 起）。探测现在发三次，断言要能指到具体那一次 */
+function chatBody(requests: Seen[], index: number) {
   const chat = requests.filter((r) => r.path.endsWith("/chat/completions"));
-  const first = chat[0];
-  return first === undefined ? null : (JSON.parse(first.body) as {
+  const target = chat[index];
+  return target === undefined ? null : (JSON.parse(target.body) as {
     tools?: unknown[];
     max_tokens?: number;
     stream?: boolean;
     messages: Array<{ role: string; content: string }>;
-  });
+  } & Record<string, unknown>);
 }
 
-/** 探测按钮在模型名那一格下面；点它之前先说清"会花约 1 token" */
+function firstChatBody(requests: Seen[]) {
+  return chatBody(requests, 0);
+}
+
+/** 探测按钮在模型名那一格下面；点它之前先说清"会发三次请求、各花多少 token" */
 async function probeCapability(win: Page): Promise<void> {
   await expect(win.locator("[data-testid=model-capability]")).toHaveText("未检测");
-  await expect(win.locator("[data-testid=model-capability-hint]")).toContainText("约 1 token");
+  await expect(win.locator("[data-testid=model-capability-stream]")).toHaveText("流式：未检测");
+  await expect(win.locator("[data-testid=model-capability-reasoning]")).toHaveText("思考：未检测");
+  // 花的是用户的钱，点之前必须把次数与量级说在前面
+  await expect(win.locator("[data-testid=model-capability-hint]")).toContainText("三次");
+  await expect(win.locator("[data-testid=model-capability-hint]")).toContainText("64 token");
   await win.locator("[data-testid=model-probe]").click();
 }
 
@@ -179,6 +188,11 @@ test("探测说这个模型不支持工具：Bot 设置写明「不支持工具�
       timeout: 20_000,
     });
     await expect(win.locator("[data-testid=model-capability-hint]")).toContainText("不接受 tools");
+    /*
+     * 这个网关只会说普通的话：第三项探到"2xx 但回包里没有思考字段"，徽标写「思考：不支持」。
+     * 它**不改任何请求**（没有统一的关闭思考参数可发），所以下面发消息那条路径不受影响。
+     */
+    await expect(win.locator("[data-testid=model-capability-reasoning]")).toHaveText("思考：不支持");
     await win.locator("[data-testid=bot-cancel]").click();
     await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
 
@@ -247,7 +261,7 @@ test("探测说网关把流式降级了：徽标写「流式：不支持」，�
   }
 });
 
-test("探测请求体里真的带了一个 tool，且只花 1 个 token", async () => {
+test("探测请求体：第一次带一个 tool、1 个 token，第三次问思考、不带 tool", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-capability-probe-"));
   const gateway = await startGateway();
   try {
@@ -265,6 +279,107 @@ test("探测请求体里真的带了一个 tool，且只花 1 个 token", async 
     expect(probe?.max_tokens).toBe(1);
     expect(probe?.stream).toBe(false);
     expect(probe?.messages).toEqual([{ role: "user", content: "ping" }]);
+
+    /*
+     * 第三次探测问的是思考：max_tokens 给到 64（小上限下思考模型会空回，
+     * 那时"没有思考字段"是没轮到它说，判成"不思考"就是把网关冤枉了），
+     * 并且**绝不夹 tool**——夹了的话网关的 400 就同时否掉两件事，没法归因。
+     */
+    const reasoningProbe = chatBody(gateway.requests, 2);
+    expect(reasoningProbe?.max_tokens).toBe(64);
+    expect(reasoningProbe?.stream).toBe(false);
+    expect(reasoningProbe?.tools).toBeUndefined();
+    expect(reasoningProbe?.messages).toEqual([{ role: "user", content: "ping" }]);
+
+    await app.close();
+  } finally {
+    await gateway.close();
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows 上 Electron 刚退出时句柄可能还没放完：临时目录残留不该让用例失败
+    }
+  }
+});
+/**
+ * 会思考的网关：非流式探测里只要 max_tokens 给够，就在回包里透出 reasoning_content。
+ *
+ * 用 max_tokens 区分两次非流式探测（问工具那次是 1，问思考那次是 64）。
+ *
+ * content 塞到 300 字：真实回包里 reasoning_content 排在 content 之后，
+ * 探测如果只留前 200 字的响应体，这里就会读成"没有思考"。
+ */
+function thinkingChat({ body }: Seen, res: ServerResponse): void {
+  if (body.includes('"stream":true')) {
+    sse(res, "会思考的模型");
+    return;
+  }
+  let maxTokens: number | undefined;
+  try {
+    maxTokens = (JSON.parse(body) as { max_tokens?: number }).max_tokens;
+  } catch {
+    maxTokens = undefined;
+  }
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            content: maxTokens === 64 ? "pong".repeat(75) : "pong",
+            ...(maxTokens === 64 ? { reasoning_content: "先想一想再回答" } : {}),
+          },
+          finish_reason: "stop",
+        },
+      ],
+    }),
+  );
+}
+
+test("网关会透出思考内容：徽标写「思考：支持」，徽章行不会被挤爆", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-capability-reasoning-"));
+  const gateway = await startGateway(thinkingChat);
+  try {
+    const { app, win, openBotForm } = await launchWithGateway(gateway, home);
+
+    await openBotForm();
+    await probeCapability(win);
+    // 三项各判各的：同一个网关完全可能支持工具、支持流式、也支持思考
+    await expect(win.locator("[data-testid=model-capability]")).toHaveText("支持工具", { timeout: 20_000 });
+    await expect(win.locator("[data-testid=model-capability-stream]")).toHaveText("流式：支持");
+    await expect(win.locator("[data-testid=model-capability-reasoning]")).toHaveText("思考：支持");
+    await expect(win.locator("[data-testid=model-capability-hint]")).toContainText("reasoning_content");
+
+    /*
+     * 三枚徽章 + 一颗按钮已经接近面板内宽：这个容器必须能换行，否则窄面板下
+     * 「重新检测」会被顶出可视区——而那是唯一能重测的入口。断言读几何而不是 class，
+     * 换成别的排布办法也算过。
+     */
+    const row = await win.locator(".model-capability").evaluate((el) => ({
+      scroll: el.scrollWidth,
+      client: el.clientWidth,
+      wrap: getComputedStyle(el).flexWrap,
+    }));
+    expect(row.wrap).toBe("wrap");
+    expect(row.scroll).toBeLessThanOrEqual(row.client + 1);
+
+    await win.locator("[data-testid=bot-cancel]").click();
+    await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);
+
+    await win.locator("[data-testid=composer]").fill("你能思考吗");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await expect(win.locator("[data-testid=bot-text]").last()).toContainText("会思考的模型", { timeout: 20_000 });
+
+    /*
+     * 结论是「支持」也不改请求形状：OpenAI 兼容协议没有统一的开关思考参数
+     * （reasoning_effort / enable_thinking 各网关不一样），发了就是给网关多一个回 400 的理由。
+     */
+    const chat = lastChatBody(gateway.requests) as Record<string, unknown> | null;
+    expect(chat?.["reasoning_effort"]).toBeUndefined();
+    expect(chat?.["enable_thinking"]).toBeUndefined();
+    expect(chat?.["thinking"]).toBeUndefined();
+    // 工具那项结论是支持，所以这一轮照旧带着工具（个数由工具集决定，别在这里钉死）
+    expect(Array.isArray(chat?.["tools"])).toBe(true);
 
     await app.close();
   } finally {

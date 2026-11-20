@@ -64,6 +64,28 @@ export function probeStreamRequestBody(model: string): Record<string, unknown> {
   };
 }
 
+/**
+ * 探测第三项的请求体：问"这个模型会不会吐思考内容"。
+ *
+ * max_tokens 从 1 提到 64，这是三项里唯一一处刻意的不对称：思考模型在极小的
+ * max_tokens 下常常**连思考都没开始就被截断**，回一个空 choices——那时"响应里没有
+ * reasoning_content"是因为没轮到它说，不是因为它的响应形状里没有这个字段。
+ * 判据要的是"这个字段在这个网关上会不会出现"，所以得给它说话的余量；
+ * 64 足够它吐一段思考，又仍是一次便宜的请求。
+ *
+ * 同样不夹 tools：这个请求只问思考这一项。带上 tools 会给网关多一个拒绝的理由，
+ * 把"这个模型不思考"错判成"这条链路不接受工具"——两件事混在一次请求里，
+ * 失败就无法归因（这正是三项分成三次请求的原因）。
+ */
+export function probeReasoningRequestBody(model: string): Record<string, unknown> {
+  return {
+    model,
+    messages: [{ role: "user", content: "ping" }],
+    max_tokens: 64,
+    stream: false,
+  };
+}
+
 /** 探测缓存键：加 `probe:` 前缀挂在模型清单同一份缓存文件里，互不覆盖 */
 export function capabilityCacheKey(providerId: string, baseURL: string, keySuffix: string, model: string): string {
   // 带 model：同一把 Key 换一个模型，能力结论可能完全不同
@@ -73,6 +95,7 @@ export function capabilityCacheKey(providerId: string, baseURL: string, keySuffi
 /** 分类结果里装进 ModelCapabilities 的那一段。probedAt 由调用方统一盖，两枚徽标同一时刻 */
 export type ToolsCapability = Pick<ModelCapabilities, "tools" | "reason" | "probedAt">;
 export type StreamCapability = Pick<ModelCapabilities, "stream" | "streamReason">;
+export type ReasoningCapability = Pick<ModelCapabilities, "reasoning" | "reasoningReason">;
 
 export interface ProbeResponse {
   /** HTTP 状态码；0 = 根本没拿到响应（超时、连不上） */
@@ -97,6 +120,7 @@ const MODEL_MISSING = /model.?(not found|not exist|does not exist)|no such model
 const REJECTION = /unsupport|not support|not permitted|不是.*支持|不支持|unrecognized|unknown (parameter|argument|field)/i;
 const MENTIONS_TOOL = /\b(tools?|functions?|tool_choice)\b|工具/i;
 const MENTIONS_STREAM = /\bstream(ing)?\b|流式/i;
+const MENTIONS_REASONING = /reasoning|thinking|思考/i;
 
 /** 上游文本给人看之前先压平：错误体常是整段 JSON，塞进徽章会撑成三行 */
 function summarize(text: string): string {
@@ -212,6 +236,88 @@ export function classifyStreamProbe(response: StreamProbeResponse): StreamCapabi
     return { stream: "unknown", streamReason: text === "" ? "没有拿到网关的响应" : text };
   }
   return { stream: "unknown", streamReason: `网关自己出错了（HTTP ${status}），与流式能力无关` };
+}
+
+/**
+ * 回包里出现过非空的思考字段。
+ *
+ * 只认适配器真的会读的那两个名字（见 @hibot/llm 的 openai-compatible：
+ * delta.reasoning_content，非流式回包里也认 message.reasoning）。
+ * 直接在原文字上匹配而不是 JSON.parse，是为了同时覆盖两种 2xx：
+ * 网关无视 stream:false 仍回事件流时的 data: 帧，与整块 JSON 回包。
+ * 只匹配"至少一个字符"的字符串值：空串与 null 都是"没有思考"。
+ */
+const THINKING_FIELD = /"reasoning(?:_content)?"\s*:\s*"(?:[^"\\]|\\.)+"/;
+
+/** 是不是一次正经的 chat/completions 回包（JSON 与事件流帧都长这样） */
+const CHAT_REPLY = /"choices"\s*:/;
+
+/**
+ * 一次探测响应 → "这个模型会不会吐思考内容"。
+ *
+ * 这一项判错的代价比另外两项小得多（多/少一段思考摘要），但正因为代价小，
+ * 这里可以更规矩一点：**它的结论只用于告诉用户事实，不改任何出网请求**。
+ *
+ * 判定顺序：
+ * 1. 2xx + 回包里有非空思考字段 —— 支持。这是唯一能证明"字段真的会出现"的证据；
+ * 2. 2xx + 是正经的对话回包但没有那个字段 —— **不支持**。这不是探测失败：
+ *    网关按正常形状答了话，只是它不给思考内容（非思考模型本来就这样）；
+ * 3. 2xx + 看不出是对话回包（HTML 网关页、空响应体）—— unknown。说不清就别说死；
+ * 4. 400/422 + 同时提到思考与拒绝 —— 不支持；
+ * 5. 其余（鉴权、限流、5xx、超时、模型名错）—— unknown。
+ *
+ * 为什么 reasoning: false 之后**什么都不做**（不像 stream 那样改请求）：OpenAI 兼容
+ * 协议没有统一关闭思考的参数——DeepSeek 是 reasoning_effort，Qwen 是 enable_thinking，
+ * 另一些网关两个都不认。乱发一个过去就是 400，等于替用户弄坏一整轮对话。
+ * 所以这一项的结论只进徽标：用户知道"这个模型不产思考"就够了。
+ */
+export function classifyReasoningProbe(response: ProbeResponse): ReasoningCapability {
+  const { status } = response;
+  const text = summarize(response.bodyText);
+
+  if (status >= 200 && status < 300) {
+    if (THINKING_FIELD.test(response.bodyText)) {
+      return { reasoning: true, reasoningReason: "网关在回包里给出了思考内容（reasoning_content）" };
+    }
+    if (CHAT_REPLY.test(response.bodyText)) {
+      return {
+        reasoning: false,
+        reasoningReason: "网关照常答了话，但回包里没有思考字段（这个模型不产思考内容）",
+      };
+    }
+    return {
+      reasoning: "unknown",
+      reasoningReason: `网关 2xx，但响应不像一次对话回包，看不出有没有思考内容${text === "" ? "" : `：${text}`}`,
+    };
+  }
+
+  if (status === 400 || status === 422) {
+    // 与另外两项同一个道理：模型名写错时该改的是模型名
+    if (MODEL_MISSING.test(response.bodyText)) {
+      return { reasoning: "unknown", reasoningReason: `网关说这个模型名有问题（HTTP ${status}），与思考无关：${text}` };
+    }
+    /*
+     * 要求"提到思考"与"明确的拒绝语气"同时成立，规则与另外两项一致：
+     * 只说 "reasoning models require max_tokens >= 1024" 这种句子时，
+     * 诚实的结论是"没问出来"，判成"不思考"就是替网关下结论了。
+     */
+    if (MENTIONS_REASONING.test(response.bodyText) && REJECTION.test(response.bodyText)) {
+      return { reasoning: false, reasoningReason: `网关说这条链路不认思考（HTTP ${status}）：${text}` };
+    }
+    return {
+      reasoning: "unknown",
+      reasoningReason: `网关拒绝了这次请求，但没说清是不是不支持思考（HTTP ${status}）：${text}`,
+    };
+  }
+
+  if (status === 401 || status === 403) {
+    return { reasoning: "unknown", reasoningReason: `密钥被拒（HTTP ${status}），先修好鉴权再检测` };
+  }
+  if (status === 429) return { reasoning: "unknown", reasoningReason: "被限流了（HTTP 429），过一会儿再检测" };
+  if (status === 0) {
+    return { reasoning: "unknown", reasoningReason: text === "" ? "没有拿到网关的响应" : text };
+  }
+  return { reasoning: "unknown", reasoningReason: `网关自己出错了（HTTP ${status}），与思考能力无关` };
 }
 
 /**

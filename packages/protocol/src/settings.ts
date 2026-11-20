@@ -93,7 +93,8 @@ export type ModelTestResult = z.infer<typeof ModelTestResult>;
  * `tools` 参数，发过去就是 400 invalid request。界面必须能说出"换个模型"，
  * 而不能把上游那句看不懂的英文原样甩给用户。
  *
- * 没有标准端点可问，所以结论来自**两次极小的真实请求**（各约 1 token：先工具、再流式），
+ * 没有标准端点可问，所以结论来自**三次极小的真实请求**（先工具、再流式，各约 1 token；
+ * 最后一项问思考，max_tokens 给到 64——理由见 host 的 capability.ts），
  * 也因此只能由用户点「检测」触发，绝不自动探测（自动探测 = 悄悄花钱）。
  */
 export const ModelCapabilities = z.object({
@@ -120,6 +121,19 @@ export const ModelCapabilities = z.object({
   reason: z.string(),
   /** 流式那一项的结论原因。旧宿主/旧缓存里没有这一项 */
   streamReason: z.string().optional(),
+  /**
+   * 第三项：这个模型会不会吐思考内容（`reasoning_content` / `reasoning`）。
+   *
+   * 同样是三态，理由与上面两项一样：探测没成功时一律 unknown。`false` 的**唯一作用**
+   * 是让界面说一句"这个模型不产思考"——它不改任何出网请求：OpenAI 兼容协议没有统一的
+   * "关掉思考"参数（reasoning_effort / enable_thinking 各网关不一样），乱发一个就是 400。
+   * 所以 unknown 与 false 在行为上等价，只在徽标上不同。
+   *
+   * 有默认值是为了兼容旧缓存条目与旧宿主：读不到就是 unknown，绝不当成 false。
+   */
+  reasoning: z.union([z.boolean(), z.literal("unknown")]).default("unknown"),
+  /** 思考那一项的结论原因。旧宿主/旧缓存里没有这一项 */
+  reasoningReason: z.string().optional(),
   /** 这次结论是什么时候拿到的（epoch ms）。界面用它显示"几分钟前测的" */
   probedAt: z.number(),
 });

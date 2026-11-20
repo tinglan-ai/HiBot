@@ -9,9 +9,11 @@ import {
   PROBE_TOOL,
   capabilityCacheKey,
   classifyProbe,
+  classifyReasoningProbe,
   classifyStreamProbe,
   gateToolsByCapability,
   nonStreamFetch,
+  probeReasoningRequestBody,
   probeRequestBody,
   probeStreamRequestBody,
 } from "../src/capability.js";
@@ -127,8 +129,8 @@ describe("探测请求体", () => {
   });
 });
 
-/** 只有工具那一项结论的 capabilities：流式一律 unknown（旧条目/没测出来的形状） */
-const TOOLS_ONLY = { stream: "unknown" } as const;
+/** 只有工具那一项结论的 capabilities：流式与思考一律 unknown（旧条目/没测出来的形状） */
+const TOOLS_ONLY = { stream: "unknown", reasoning: "unknown" } as const;
 
 /** 假 provider：把收到的请求原样记下来，不关心内容 */
 function recordingProvider(seen: unknown[]): { id: string; chat: (r: never) => AsyncGenerator<LlmEvent, void, void> } {
@@ -251,6 +253,88 @@ describe("classifyStreamProbe：事件流是真的，整块 JSON 等于悄悄降
   });
 });
 
+/**
+ * 第三项：思考内容。
+ *
+ * 这一项判错不会让对话失败（false 什么都不改），但它是"用户以为会看到思考摘要、结果一片空白"
+ * 的来源，所以每个状态码一族也各写一个用例：能证明"字段会出现"的只有 2xx + 非空字段。
+ */
+const reasoningVerdict = (status: number, bodyText: string) => classifyReasoningProbe({ status, bodyText });
+
+describe("classifyReasoningProbe：回包里有非空思考字段才算支持", () => {
+  it("200 且 reasoning_content 非空判支持（DeepSeek/GLM/Qwen/Kimi 的叫法）", () => {
+    const body = JSON.stringify({
+      choices: [{ message: { content: "答案是 42", reasoning_content: "先算再说" }, finish_reason: "stop" }],
+    });
+    const result = reasoningVerdict(200, body);
+    expect(result.reasoning).toBe(true);
+    expect(result.reasoningReason).toContain("reasoning_content");
+  });
+
+  it("200 且 reasoning 非空也判支持（OpenAI 的叫法）", () => {
+    const body = JSON.stringify({ choices: [{ delta: { reasoning: "想一想", content: "好" } }] });
+    expect(reasoningVerdict(200, body).reasoning).toBe(true);
+  });
+
+  it("200 是正常对话但没有那个字段：判不支持（不是探测失败）", () => {
+    const body = JSON.stringify({ choices: [{ message: { content: "pong" }, finish_reason: "stop" }] });
+    const result = reasoningVerdict(200, body);
+    expect(result.reasoning).toBe(false);
+    expect(result.reasoningReason).toContain("没有思考字段");
+  });
+
+  it("200 但字段是空串/null：判不支持（空串不是思考内容）", () => {
+    expect(reasoningVerdict(200, JSON.stringify({ choices: [{ message: { reasoning_content: "" } }] })).reasoning).toBe(false);
+    expect(reasoningVerdict(200, JSON.stringify({ choices: [{ message: { reasoning_content: null } }] })).reasoning).toBe(false);
+  });
+
+  it("200 但网关无视 stream:false 回了事件流：帧里的思考字段照样认", () => {
+    const body =
+      `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "想" } }] })}\n\n` +
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "说" } }] })}\n\n` +
+      "data: [DONE]\n\n";
+    expect(reasoningVerdict(200, body).reasoning).toBe(true);
+  });
+
+  it("200 但响应不像对话回包（网关 HTML 页、空 body）：unknown，不说死", () => {
+    expect(reasoningVerdict(200, "<html>gateway ok</html>").reasoning).toBe("unknown");
+    expect(reasoningVerdict(200, "").reasoning).toBe("unknown");
+  });
+
+  it("400 明确说 reasoning 不被支持 → 不支持", () => {
+    const result = reasoningVerdict(400, JSON.stringify({ error: { message: "unsupported parameter: reasoning_effort" } }));
+    expect(result.reasoning).toBe(false);
+    expect(result.reasoningReason).toContain("HTTP 400");
+  });
+
+  it("400 只是提到 reasoning 却没说拒绝 → unknown（不替网关下结论）", () => {
+    const result = reasoningVerdict(400, JSON.stringify({ error: { message: "reasoning models require max_tokens >= 1024" } }));
+    expect(result.reasoning).toBe("unknown");
+  });
+
+  it("400 说模型不存在 → unknown：该改的是模型名", () => {
+    const result = reasoningVerdict(400, JSON.stringify({ error: { message: "model not found: gpt-9" } }));
+    expect(result.reasoning).toBe("unknown");
+    expect(result.reasoningReason).toContain("模型名");
+  });
+
+  it("429、5xx、超时、鉴权失败一律 unknown", () => {
+    expect(reasoningVerdict(429, JSON.stringify({ error: "rate limit exceeded" })).reasoning).toBe("unknown");
+    expect(reasoningVerdict(500, "internal error").reasoning).toBe("unknown");
+    expect(reasoningVerdict(0, "网关没有响应（超过 15 秒）").reasoning).toBe("unknown");
+    expect(reasoningVerdict(401, JSON.stringify({ error: "invalid api key" })).reasoning).toBe("unknown");
+  });
+
+  it("探测请求体：max_tokens=64（思考模型在小上限下会空回）、不夹工具、非流式", () => {
+    const body = probeReasoningRequestBody("m-a");
+    expect(body["model"]).toBe("m-a");
+    expect(body["max_tokens"]).toBe(64);
+    expect(body["stream"]).toBe(false);
+    // 夹带 tools 会把"不思考"错判成"不支持工具"：三项分成三次请求的原因
+    expect(body["tools"]).toBeUndefined();
+    expect(body["messages"]).toEqual([{ role: "user", content: "ping" }]);
+  });
+});
 /**
  * 降级的传输层：把 stream:true 改成 false，再把整块回包摊成一条事件流。
  *
@@ -432,8 +516,8 @@ describe("探测真的发一次带工具的请求，结论进缓存", () => {
       const { catalog, providerId } = setup(gateway);
       const first = await catalog.probeCapabilities(providerId);
       expect(first.tools).toBe(false);
-      // 两项能力 = 两次极小请求：先 tools，再 stream
-      expect(gateway.requests).toHaveLength(2);
+      // 三项能力 = 三次极小请求：先 tools，再 stream，最后 reasoning
+      expect(gateway.requests).toHaveLength(3);
       expect(gateway.requests[0]?.path).toBe("/v1/chat/completions");
       // 密钥只进请求头（界面永远看不到明文）：这里只确认它真的带上了
       expect(gateway.requests[0]?.authorization).toMatch(/^Bearer sk-/);
@@ -449,13 +533,28 @@ describe("探测真的发一次带工具的请求，结论进缓存", () => {
       const streamSent = JSON.parse(gateway.requests[1]?.body ?? "{}") as { stream?: boolean; tools?: unknown };
       expect(streamSent.stream).toBe(true);
       expect(streamSent.tools).toBeUndefined();
+      /*
+       * 第三个请求问的是思考：同样不夹工具（夹了就把"不思考"错判成"不支持工具"），
+       * max_tokens 是三项里唯一更大的一个——思考模型在小上限下会直接空回，
+       * 那时"没有 reasoning_content"是没轮到它说，不是它不会有这个字段。
+       */
+      const reasoningSent = JSON.parse(gateway.requests[2]?.body ?? "{}") as {
+        max_tokens?: number;
+        stream?: boolean;
+        tools?: unknown;
+      };
+      expect(reasoningSent.max_tokens).toBe(64);
+      expect(reasoningSent.stream).toBe(false);
+      expect(reasoningSent.tools).toBeUndefined();
+      // 这个网关只回文本、从不说思考：结论是不支持，而不是"没测出来"
+      expect(first.reasoning).toBe(false);
 
       const second = await catalog.probeCapabilities(providerId);
       expect(second).toEqual(first);
-      expect(gateway.requests).toHaveLength(2);
+      expect(gateway.requests).toHaveLength(3);
 
       await catalog.probeCapabilities(providerId, { refresh: true });
-      expect(gateway.requests).toHaveLength(4);
+      expect(gateway.requests).toHaveLength(6);
     } finally {
       await gateway.close();
     }
@@ -498,8 +597,8 @@ describe("探测真的发一次带工具的请求，结论进缓存", () => {
       expect(Object.keys(file.probes)).toHaveLength(1);
       // 反向也要成立：写清单不能把探测结果抹掉（这正是"同一份文件分两个区"的代价）
       expect((await catalog.probeCapabilities(providerId)).tools).toBe(false);
-      // 探测 2 次 + 拉清单 1 次
-      expect(gateway.requests).toHaveLength(3);
+      // 探测 3 次 + 拉清单 1 次
+      expect(gateway.requests).toHaveLength(4);
     } finally {
       await gateway.close();
     }
@@ -555,13 +654,21 @@ describe("降级：resolve() 按结论决定带不带 tools", () => {
       const { catalog, runtime, providerId } = setup(gateway);
       expect((await catalog.probeCapabilities(providerId)).tools).toBe(false);
       await chatOnce(runtime, providerId);
-      // 探测占掉两个请求，最后一条才是这一轮对话
+      // 探测占掉三个请求，最后一条才是这一轮对话
       const sent = JSON.parse(gateway.requests.at(-1)?.body ?? "{}") as {
         tools?: unknown;
         messages: Array<{ role: string; content: string }>;
       };
       expect(sent.tools).toBeUndefined();
       expect(sent.messages[0]?.content).toContain(NO_TOOLS_NOTE);
+      /*
+       * reasoning: false 也**不许改请求**：OpenAI 兼容协议没有统一的"关掉思考"参数
+       * （reasoning_effort / enable_thinking 各网关不一样），乱加一个就是给网关多一个回 400 的理由。
+       */
+      const request = JSON.parse(gateway.requests.at(-1)?.body ?? "{}") as Record<string, unknown>;
+      expect(request["reasoning_effort"]).toBeUndefined();
+      expect(request["enable_thinking"]).toBeUndefined();
+      expect(request["thinking"]).toBeUndefined();
     } finally {
       await gateway.close();
     }
@@ -583,6 +690,73 @@ describe("降级：resolve() 按结论决定带不带 tools", () => {
       await chatOnce(runtime, providerId);
       const sent = JSON.parse(gateway.requests.at(-1)?.body ?? "{}") as { tools?: unknown[] };
       expect(sent.tools).toHaveLength(1);
+    } finally {
+      await gateway.close();
+    }
+  });
+});
+
+/**
+ * 会思考的网关：非流式探测里只要 max_tokens 给够，就在回包里透出 reasoning_content。
+ *
+ * 用 max_tokens 区分两次非流式探测（问工具那次是 1，问思考那次是 64）：只有后者给思考内容。
+ *
+ * content 特意塞到 300 字：真实回包里 reasoning_content 排在 content 之后，
+ * 头部元数据 + 这句 content 就把字段推到 200 字以外了。探测若只保留前 200 字的响应体，
+ * 这里会读成"没有思考"——这条 padding 钉的就是那个截断。
+ */
+function thinkingGateway({ body, res }: Seen): void {
+  if (body.includes('"stream":true')) {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "会思考的模型" } }] })}\n\n` +
+        `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n` +
+        "data: [DONE]\n\n",
+    );
+    return;
+  }
+  let maxTokens: number | undefined;
+  try {
+    maxTokens = (JSON.parse(body) as { max_tokens?: number }).max_tokens;
+  } catch {
+    maxTokens = undefined;
+  }
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            content: maxTokens === 64 ? "pong".repeat(75) : "pong",
+            ...(maxTokens === 64 ? { reasoning_content: "先想一想再回答" } : {}),
+          },
+          finish_reason: "stop",
+        },
+      ],
+    }),
+  );
+}
+
+describe("思考那一项只进徽标，不改请求", () => {
+  it("探到思考内容就是 true，但出网的请求里不会多出任何开关思考的参数", async () => {
+    const gateway = await startGateway(thinkingGateway);
+    try {
+      const { catalog, runtime, providerId } = setup(gateway);
+      const caps = await catalog.probeCapabilities(providerId);
+      expect(caps.tools).toBe(true);
+      expect(caps.stream).toBe(true);
+      expect(caps.reasoning).toBe(true);
+      expect(caps.reasoningReason).toContain("reasoning_content");
+
+      await chatOnce(runtime, providerId);
+      const sent = JSON.parse(gateway.requests.at(-1)?.body ?? "{}") as Record<string, unknown>;
+      /*
+       * 这一条钉的是产品决定，不是实现细节：整条链路只有两种改形状的降级（摘 tools、改 stream），
+       * 思考这一项永远不改。哪天有人"顺手"加上 reasoning_effort 试试，这里会红。
+       */
+      expect(sent["reasoning_effort"]).toBeUndefined();
+      expect(sent["enable_thinking"]).toBeUndefined();
+      expect(sent["thinking"]).toBeUndefined();
     } finally {
       await gateway.close();
     }
