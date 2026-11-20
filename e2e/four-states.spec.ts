@@ -166,10 +166,17 @@ test("已归档拉取失败：不能画成「还没有归档的 Bot」；重试�
     // "还没有归档的 Bot" 与失败必须分开：Bot 可能真的归档着，只是这次没读到
     await expect(panel).not.toContainText("还没有归档的 Bot");
 
+    // 左栏的「已归档（0）」也是同一句假话：读失败时括号与数字都不许出现
+    const archivedEntry = win.locator("[data-testid=open-archived]");
+    await expect(archivedEntry).toHaveText("已归档");
+    await expect(win.locator("body")).not.toContainText("已归档（0）");
+
     await win.unroute(match);
     await win.locator("[data-testid=archived-load-retry]").click();
     await expect(panel).toContainText("还没有归档的 Bot", { timeout: 10_000 });
     await expect(win.locator("[data-testid=archived-load-error]")).toHaveCount(0);
+    // 读成功且真的是 0：必须写回 0，不能把 0 一律藏掉（"一个都没有"是有效信息）
+    await expect(archivedEntry).toHaveText("已归档（0）");
   } finally {
     await session.close();
   }
@@ -189,10 +196,18 @@ test("待审批拉取失败：不能画成「暂无待办」；重试后回到�
     // 说「暂无待办」等于告诉用户没人等他——而其实只是没读到
     await expect(win.locator("[data-testid=approvals-pending]")).not.toContainText("暂无待办");
 
+    // 页签上的「待处理 0」也是假话：读失败时整块计数都不画，页面上一个数字都不留
+    const pendingTab = win.locator("[data-testid=approvals-tab-pending]");
+    await expect(pendingTab).toHaveText("待处理");
+    await expect(pendingTab.locator(".approvals-tab__count")).toHaveCount(0);
+    await expect(win.locator("body")).not.toContainText(/待处理\s*0/);
+
     await win.unroute(match);
     await win.locator("[data-testid=approvals-pending-retry]").click();
     await expect(win.locator("[data-testid=approvals-empty]")).toBeVisible({ timeout: 10_000 });
     await expect(win.locator("[data-testid=approvals-pending-error]")).toHaveCount(0);
+    // 读成功且真的是 0：0 是有效信息，必须显示（不许把 0 改成"—"了事）
+    await expect(pendingTab).toHaveText(/待处理\s*0/);
   } finally {
     await session.close();
   }

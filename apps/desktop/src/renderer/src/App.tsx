@@ -29,6 +29,7 @@ import {
 } from "./lib/outbox.js";
 import { canRetryAgain, planSendFailure, retryLabel, type RetryAction } from "./lib/retry.js";
 import { sessionTitle } from "./lib/sessions.js";
+import { archiveCountLabel } from "./lib/count-label.js";
 import { onOpen } from "./lib/ui-events.js";
 import { formatLastActive } from "./lib/time.js";
 import { chatReducer, initialChatState, pendingMessages } from "./state/chat.js";
@@ -2357,7 +2358,14 @@ export function App(): React.JSX.Element {
               }}
               data-testid="open-archived"
             >
-              已归档（{archived.length}）
+              {/*
+                读失败时连括号都不给：这个数字是左栏唯一一处"有几件事"，写 0 会让用户
+                以为归档区是空的。读成功且真的是 0 时照样写 0（确实没有归档）。
+              */}
+              {archiveCountLabel(
+                archived.length,
+                archivedError !== null ? "error" : archivedLoaded ? "ok" : "loading",
+              )}
             </button>
           </div>
         </aside>
