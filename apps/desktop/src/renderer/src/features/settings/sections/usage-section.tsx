@@ -408,8 +408,8 @@ export function UsageProviderTable({ rows }: { rows: readonly UsageProviderGroup
       </table>
       {rows.some((row) => !row.estimated) ? (
         // 带星号的行要当面解释一句：不解释的话用户不知道那个星号算不算数
-        // usage__provider-note 只负责把这句话与表格、与下面的「每日上限」分开（见 49-usage.css）
-        <p className="settings__hint usage__provider-note">
+        // 用 .note（与权限区、Bot 表单同一套方块几何）；usage__provider-note 只负责上下间距
+        <p className="note usage__provider-note">
           带 * 的那一行里有型号不在内置价格表里，金额按默认中档单价估的（与上面总计同一套算法），
           以供应商账单为准。
         </p>

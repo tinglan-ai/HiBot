@@ -406,8 +406,9 @@ export function BotFormModal({
               <p className="bot-tier__ceiling" data-testid="bot-tier-ceiling">
                 当前上限：{tierLabel(ceiling)}（由宿主的全局档位决定，可在 设置 → 权限 里调整）
               </p>
+              {/* 警示那一句用 .note--danger：与权限区同一套方块几何，全站只有一种形状 */}
               {overCeiling ? (
-                <p className="bot-tier__cap" role="status" data-testid="bot-tier-cap">
+                <p className="note note--danger" role="status" data-testid="bot-tier-cap">
                   选它不会生效：宿主上限是「{tierLabel(ceiling)}」。要真的放开，得先改宿主的全局档位。
                 </p>
               ) : null}
