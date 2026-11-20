@@ -14,7 +14,7 @@ import {
 import { createStartupLog } from "./startup-log.js";
 import { formatException, symbolizeStack, type ExceptionDetailsLike } from "./renderer-stack.js";
 import { AUTOSTART_ARG, isAutostartEnabled, setAutostart } from "./autostart.js";
-import { createTray } from "./tray.js";
+import { createTray, type TrayHandlers } from "./tray.js";
 import {
   DEFAULT_UI_PREFS,
   WINDOW_BACKGROUND,
@@ -141,6 +141,16 @@ let uiFile: UiFile = { ...DEFAULT_UI_PREFS, window: null };
  * 拦成 hide()，退出菜单点了没反应，E2E 的 app.close() 也会一直挂到超时。
  */
 let isQuitting = false;
+
+/**
+ * 无头模式下关窗照旧放行（Playwright 的 app.close() 靠这条路径退出）。
+ *
+ * 值恒等于 headless：真实运行时 headless 为 false，这个变量就一直是 false，
+ * 也没有任何开关能改它。唯一会临时拨成 false 的是下面 `__hibotHeadless` 调试句柄里的
+ * closeToTray——那个句柄只在 HIBOT_HEADLESS=1 时存在，用来让 E2E 把"关一扇 = 收进托盘"
+ * 这条产品语义原样跑一遍（无头下不拦关窗，否则这条链路一步都走不到）。
+ */
+let headlessSkipsCloseIntercept = headless;
 
 /** 自启启动时的第一扇窗不显示；之后的窗口（用户点托盘、activate）照常弹出来 */
 let pendingHiddenStart = startHidden;
@@ -417,8 +427,8 @@ function createWindow(): BrowserWindow | undefined {
    */
   win.on("close", (event) => {
     saveWindowState(win);
-    // 无头模式不拦截：Playwright 的 app.close() 靠这条路径退出
-    if (headless || isQuitting || !uiFile.closeToTray) return;
+    // 无头模式不拦截：Playwright 的 app.close() 靠这条路径退出（见 headlessSkipsCloseIntercept）
+    if (headlessSkipsCloseIntercept || isQuitting || !uiFile.closeToTray) return;
     event.preventDefault();
     win.hide();
   });
@@ -651,6 +661,85 @@ function logQuit(reason: string): void {
 }
 
 /**
+ * 托盘四条入口的唯一一份实现。
+ *
+ * 真实托盘（createTray）与无头下的调试句柄用的是**同一个函数返回的对象**：
+ * 如果各写一份，"E2E 调的"和"用户点的"就可能悄悄分叉，而那正是这套用例要防的事。
+ */
+function createTrayHandlers(): TrayHandlers {
+  return {
+    // 「打开 HiBot」= 有窗口就把最近那扇叫回来，一扇都没有才新建
+    open: () => {
+      showMostRecentWindow();
+    },
+    // 「新建窗口」：多窗口的第一条入口（另一条是渲染器的 Ctrl+Shift+N）
+    newWindow: () => {
+      createWindow();
+    },
+    newChat: () => {
+      const win = showMostRecentWindow();
+      // 渲染器只做"聚焦输入框"：真正新建会话要动会话树（App.tsx），不属于外壳职责
+      win?.webContents.send("hibot:focus-composer");
+    },
+    quit: () => {
+      // 不置位的话，下面这个 quit 会被 close 处理器拦成又一次 hide（见 isQuitting）
+      isQuitting = true;
+      app.quit();
+    },
+  };
+}
+
+/**
+ * 无头专用调试句柄（**只在 HIBOT_HEADLESS=1 时存在，不参与真实路径**）。
+ *
+ * 为什么要有它：无头的两个既定行为让托盘这块一步都走不到——托盘不建（跑测试的机器上
+ * 不该堆一排图标），关窗也不拦（Playwright 的 app.close() 靠它退出）。于是
+ * 「打开 HiBot」「新建窗口」「新建对话」三条 handler、以及"关一扇 = 收进托盘 → 托盘点打开
+ * 再叫回来"这条链路，一直只有代码阅读这一种证据。托盘点不了，但 handler 可以调：
+ * E2E 用 app.evaluate 在主进程里调这里，跑的是同一份 createTrayHandlers 产物
+ * 和同一个挂在真窗口上的 close 监听器。
+ *
+ * 真实运行时 headless=false，所以这段代码根本不执行，这个全局属性也不会存在；
+ * 也没有任何环境变量能把它造出来（headless 只读一次、固定为测试/CI 专用）。
+ */
+interface HeadlessDebugHandle {
+  /** 托盘菜单的三条入口。quit 刻意不暴露：测试不该真的退出应用 */
+  tray: Omit<TrayHandlers, "quit">;
+  /**
+   * 按产品语义关一次窗（收进托盘），而不是把它关掉。
+   * 返回 preventDefault 是否真的被调用、窗口此刻是否已隐藏——这两件事合起来才是"收进托盘"。
+   */
+  closeToTray(windowId: number): { prevented: boolean; hidden: boolean };
+}
+
+if (headless) {
+  const trayHandlers = createTrayHandlers();
+  const debugHandle: HeadlessDebugHandle = {
+    tray: { open: trayHandlers.open, newWindow: trayHandlers.newWindow, newChat: trayHandlers.newChat },
+    closeToTray(windowId: number) {
+      const win = windows.get(windowId);
+      if (win === undefined) throw new Error(`窗口 ${windowId} 已经不在注册表里了`);
+      let prevented = false;
+      // 只在这一句里按产品语义走（headless 平时一律放行关窗），随后立刻还原
+      headlessSkipsCloseIntercept = false;
+      try {
+        // 真关窗由系统发起，测试里没有"点 ×"这个动作，所以直接把 close 事件派给真窗口。
+        // 处理器只用到 event.preventDefault()，事件对象给到这个形状就够。
+        win.emit("close", {
+          preventDefault: () => {
+            prevented = true;
+          },
+        });
+      } finally {
+        headlessSkipsCloseIntercept = headless;
+      }
+      return { prevented, hidden: !win.isVisible() };
+    },
+  };
+  (globalThis as typeof globalThis & { __hibotHeadless?: HeadlessDebugHandle }).__hibotHeadless = debugHandle;
+}
+
+/**
  * 首帧之后才做的启动收尾（《07-性能实测报告》§16）。
  *
  * 为什么要有这一批：启动那 400–500ms 里主进程在串行地做宿主启动、读偏好、协议注册、建托盘，
@@ -693,26 +782,7 @@ function runDeferredStartup(reason: DeferredReason): void {
   // 托盘与无头模式互斥：跑测试的机器上不该堆一排图标。
   // 创建失败 createTray 自己吞成 warn 返回 null，应用照常跑——只是关窗后没有回去的入口。
   if (!headless) {
-    tray = createTray({
-      // 「打开 HiBot」= 有窗口就把最近那扇叫回来，一扇都没有才新建
-      open: () => {
-        showMostRecentWindow();
-      },
-      // 「新建窗口」：多窗口的第一条入口（另一条是渲染器的 Ctrl+Shift+N）
-      newWindow: () => {
-        createWindow();
-      },
-      newChat: () => {
-        const win = showMostRecentWindow();
-        // 渲染器只做"聚焦输入框"：真正新建会话要动会话树（App.tsx），不属于外壳职责
-        win?.webContents.send("hibot:focus-composer");
-      },
-      quit: () => {
-        // 不置位的话，下面这个 quit 会被 close 处理器拦成又一次 hide（见 isQuitting）
-        isQuitting = true;
-        app.quit();
-      },
-    });
+    tray = createTray(createTrayHandlers());
     startupLog.stage("tray", { ok: tray !== null });
   }
 
