@@ -13,6 +13,7 @@ import {
 } from "../../../lib/approvals.js";
 import { formatGrantExpiry } from "../../../lib/time.js";
 import { errorText } from "../../../lib/error.js";
+import { countText, type CountState } from "../../../lib/count-label.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { DelayedSkeleton, EmptyState, ErrorState } from "../../../components/feedback.js";
 import { BotAvatar } from "../../bots/components/bot-avatar.js";
@@ -102,6 +103,19 @@ export function ApprovalsPanel({
   /** 待办错误态的重试按钮：等一次真实请求再解锁，防止连点发两次 */
   const [pendingRetrying, setPendingRetrying] = useState(false);
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+
+  /*
+   * 页签上的计数只认状态，不认数字。
+   *
+   * 0 与"上次读到的旧值"都会替一次失败背书：前者像"确实没有"，后者像"刚刚还是这些"。
+   * 两者都是假话，所以读失败时整块不渲染（错误框就在下面，不需要页签再复述一遍）。
+   */
+  const pendingCountState: CountState =
+    pendingError !== null ? "error" : pendingLoading ? "loading" : "ok";
+  const historyCountState: CountState =
+    historyError !== null ? "error" : history === null ? "loading" : "ok";
+  const pendingCount = countText(pending.length, pendingCountState);
+  const historyCount = countText(history?.length ?? 0, historyCountState);
 
   const retryPending = async (): Promise<void> => {
     if (onRetryPending === undefined) return;
@@ -216,7 +230,8 @@ export function ApprovalsPanel({
             data-testid="approvals-tab-pending"
           >
             待处理
-            <span className="approvals-tab__count">{pending.length}</span>
+            {/* 读失败时不画计数：0 与旧值都在说"这里的事比实际少" */}
+            {pendingCount === null ? null : <span className="approvals-tab__count">{pendingCount}</span>}
           </button>
           <button
             type="button"
@@ -226,8 +241,8 @@ export function ApprovalsPanel({
             data-testid="approvals-tab-history"
           >
             已处理
-            {/* 还没拉到就写省略号：这时候写 0，用户会以为真的没有历史 */}
-            <span className="approvals-tab__count">{history === null ? "…" : history.length}</span>
+            {/* 还没拉到写省略号（写 0 会让人以为真的没有历史）；读失败整块不画 */}
+            {historyCount === null ? null : <span className="approvals-tab__count">{historyCount}</span>}
           </button>
         </div>
 
