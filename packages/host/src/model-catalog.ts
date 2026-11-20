@@ -6,7 +6,9 @@ import {
   type ProbeResponse,
   capabilityCacheKey,
   classifyProbe,
+  classifyReasoningProbe,
   classifyStreamProbe,
+  probeReasoningRequestBody,
   probeRequestBody,
   probeStreamRequestBody,
 } from "./capability.js";
@@ -56,7 +58,8 @@ export interface ModelCatalog {
   /**
    * 探测这个网关+模型支不支持工具调用。
    *
-   * 会真的发两次极小的 chat/completions（各约 1 token；先 tools 再 stream），
+   * 会真的发三次极小的 chat/completions（先 tools、再 stream，各约 1 token；
+   * 最后问 reasoning，max_tokens=64，理由见 capability.ts），
    * 所以只由用户点「检测」触发，24 小时内的结论直接回缓存（refresh=true 强制重测）。
    * 探测失败一律回 unknown，不抛错——"测不出来"不是一个需要用户处理的错误。
    */
@@ -81,8 +84,18 @@ export interface ModelCatalogOptions {
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_TTL_MS = 60 * 60 * 1000;
-/** 探测结论比模型清单更"贵"（真的花了两次请求），缓存久一点，用户重开设置不必再花钱 */
+/** 探测结论比模型清单更"贵"（真的花了三次请求），缓存久一点，用户重开设置不必再花钱 */
 const DEFAULT_PROBE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 问思考那一项时，保留多少字响应体。
+ *
+ * 判据是"回包里有没有 reasoning_content"，而这个字段在 OpenAI 兼容回包里常排在
+ * id/object/created/model 与 content 之后——200 字（错误文案的量）会把正常回包截碎，
+ * 把"有思考"读成"没有思考"。64 token 的思考加上头部元数据远不到 8KB，
+ * 再长就说明网关回了异常大的东西，不值得为它留内存。
+ */
+const REASONING_BODY_LIMIT = 8_000;
 
 /** 缓存文件名。与 config.json 同目录：备份 dataDir 时一起带走 */
 export const MODELS_CACHE_FILE = "models-cache.json";
@@ -137,6 +150,8 @@ function parseProbes(raw: unknown): Record<string, ModelCapabilities> {
     const tools = item["tools"];
     const stream = item["stream"];
     const streamReason = item["streamReason"];
+    const reasoning = item["reasoning"];
+    const reasoningReason = item["reasoningReason"];
     const reason = item["reason"];
     const probedAt = item["probedAt"];
     if (tools !== true && tools !== false && tools !== "unknown") continue;
@@ -150,8 +165,14 @@ function parseProbes(raw: unknown): Record<string, ModelCapabilities> {
        * 等于因为"这一项还没测过"而替用户改掉默认行为。
        */
       stream: stream === true || stream === false ? stream : "unknown",
+      /*
+       * 第三项同样是"缺了就当不知道"。它与 stream 的区别是 false 不改变任何行为
+       * （没有统一参数可以关掉思考），所以旧条目读成 unknown 只是徽标少了一枚结论。
+       */
+      reasoning: reasoning === true || reasoning === false ? reasoning : "unknown",
       reason,
       ...(typeof streamReason === "string" ? { streamReason } : {}),
+      ...(typeof reasoningReason === "string" ? { reasoningReason } : {}),
       probedAt,
     };
   }
@@ -245,13 +266,17 @@ async function readHead(res: Response): Promise<string> {
   }
 }
 
-/** 把上游错误里的密钥擦掉再给人看：有的网关会把带 key 的 URL/请求头写进错误页 */
-function sanitizeDetail(text: string, apiKey: string): string {
+/**
+ * 把上游错误里的密钥擦掉再给人看：有的网关会把带 key 的 URL/请求头写进错误页。
+ *
+ * limit 默认 200（错误文案只截一段就够）。思考那一项要更大的一截——见 probeRequest。
+ */
+function sanitizeDetail(text: string, apiKey: string, limit = 200): string {
   const noKey = apiKey === "" ? text : text.split(apiKey).join("***");
   return noKey
     .replace(/Bearer\s+[^\s"']+/gi, "Bearer ***")
     .replace(/\bsk-[A-Za-z0-9_-]{4,}/g, "sk-***")
-    .slice(0, 200);
+    .slice(0, limit);
 }
 
 /** 网关返回的 OpenAI 兼容形状：只需要 data[].id，别的字段（价格、能力）以后再说 */
@@ -293,6 +318,13 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
     apiKey: string,
     body: Record<string, unknown>,
     read: (res: Response) => Promise<string>,
+    /*
+     * 保留多少字。默认 200 只够装错误文案；问思考那一项要更大——它的判据是
+     * "回包里有没有那个字段"，而 reasoning_content 常排在 id/object/created/model
+     * 与 content 之后，一段正常的 64 token 回包轻松越过 200 字。截碎了就会把
+     * "有思考"读成"没有思考"，那是这条探测最不该犯的错。
+     */
+    bodyLimit = 200,
   ): Promise<ProbeResponse & { contentType: string }> {
     let res: Response;
     try {
@@ -311,16 +343,17 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
       const detail = error instanceof Error ? error.message : String(error);
       return { status: 0, bodyText: sanitizeDetail(`连不上网关：${detail}`, apiKey), contentType: "" };
     }
-    const bodyText = sanitizeDetail(await read(res).catch(() => ""), apiKey);
+    const bodyText = sanitizeDetail(await read(res).catch(() => ""), apiKey, bodyLimit);
     return { status: res.status, bodyText, contentType: res.headers.get("content-type") ?? "" };
   }
 
   /**
-   * 两项能力，两次极小的请求。
+   * 三项能力，三次极小的请求。
    *
-   * 顺序固定：先 tools（既有判定一字不动），再 stream。分成两次而不是一次带全：
-   * 网关拒绝时才能分清是哪一项的问题——一次带全的请求被拒，用户仍然不知道
-   * 该换模型还是该换个网关。
+   * 顺序固定：先 tools（既有判定一字不动），再 stream，最后 reasoning。
+   * 分成三次而不是一次带全：网关拒绝时才能分清是哪一项的问题——一次带全的请求被拒，
+   * 用户仍然不知道是该换模型还是该换个网关。第三种"思考"尤其不能与 tools 合在一起：
+   * 它问的是"模型会不会吐思考字段"，一旦夹带工具，网关的 400 就同时否掉两件事。
    */
   async function fetchCapabilities(baseURL: string, apiKey: string, model: string): Promise<ModelCapabilities> {
     const toolsResponse = await probeRequest(baseURL, apiKey, probeRequestBody(model), (res) => res.text());
@@ -331,8 +364,23 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
       // 2xx 才是"可能是事件流"，只读开头；错误响应要整段，判词在响应体里
       (res) => (res.ok ? readHead(res) : res.text()),
     );
+    /*
+     * 第三项要整段响应体：判据就是"回包里有没有那个字段"。它是非流式的（stream:false），
+     * 而 max_tokens 给了 64——不读完就可能只拿到半截 JSON，把"有思考"判成"没有"。
+     */
+    const reasoningResponse = await probeRequest(
+      baseURL,
+      apiKey,
+      probeReasoningRequestBody(model),
+      (res) => res.text(),
+      REASONING_BODY_LIMIT,
+    );
     const at = now();
-    return { ...classifyProbe(toolsResponse, at), ...classifyStreamProbe(streamResponse) };
+    return {
+      ...classifyProbe(toolsResponse, at),
+      ...classifyStreamProbe(streamResponse),
+      ...classifyReasoningProbe(reasoningResponse),
+    };
   }
 
   /**
@@ -435,11 +483,11 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
       const at = now();
       // 配置不全不是"探测失败"，是一个还得先补的前提：说清楚缺哪一项，别让用户以为网关坏了
       if (provider.baseURL === "") {
-        return { tools: "unknown", stream: "unknown", reason: "还没填网关地址", probedAt: at };
+        return { tools: "unknown", stream: "unknown", reasoning: "unknown", reason: "还没填网关地址", probedAt: at };
       }
       const apiKey = provider.keyId === null ? null : secrets.get(provider.keyId);
       if (apiKey === null) {
-        return { tools: "unknown", stream: "unknown", reason: "还没填 API Key", probedAt: at };
+        return { tools: "unknown", stream: "unknown", reasoning: "unknown", reason: "还没填 API Key", probedAt: at };
       }
 
       const key = capabilityCacheKey(providerId, provider.baseURL, keySuffixOf(provider), provider.model);
@@ -454,9 +502,13 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
        *
        * unknown（限流、超时、5xx）写进缓存的话，用户把额度充上之后仍会在 24 小时里
        * 看到"未检测"，而这类结论对降级没有任何用处——它本来就等于默认行为。
-       * 两项各判各的：只要有一项测准了就值得存下来（另一项读回来仍是 unknown）。
+       * 三项各判各的：只要有一项测准了就值得存下来（其余读回来仍是 unknown）。
        */
-      if (capabilities.tools !== "unknown" || capabilities.stream !== "unknown") {
+      if (
+        capabilities.tools !== "unknown" ||
+        capabilities.stream !== "unknown" ||
+        capabilities.reasoning !== "unknown"
+      ) {
         const file = readCache(cachePath);
         writeCache(cachePath, {
           version: 1,

@@ -138,10 +138,26 @@ export function ModelNameField({
       : stream
         ? { label: "流式：支持", tone: "ok" as const }
         : { label: "流式：不支持", tone: "bad" as const };
+  /*
+   * 第三枚：思考内容。
+   *
+   * "不支持"刻意不用红色（bad）：模型不产思考摘要并不是故障，用户也没有任何要修的东西
+   * ——真正要换模型的只有"不支持工具"那一枚。红色在这里等于替用户报了一个假警。
+   * 老宿主的结论里没有这一项，缺省当"未检测"，不能显示成"不支持"。
+   */
+  const reasoning = capabilities === null ? "unknown" : (capabilities.reasoning ?? "unknown");
+  const reasoningBadge =
+    reasoning === "unknown"
+      ? { label: "思考：未检测", tone: "unknown" as const }
+      : reasoning
+        ? { label: "思考：支持", tone: "ok" as const }
+        : { label: "思考：不支持", tone: "unknown" as const };
   const capabilityHint =
     capabilities === null
-      ? "会发两次极小的真实请求（各约 1 token），确认这个模型支不支持工具调用与流式输出。"
-      : `${[capabilities.reason, capabilities.streamReason].filter((line) => typeof line === "string" && line !== "").join("；")} · ${formatModelCacheAge(capabilities.probedAt, Date.now())}检测 · 测的是网关上配的那个模型`;
+      ? "会发三次极小的真实请求：前两次各约 1 token，问思考的那次最多 64 token（思考模型在小上限下常常还没开始就被截断），确认这个模型支不支持工具调用、流式输出与思考内容。"
+      : `${[capabilities.reason, capabilities.streamReason, capabilities.reasoningReason]
+          .filter((line) => typeof line === "string" && line !== "")
+          .join("；")} · ${formatModelCacheAge(capabilities.probedAt, Date.now())}检测 · 测的是网关上配的那个模型`;
 
   return (
     <div className="settings__field">
@@ -211,6 +227,12 @@ export function ModelNameField({
             >
               {streamBadge.label}
             </span>
+            <span
+              className={`model-capability__badge model-capability__badge--${reasoningBadge.tone}`}
+              data-testid="model-capability-reasoning"
+            >
+              {reasoningBadge.label}
+            </span>
             <button
               type="button"
               className="btn btn--ghost btn--sm"
@@ -219,7 +241,7 @@ export function ModelNameField({
               title={
                 providerId === null
                   ? disabledHint
-                  : "真的发两次极小的请求（各约 1 token），确认这个模型支不支持工具调用与流式输出"
+                  : "真的发三次极小的请求（前两次各约 1 token，问思考那次最多 64 token），确认这个模型支不支持工具调用、流式输出与思考内容"
               }
               data-testid="model-probe"
             >
