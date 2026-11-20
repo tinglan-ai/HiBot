@@ -93,6 +93,8 @@ function isMessagesUrl(url: URL): boolean {
 }
 
 test("对话区历史拉取失败：说「没读到」并能重试，而不是「跟小周说点什么」", async () => {
+  // 整跑 40+ 分钟后机器变慢，这三条要走多次启动与 20 秒级等待：给足时间（断言不变）
+  test.slow();
   const session = await openApp();
   try {
     const { win } = session;

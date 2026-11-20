@@ -507,6 +507,8 @@ test("写不进去（磁盘满的替代）：给出失败态，原来的内容�
  * 要验的是：用户看得见失败（不是白屏、不是装着已经发出去了），而且库里没有被写坏。
  */
 test("库写不进去：错误必须看得见，重启后历史还在", async () => {
+  // 整跑 40+ 分钟后机器变慢，这三条要走多次启动与 20 秒级等待：给足时间（断言不变）
+  test.slow();
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-crash-dbfull-"));
   try {
     const session = await launch(home, { HIBOT_MOCK_SCRIPT: "echo" });

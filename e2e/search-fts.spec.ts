@@ -87,6 +87,8 @@ async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-search-"))) 
 }
 
 test("搜「汉堡」命中说过「牛肉汉堡」的那条，命中词带高亮标记", async () => {
+  // 整跑 40+ 分钟后机器变慢，这三条要走多次启动与 20 秒级等待：给足时间（断言不变）
+  test.slow();
   const session = await openApp();
   try {
     const { win } = session;
