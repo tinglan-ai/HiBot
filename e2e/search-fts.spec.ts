@@ -49,7 +49,19 @@ async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-search-"))) 
         await expect(win.locator(".caret")).toHaveCount(0, { timeout: 20_000 });
         await expect(win.locator("[data-testid=composer]")).toBeEnabled({ timeout: 20_000 });
         await win.locator("[data-testid=composer]").fill(text);
+        // fill 之后的值也要确认：只等 enabled 不够，值没落地时回车等于发了句空话
+        await expect(win.locator("[data-testid=composer]")).toHaveValue(text);
         await win.locator("[data-testid=composer]").press("Enter");
+        /*
+         * 先确认这番话**真的发出去了**（用户气泡），再等回声。
+         *
+         * 只等回声的话，两种完全不同的失败会写成同一句话：
+         * ① 回车没生效（这一句压根没发）② 发了但助手没回。整跑里 ① 更常见，
+         * 而它的失败信息看起来像 ② —— 排查方向从一开始就错了。
+         */
+        await expect(win.locator("[data-testid=user-text]").last()).toHaveText(text, {
+          timeout: 20_000,
+        });
         // 用 last() 而不是 first()：这条用例要发三句，first() 永远是第一句的回声
         await expect(win.locator("[data-testid=bot-text]").last()).toContainText(text, {
           timeout: 20_000,
