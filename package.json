@@ -17,6 +17,7 @@
     "lint": "oxlint --deny-warnings .",
     "test": "pnpm -r test",
     "package:win": "pnpm -r build && pnpm --filter @hibot/desktop package:win",
+    "verify:package": "node scripts/verify-package.mjs",
     "test:e2e": "playwright test"
   },
   "devDependencies": {
