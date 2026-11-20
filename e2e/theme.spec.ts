@@ -96,6 +96,16 @@ test("选主题色：--brand-600 与其实际去处（主按钮底色）都真�
   try {
     const { app, win } = await launch(home);
     try {
+      /*
+       * 先把过渡关掉再断言颜色。
+       *
+       * `.btn` 上有 `transition: background`，而 headless Electron **不推进 CSS 过渡**
+       * （仓库里踩过很多次：动画停在第一帧）。于是 `getComputedStyle().backgroundColor`
+       * 会一直读到过渡的起点色——token 明明已经换蓝（实测那个按钮元素自身的
+       * `--color-brand-solid` 就是 #2167ca），按钮底色却还是紫的。
+       * 那不是配色没接上，是过渡没跑完。产品在真窗口里是正常的。
+       */
+      await win.addStyleTag({ content: "*,*::before,*::after{transition:none!important}" });
       await openAppearance(win);
       // 明暗交给显式选择：这台机器的系统偏好是深是浅不该影响这条用例
       await win.locator("[data-testid=theme-mode-light]").click();
