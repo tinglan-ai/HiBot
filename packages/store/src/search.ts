@@ -26,9 +26,10 @@ import { allRows, fts5Available, getRow, type Db } from "./db.js";
  * 回填期间界面上**没有任何提示**，这是刻意的决定，不是漏了：
  * 那一刻搜索照常走 LIKE——结果一条不少，用户看到的就是一次略慢的正常搜索；
  * 而一旦挂出"正在建索引"，一次正常的搜索就被解释成"功能还没准备好"，
- * 比多等 100ms 更让人不安。代价写在明面上：这几秒里搜索走的是 LIKE 全表扫
- * （同一份 10 万条实测 ≈ 75ms/次，宽命中更贵；回填完之后 ≈ 1–2ms——两档都记在
- * test/search.spec.ts 的基准用例里），之后再搜就自动变快了。要不要加进度条，先看这两件事：回填本身只有几秒
+ * 比多等 100ms 更让人不安。代价写在明面上：这几秒里搜索走的是 LIKE（同一份 10 万条实测：
+ * 宽命中 ≈ 10ms——降级路径也是"窗口 + 早停"；窄命中与一条都不中要扫完整张表的地板
+ * ≈ 80–90ms；回填完之后走 FTS5 ≈ 1–2ms——三档都记在 test/search.spec.ts 的基准用例里），
+ * 之后再搜就自动变快了。要不要加进度条，先看这两件事：回填本身只有几秒
  * （10 万条 200 批 ≈ 2–3 秒 CPU，且摊在空闲时间），慢速窗口短到不值得解释；
  * 而搜索这条路用户在慢速窗口里得到的仍然是正确结果，没有"坏了"可解释。
  */
@@ -256,22 +257,54 @@ export interface SearchIndex {
 }
 
 /**
- * 索引侧的查询 SQL。
+ * 候选窗口的长度：limit 的多少倍、且不少于多少条片段。
+ *
+ * 10 倍 / 200 条是"一条消息命中几个片段"的余量：界面一屏 20 条，
+ * 就算平均一条消息命中 10 个片段也还够；正常数据（1–5 个）远用不满。
+ * 用不满的代价只是多扫几十行倒序索引，真正的省法是下面那条"不聚合全部命中"。
+ */
+const WINDOW_FACTOR = 10;
+const WINDOW_MIN = 200;
+
+/**
+ * 窗口查询：按"最新优先"取前 N 条命中**片段**的 rowid。
+ *
+ * 这里就是那个 200ms 的去处。旧形状是"把命中全部聚起来再排序"：
+ * 一条宽命中（10 万条里命中 2.5 万条）意味着 2.5 万行的 GROUP BY + ORDER BY，
+ * 实测 150–198ms，而界面一屏只显示 20 条——聚合成本是 O(命中数)，窗口是 O(N)，
+ * 命中越多差得越远（同一份数据上 8.7 万条命中时旧形状 368ms、窗口 1.5ms）。
+ *
+ * 早停是 FTS5 自己给的：它能按 rowid 倒序逐行走（查询计划里是 SCAN ... VIRTUAL
+ * TABLE INDEX 192），取够 N 条就停，剩下的十万条命中一条都不碰。
+ * 按 rowid 而不是 created_at 定窗，是因为只有 rowid 是物理顺序（没有 created_at
+ * 索引，按它排就得把命中全扫一遍——实测 179ms，等于白改）。
+ */
+const WINDOW_SQL = `SELECT rowid AS part_rowid
+   FROM ${FTS_TABLE}
+  WHERE ${FTS_TABLE} MATCH ?
+  ORDER BY rowid DESC
+  LIMIT ?`;
+
+/**
+ * 把"窗口里的片段 rowid"聚成消息。
  *
  * 一条消息可能有多段正文都命中（助手回复里常是多段），GROUP BY m.id 一次去重；
  * min(p.ordinal) 是为了让 SQLite 按规则取"第一个命中片段"的内容，否则裸列来自
  * 哪一行没有保证——跟老的 LIKE 实现同一个讲究。
  * 排序仍是"新的在前"：用户要的是"最近说过的那句话"，不是相关度。
+ *
+ * 窗口按片段 rowid 从新到旧取、这里再按 created_at 排：展示顺序仍是产品语义的最新优先。
+ * 两者只在"导入/迁移把旧消息以新 rowid 写进来"时不一致，那时进窗口的会是刚写进来的
+ * 旧消息——用户刚导完包，先看到刚导进来的那几条反而是他期待的。
  */
-const QUERY_SQL = `SELECT m.id AS message_id, m.session_id AS session_id, m.role AS role,
+const HITS_SQL = `SELECT m.id AS message_id, m.session_id AS session_id, m.role AS role,
         m.created_at AS created_at, m.author_agent_id AS author_agent_id,
         s.agent_id AS agent_id, s.title AS title,
         p.content AS content, min(p.ordinal) AS first_ordinal
-   FROM ${FTS_TABLE}
-   JOIN message_parts p ON p.rowid = ${FTS_TABLE}.rowid
+   FROM message_parts p
    JOIN messages m ON m.id = p.message_id
    JOIN sessions s ON s.id = m.session_id
-  WHERE ${FTS_TABLE} MATCH ?
+  WHERE p.rowid IN (SELECT value FROM json_each(?))
     AND s.deleted_at IS NULL
     AND (
       s.agent_id = ?
@@ -283,6 +316,61 @@ const QUERY_SQL = `SELECT m.id AS message_id, m.session_id AS session_id, m.role
   GROUP BY m.id
   ORDER BY m.created_at DESC, m.rowid DESC
   LIMIT ?`;
+
+/** 一条"窗口查询"：末尾的 LIMIT 参数由 collectHits 每次追加 */
+export interface PartWindow {
+  sql: string;
+  params: Array<string | number>;
+}
+
+function toIndexedHit(row: RawIndexedHit): IndexedHit {
+  return {
+    messageId: row.message_id,
+    sessionId: row.session_id,
+    agentId: row.agent_id,
+    title: row.title,
+    role: row.role,
+    authorAgentId: row.author_agent_id ?? null,
+    content: row.content,
+    createdAt: row.created_at,
+  };
+}
+
+/**
+ * 先扫窗口、再只对窗口做去重排序，凑够 limit 条不同消息就收工。
+ *
+ * 调用方只要给出"怎么扫窗口"（FTS 走索引、LIKE 走降级扫描，见 messages.search）。
+ *
+ * 为什么要循环，而不是固定取 200 条片段：一条消息可能有多个片段都命中，
+ * 别的 Bot 的命中也可能占满窗口——固定窗口会在这些情况下**静默少给结果**
+ * （"只显示 3 条"看起来就是"只有 3 条"，没人会怀疑是被截断）。
+ * 窗口不够就翻倍重扫，直到凑够 limit 或者窗口已经把命中扫空——
+ * "扫空"的唯一信号是返回的片段 rowid 比窗口小，它是循环的终止条件。
+ * 正常数据（一条消息 1–5 个片段）第一次就够，循环不跑第二遍。
+ */
+export function collectHits(
+  db: Db,
+  window: PartWindow,
+  input: { agentId: string; limit: number },
+): IndexedHit[] {
+  let width = Math.max(input.limit * WINDOW_FACTOR, WINDOW_MIN);
+  for (;;) {
+    const windowRows = allRows<{ part_rowid: number }>(db, window.sql, ...window.params, width);
+    const rows =
+      windowRows.length === 0
+        ? []
+        : allRows<RawIndexedHit>(
+            db,
+            HITS_SQL,
+            JSON.stringify(windowRows.map((row) => row.part_rowid)),
+            input.agentId,
+            input.agentId,
+            input.limit,
+          );
+    if (rows.length >= input.limit || windowRows.length < width) return rows.map(toIndexedHit);
+    width *= 2;
+  }
+}
 
 export function createSearchIndex(db: Db): SearchIndex {
   let mode: SearchMode | null = null;
@@ -413,24 +501,7 @@ export function createSearchIndex(db: Db): SearchIndex {
   function query(input: { agentId: string; match: string; limit: number }): IndexedHit[] {
     // NaN 会被绑成 NULL，LIMIT NULL 等于不限量（同一个坑历史接口踩过）
     const limit = Number.isFinite(input.limit) ? Math.max(1, Math.trunc(input.limit)) : 20;
-    const rows = allRows<RawIndexedHit>(
-      db,
-      QUERY_SQL,
-      input.match,
-      input.agentId,
-      input.agentId,
-      limit,
-    );
-    return rows.map((row) => ({
-      messageId: row.message_id,
-      sessionId: row.session_id,
-      agentId: row.agent_id,
-      title: row.title,
-      role: row.role,
-      authorAgentId: row.author_agent_id ?? null,
-      content: row.content,
-      createdAt: row.created_at,
-    }));
+    return collectHits(db, { sql: WINDOW_SQL, params: [input.match] }, { agentId: input.agentId, limit });
   }
 
   return {

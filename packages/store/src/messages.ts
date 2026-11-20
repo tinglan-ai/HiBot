@@ -1,6 +1,6 @@
 import { allRows, getRow, runStatement, type Db } from "./db.js";
 import { newId } from "./ids.js";
-import { createSearchIndex, makeSnippet, planMatch } from "./search.js";
+import { collectHits, createSearchIndex, makeSnippet, planMatch } from "./search.js";
 
 export type Role = "user" | "assistant" | "system";
 export type PartKind = "text" | "reasoning" | "tool_call" | "attachment";
@@ -76,17 +76,6 @@ export interface SearchHitRow {
   /** 这条消息的作者（群聊里用户要认出是谁说的）；用户消息为 null */
   authorAgentId: string | null;
   createdAt: number;
-}
-
-interface RawSearchHit {
-  message_id: string;
-  session_id: string;
-  agent_id: string;
-  title: string | null;
-  role: Role;
-  author_agent_id: string | null;
-  content: string;
-  created_at: number;
 }
 
 /**
@@ -462,6 +451,13 @@ export function createMessagesRepo(db: Db) {
      * - LIKE 全表扫：没有 FTS5 的构建；查询里一个可检索的字都没有（纯标点——
      *   标点不进索引，硬查只会得到"没找到"，而用户明明记得那句话里有它）；
      *   以及存量还没回填完（索引不完整，见下面的 complete 判定）。
+     *
+     * 两条路的查询形状现在也是同一个（见 search.ts 的 collectHits）：**先取一个候选窗口、
+     * 只对窗口去重排序**，而不是"把全部命中聚起来再截前 20 条"。界面一屏就 20 条，
+     * 聚合全部命中的成本是 O(命中数)（2.5 万条命中要 150–198ms），窗口是 O(20 上下)。
+     * 代价写在明面上：**不报"命中总数"**——为了一个没人看的数字去扫完 2.5 万条，
+     * 等于把刚省下的 200ms 又花回去，而界面只有一列结果、没有"N 条"这种东西；
+     * 真要显示总数，那时再单独加一次 COUNT（MATCH 的 COUNT 只要 7–10ms，是另一件事）。
      */
     search(input: { agentId: string; query: string; limit: number }): SearchHitRow[] {
       // NaN 会被绑成 NULL，LIMIT NULL 等于不限量（同一个坑历史接口踩过）
@@ -506,43 +502,37 @@ export function createMessagesRepo(db: Db) {
         }
       }
 
-      const rows = allRows<RawSearchHit>(
+      /*
+       * 降级路径同样走"窗口 + 早停"，别让它成为新的慢路径。
+       *
+       * 旧写法是 10 万行全表扫完再 GROUP BY + ORDER BY：宽命中 161ms、窄命中 94ms。
+       * 现在从 message_parts 的 rowid 倒着扫（物理顺序，扫描器走到 LIMIT 就停），
+       * 凑够窗口就交给 collectHits 聚合——宽命中 1.3ms。
+       * LIKE 的前缀通配注定走不了索引：一条都不命中时仍要扫完整张表（77ms），
+       * 这是 LIKE 的地板，与改造前同一量级；它只发生在"真的一条都没有"时。
+       */
+      const rows = collectHits(
         db,
-        `SELECT m.id AS message_id, m.session_id AS session_id, m.role AS role,
-                m.created_at AS created_at, m.author_agent_id AS author_agent_id,
-                s.agent_id AS agent_id, s.title AS title,
-                p.content AS content, min(p.ordinal) AS first_ordinal
-           FROM messages m
-           JOIN sessions s ON s.id = m.session_id
-           JOIN message_parts p ON p.message_id = m.id
-          WHERE s.deleted_at IS NULL
-            AND (
-              s.agent_id = ?
-              OR EXISTS (
-                SELECT 1 FROM session_participants sp
-                 WHERE sp.session_id = s.id AND sp.agent_id = ?
-              )
-            )
-            AND p.kind = 'text'
-            AND p.content LIKE ? ESCAPE '\\'
-          GROUP BY m.id
-          ORDER BY m.created_at DESC, m.rowid DESC
-          LIMIT ?`,
-        input.agentId,
-        input.agentId,
-        `%${escapeLike(input.query)}%`,
-        limit,
+        {
+          sql: `SELECT rowid AS part_rowid
+                  FROM message_parts
+                 WHERE kind = 'text' AND content LIKE ? ESCAPE '\\'
+                 ORDER BY rowid DESC
+                 LIMIT ?`,
+          params: [`%${escapeLike(input.query)}%`],
+        },
+        { agentId: input.agentId, limit },
       );
       return rows.map((r) => ({
-        sessionId: r.session_id,
-        agentId: r.agent_id,
+        sessionId: r.sessionId,
+        agentId: r.agentId,
         title: r.title,
-        messageId: r.message_id,
+        messageId: r.messageId,
         role: r.role,
         // LIKE 是整句当模式（%a b%），片段定位与高亮也按整句算，不切词
         ...makeSnippet(r.content, [input.query]),
-        authorAgentId: r.author_agent_id ?? null,
-        createdAt: r.created_at,
+        authorAgentId: r.authorAgentId,
+        createdAt: r.createdAt,
       }));
     },
   };

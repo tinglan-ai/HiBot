@@ -65,6 +65,28 @@ function countOf(db: Db, sql: string): number {
   return row?.n ?? 0;
 }
 
+/**
+ * 同一个查询形状量 runs 次（先热身一次丢掉），返回最后一次的命中和中位/最坏。
+ *
+ * 热身那一次不算：第一次要立查询计划、读虚表内部表（见下面基准里的"首查"一格），
+ * 混进中位会把"形状本身的成本"和"一次性的准备成本"搅在一起。
+ */
+function timeShape(
+  run: () => string[],
+  runs = 6,
+): { ids: string[]; median: number; worst: number } {
+  run();
+  const times: number[] = [];
+  let ids: string[] = [];
+  for (let index = 0; index < runs; index += 1) {
+    const at = performance.now();
+    ids = run();
+    times.push(performance.now() - at);
+  }
+  const sorted = times.toSorted((a, b) => a - b);
+  return { ids, median: sorted[Math.floor(sorted.length / 2)] ?? 0, worst: Math.max(...times) };
+}
+
 describe("查询表达式（用户输入不进 FTS 语法）", () => {
   it("引号、星号、括号、减号、OR/AND 都被拆成短语，不会变成语法", () => {
     // 中文：标点当分隔符 → 每个词拆单字短语，词间 AND
@@ -201,6 +223,75 @@ describe("全文搜索走索引", () => {
   });
 });
 
+/**
+ * 窗口查询的行为：命中再多也只取前几十条，但**不许因此少给结果**。
+ *
+ * 这几条守的是同一个东西的几种失法：多片段命中把窗口占满（少给）、
+ * 别的 Bot 的命中把窗口占满（静默返回空）。两种都会长得像"就这么多结果"，
+ * 界面没有任何地方能让人看出被截断——所以只能在这里钉死。
+ */
+describe("窗口查询（不再把全部命中聚起来）", () => {
+  it("同一条消息多段正文命中只算一条，片段取第一个命中片段", () => {
+    const { db, messages, sessionId } = freshDb();
+    const message = messages.append({ sessionId, role: "assistant" }).message;
+    messages.appendPart({ messageId: message.id, kind: "text", content: "先说牛肉汉堡" });
+    messages.appendPart({ messageId: message.id, kind: "text", content: "再说汉堡店排了长队" });
+    messages.appendPart({ messageId: message.id, kind: "text", content: "最后说了别的事" });
+
+    const hits = messages.search({ agentId: "a", query: "汉堡", limit: 20 });
+    expect(hits).toHaveLength(1);
+    // 取第一个命中片段（ordinal 最小），不是最后写进去的那段
+    expect(hits[0]?.snippet).toContain("牛肉汉堡");
+    db.close();
+  });
+
+  it("一条消息的命中片段占满窗口时不会少给结果（窗口翻倍继续取）", () => {
+    const { db, messages, sessionId } = freshDb();
+    const noisy = messages.append({ sessionId, role: "assistant" }).message;
+    const fresh = Array.from({ length: 25 }, () =>
+      messages.append({ sessionId, role: "user" }).message.id,
+    );
+    for (const id of fresh) {
+      messages.appendPart({ messageId: id, kind: "text", content: "汉堡店又排队了" });
+    }
+    /*
+     * 250 个命中片段全部挂在同一条（更早的）消息上，而且是最新写进去的：
+     * 窗口按片段 rowid 从新到旧取，前 200 条全是它，聚合后只有 1 条结果。
+     * 窗口不翻倍的话这里会返回 1 条——而库里其实有 26 条命中。
+     */
+    for (let index = 0; index < 250; index += 1) {
+      messages.appendPart({ messageId: noisy.id, kind: "text", content: `汉堡第 ${index} 段` });
+    }
+
+    const hits = messages.search({ agentId: "a", query: "汉堡", limit: 20 });
+    expect(hits).toHaveLength(20);
+    // 那条早消息是最旧的，最新优先的 20 条里不该有它
+    expect(hits.some((hit) => hit.messageId === noisy.id)).toBe(false);
+    db.close();
+  });
+
+  it("别的 Bot 的命中占满窗口时，仍能返回这个 Bot 的命中", () => {
+    const { db, messages, sessionId } = freshDb();
+    const mine = Array.from({ length: 3 }, () => {
+      const id = messages.append({ sessionId, role: "user" }).message.id;
+      messages.appendPart({ messageId: id, kind: "text", content: "汉堡在这边" });
+      return id;
+    });
+
+    // 另一个 Bot 的 250 条命中都更晚写进来（rowid 更大）→ 它们占满前 200 条的窗口
+    const other = createSessionsRepo(db).create({ agentId: "b", title: "别的 Bot" });
+    for (let index = 0; index < 250; index += 1) {
+      const id = messages.append({ sessionId: other.id, role: "user" }).message.id;
+      messages.appendPart({ messageId: id, kind: "text", content: `汉堡第 ${index} 条` });
+    }
+
+    // 不翻倍的话：窗口里 200 条全是别人的，聚合后 0 条 —— 静默返回"没找到"
+    const hits = messages.search({ agentId: "a", query: "汉堡", limit: 20 });
+    expect(hits.map((hit) => hit.messageId).toSorted()).toEqual(mine.toSorted());
+    db.close();
+  });
+});
+
 describe("存量回填（分批 / 可中断 / 进度）", () => {
   it("分批刷：remaining 递减、每轮有上限，最终 done 且队列被刷干净", () => {
     const { db, messages, sessionId } = freshDb();
@@ -321,6 +412,28 @@ describe("没有 FTS5 的降级", () => {
     // 真的没建虚表：降级不许偷偷建一个半成品索引出来
     const fts = db.prepare("SELECT name FROM sqlite_master WHERE name = 'message_search'").all();
     expect(fts).toHaveLength(0);
+    db.close();
+  });
+
+  it("降级路径同样只取 limit 条、最新优先（窗口 + 早停对 LIKE 一样成立）", () => {
+    const { db } = freshDb();
+    db.exec("DROP TRIGGER IF EXISTS trg_message_search_ai");
+    db.exec("DROP TRIGGER IF EXISTS trg_message_search_au");
+    db.exec("DROP TRIGGER IF EXISTS trg_message_search_ad");
+    db.exec("DROP TABLE IF EXISTS message_search_queue");
+    const messages = createMessagesRepo(db);
+    const session = createSessionsRepo(db).create({ agentId: "a", title: "降级排序" });
+
+    const ids = Array.from({ length: 30 }, (_unused, index) => {
+      const id = messages.append({ sessionId: session.id, role: "user" }).message.id;
+      messages.appendPart({ messageId: id, kind: "text", content: `第 ${index} 条说汉堡` });
+      return id;
+    });
+
+    const hits = messages.search({ agentId: "a", query: "汉堡", limit: 20 });
+    expect(hits).toHaveLength(20);
+    // 最新优先：留下的是最后写的 20 条，倒序；不是随便 20 条
+    expect(hits.map((hit) => hit.messageId)).toEqual(ids.slice(10).toReversed());
     db.close();
   });
 });
@@ -460,6 +573,108 @@ describe("性能基准（10 万条）", () => {
       )
       .all("%牛肉汉堡%");
     const likeMs = performance.now() - likeAt;
+
+    /*
+     * 宽命中的三形状对比（本支线的验收数字）。
+     *
+     * 这份语料里搜「的」命中约四分之一（2.5 万上下），正好是"宽命中"那一档。
+     * 三个形状喂同一份数据、同一份命中集合，区别只有"取多少行"：
+     * - 现状：GROUP BY m.id + ORDER BY，把 2.5 万条命中全聚起来再截 20 条，
+     *   成本 O(命中数)；
+     * - 倒序扫描：把命中 rowid 物化成一个集合，再从 messages 按 rowid 倒序逐条
+     *   问"这条命中没有"，凑够 20 条不同消息就停——但物化那 2.5 万条仍是 O(命中数)；
+     * - 候选窗口（落地的形状）：先按片段 rowid 倒序取 200 条（FTS5 能早停），
+     *   再只对这 200 条聚合，成本 O(窗口)。
+     * 三者命中集合相同，所以结果的 message_id 必须一模一样——这是"换了形状没换语义"
+     * 唯一机器可查的证据（这份语料的 created_at 与 rowid 同序，两种排序结果一致）。
+     */
+    const wideQuery = "的";
+    const widePlan = planMatch(wideQuery);
+    if (widePlan === null) throw new Error("宽命中查询没构造出 MATCH 表达式");
+    const wideMatch = widePlan.match;
+    const wideCount = (
+      db.prepare("SELECT COUNT(*) AS n FROM message_search WHERE message_search MATCH ?").get(wideMatch) as {
+        n: number;
+      }
+    ).n;
+
+    const OLD_SHAPE_SQL = `SELECT m.id AS message_id
+       FROM message_search
+       JOIN message_parts p ON p.rowid = message_search.rowid
+       JOIN messages m ON m.id = p.message_id
+       JOIN sessions s ON s.id = m.session_id
+      WHERE message_search MATCH ?
+        AND s.deleted_at IS NULL
+        AND (
+          s.agent_id = ?
+          OR EXISTS (
+            SELECT 1 FROM session_participants sp
+             WHERE sp.session_id = s.id AND sp.agent_id = ?
+          )
+        )
+      GROUP BY m.id
+      ORDER BY m.created_at DESC, m.rowid DESC
+      LIMIT ?`;
+    const REVERSE_SCAN_SQL = `WITH hit AS MATERIALIZED (
+        SELECT rowid AS rid FROM message_search WHERE message_search MATCH ?
+      )
+      SELECT m.id AS message_id,
+        (
+          SELECT p2.content FROM message_parts p2
+           WHERE p2.message_id = m.id AND p2.rowid IN (SELECT rid FROM hit)
+           ORDER BY p2.ordinal LIMIT 1
+        ) AS content
+       FROM messages m
+       JOIN sessions s ON s.id = m.session_id
+      WHERE s.deleted_at IS NULL
+        AND (
+          s.agent_id = ?
+          OR EXISTS (
+            SELECT 1 FROM session_participants sp
+             WHERE sp.session_id = s.id AND sp.agent_id = ?
+          )
+        )
+        AND EXISTS (
+          SELECT 1 FROM message_parts p WHERE p.message_id = m.id
+           AND p.rowid IN (SELECT rid FROM hit)
+        )
+      ORDER BY m.rowid DESC
+      LIMIT ?`;
+    const oldShapeStmt = db.prepare(OLD_SHAPE_SQL);
+    const reverseScanStmt = db.prepare(REVERSE_SCAN_SQL);
+
+
+    const wideOld = timeShape(() =>
+      (oldShapeStmt.all(wideMatch, "a", "a", 20) as Array<{ message_id: string }>).map((row) => row.message_id),
+    );
+    const wideReverse = timeShape(() =>
+      (reverseScanStmt.all(wideMatch, "a", "a", 20) as Array<{ message_id: string }>).map(
+        (row) => row.message_id,
+      ),
+    );
+    // 落地的形状就是从 messages.search 走的那条路（含刷队列与片段计算，不是裸 SQL）
+    const wideWindow = timeShape(() =>
+      messages.search({ agentId: "a", query: wideQuery, limit: 20 }).map((hit) => hit.messageId),
+    );
+    console.info(
+      `[search-shape] 宽命中 ${wideCount} 条 × 6 次：现状 中位 ${wideOld.median.toFixed(1)}ms（最坏 ${wideOld.worst.toFixed(1)}）｜` +
+        `倒序扫描 中位 ${wideReverse.median.toFixed(1)}ms（最坏 ${wideReverse.worst.toFixed(1)}）｜` +
+        `候选窗口 中位 ${wideWindow.median.toFixed(1)}ms（最坏 ${wideWindow.worst.toFixed(1)}）`,
+    );
+    // 命中够多，这条基准才叫"宽命中"：语料固定，数就是固定的
+    expect(wideCount).toBeGreaterThan(20_000);
+    expect(wideWindow.ids).toHaveLength(20);
+    // 换形状没换语义：三条路给出同一批消息、同一个顺序
+    expect(wideOld.ids).toEqual(wideWindow.ids);
+    expect(wideReverse.ids).toEqual(wideWindow.ids);
+    /*
+     * 两道尺子：稳定性与"形状没被改回去"。
+     * 60ms 与下面稳定查询同一个量级（实测 1–2ms，留了 30 倍余量）；
+     * "比现状快 3 倍以上"是防回归——有人把窗口改回"聚合全部命中"，这条会红，
+     * 而不是靠某天有人记得跑一次基准。
+     */
+    expect(wideWindow.worst).toBeLessThan(60);
+    expect(wideWindow.median).toBeLessThan(wideOld.median / 3);
 
     /*
      * 再量一遍"重启之后第一次搜"：上面那次是同一个连接、同一次会话里刚刷完就查，
