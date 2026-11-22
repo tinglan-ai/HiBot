@@ -1,4 +1,9 @@
 export * from "./types.js";
 export { parseSse, type SseFrame } from "./sse.js";
 export { createOpenAiCompatibleProvider, type OpenAiCompatibleOptions } from "./openai-compatible.js";
-export { createFailOnceProvider, createMockProvider, createScriptedToolProvider } from "./mock.js";
+export {
+  createDelegationMockProvider,
+  createFailOnceProvider,
+  createMockProvider,
+  createScriptedToolProvider,
+} from "./mock.js";
