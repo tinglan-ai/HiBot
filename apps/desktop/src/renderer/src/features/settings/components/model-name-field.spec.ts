@@ -1,10 +1,34 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelCapabilities } from "@hibot/protocol";
 import type { HibotClient } from "../../../lib/client.js";
 import { contrastRatio } from "../../../lib/contrast.js";
 import { capabilityDetail, capabilitySource, capabilitySummary, ModelNameField } from "./model-name-field.js";
+
+/**
+ * 三枚徽标的文案由组件内部的 capabilities state 驱动，而 renderToStaticMarkup
+ * 既不跑 effect、也没有可点的按钮。仓库没有 jsdom，所以这里只替换 React.useState：
+ * 前三个 state 依次是 catalog / busy / loadError，第四个正是 capabilities；其余 state
+ * 保持组件写的初始值。产品代码一行不改，测的仍是组件真实的渲染分支与文案。
+ */
+const mockState = vi.hoisted(() => ({
+  capabilities: null as ModelCapabilities | null,
+  slot: 0,
+}));
+
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  return {
+    ...actual,
+    useState: ((initial: unknown) => {
+      const slot = mockState.slot++;
+      const preset = slot === 3 ? mockState.capabilities : null;
+      const value = preset ?? (typeof initial === "function" ? (initial as () => unknown)() : initial);
+      return [value, () => undefined];
+    }) as unknown as typeof actual.useState,
+  };
+});
 
 /** 组件只要 client 的清单方法；静态渲染不触发点击，给个空壳就够 */
 const client = {} as unknown as HibotClient;
@@ -17,6 +41,21 @@ const baseProps = {
   placeholder: "例如 deepseek-v3.2",
   testId: "settings-model",
 };
+
+/** 静态渲染后从 HTML 里取某枚徽标的纯文本 */
+function badgeText(html: string, testId: string): string | null {
+  const match = new RegExp(`data-testid="${testId}"[^>]*>([^<]*)`).exec(html);
+  return match?.[1] ?? null;
+}
+
+/** 把 capabilities 放进组件的第 4 个 state，渲染一次能力区 */
+function renderBadges(capabilities: ModelCapabilities | null): string {
+  mockState.slot = 0;
+  mockState.capabilities = capabilities;
+  return renderToStaticMarkup(
+    createElement(ModelNameField, { ...baseProps, providerId: "p1", showCapability: true }),
+  );
+}
 
 describe("ModelNameField", () => {
   it("渲染输入框、获取按钮与 datalist；还没选到网关时按钮禁用并说明原因", () => {
@@ -102,5 +141,44 @@ describe("能力说明文案", () => {
     expect(contrastRatio("#706762", "#ffffff")).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio("#e7e1de", "#1e1815")).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio("#d7cfcb", "#1e1815")).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+describe("能力徽标三态", () => {
+  /** 三项都支持：文案与配色都走 ok 分支 */
+  const SUPPORTED: ModelCapabilities = {
+    tools: true,
+    stream: true,
+    reasoning: true,
+    reason: "工具调用正常",
+    streamReason: "流式输出正常",
+    reasoningReason: "思考内容正常",
+    probedAt: Date.UTC(2026, 10, 20, 4, 0, 0),
+  };
+
+  beforeEach(() => {
+    mockState.slot = 0;
+    mockState.capabilities = null;
+  });
+
+  it("三项都支持：三枚徽标分别写「支持工具 / 流式：支持 / 思考：支持」", () => {
+    const html = renderBadges(SUPPORTED);
+    expect(badgeText(html, "model-capability")).toBe("支持工具");
+    expect(badgeText(html, "model-capability-stream")).toBe("流式：支持");
+    expect(badgeText(html, "model-capability-reasoning")).toBe("思考：支持");
+  });
+
+  it("三项都不支持：工具徽标说只能纯对话，流式与思考各说各的不支持", () => {
+    const html = renderBadges({ ...SUPPORTED, tools: false, stream: false, reasoning: false });
+    expect(badgeText(html, "model-capability")).toBe("不支持工具（只能纯对话）");
+    expect(badgeText(html, "model-capability-stream")).toBe("流式：不支持");
+    expect(badgeText(html, "model-capability-reasoning")).toBe("思考：不支持");
+  });
+
+  it("还没检测（capabilities=null）：三枚徽标都是「未检测」，不能冒充结论", () => {
+    const html = renderBadges(null);
+    expect(badgeText(html, "model-capability")).toBe("未检测");
+    expect(badgeText(html, "model-capability-stream")).toBe("流式：未检测");
+    expect(badgeText(html, "model-capability-reasoning")).toBe("思考：未检测");
   });
 });
