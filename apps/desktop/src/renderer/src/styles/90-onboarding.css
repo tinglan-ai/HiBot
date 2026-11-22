@@ -499,6 +499,10 @@
 /* 一屏只有一个实色主按钮：主操作再给一点浮起来的阴影，其余一律描边 */
 .onboarding__actions .btn:not(.btn--ghost):not(.btn--text) {
   min-width: 128px;
+}
+
+/* 只有"真的能点"的主按钮才浮起来：禁用态已经换了中性底，再带阴影就是在骗点击 */
+.onboarding__actions .btn:not(.btn--ghost):not(.btn--text):not(:disabled) {
   box-shadow:
     0 1px 2px rgb(20 12 8 / 12%),
     0 8px 18px -8px color-mix(in srgb, var(--brand-600) 60%, transparent);
