@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import { defaultMigrationsDir } from "../src/index.js";
 import { createMessagesRepo } from "../src/messages.js";
 import { migrate } from "../src/migrate.js";
 import { createSessionsRepo } from "../src/sessions.js";
+import { createTurnPlansRepo } from "../src/turn-plans.js";
 
 /**
  * 启动修补要用的两件事：捞残留、改片段。
@@ -77,5 +78,67 @@ describe("listStuckToolParts", () => {
     expect(card.argsPreview).toBe('{"path":"a.md"}');
     expect(messages.listStuckToolParts()).toEqual([]);
     db.close();
+  });
+});
+
+describe("委派列", () => {
+  it("append 的委派字段能读回来，普通消息是 null", () => {
+    const { db, messages, sessionId } = freshDb();
+    const plain = messages.append({ sessionId, role: "assistant" }).message;
+    expect(plain.delegatedByAgentId).toBeNull();
+    expect(plain.delegationReason).toBeNull();
+
+    const delegated = messages.append({
+      sessionId,
+      role: "assistant",
+      authorAgentId: "a",
+      delegatedByAgentId: "b",
+      delegationReason: "@小周 帮我审",
+    }).message;
+    const back = messages.get(delegated.id);
+    expect(back?.delegatedByAgentId).toBe("b");
+    expect(back?.delegationReason).toBe("@小周 帮我审");
+    expect(
+      messages.listBySessionPage(sessionId, { limit: 10 }).messages.map((m) => m.delegatedByAgentId),
+    ).toEqual([null, "b"]);
+    expect(messages.latestSeq(sessionId)).toBe(2);
+    db.close();
+  });
+
+  it("0020 升级：旧库的消息与回合计划不丢，新列取默认值", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hibot-store-0020-"));
+    const db = openDb(join(dir, "old.db"));
+    const migrations = defaultMigrationsDir();
+    // 造一个停在 0019 的库：只执行前 19 个迁移文件
+    const files = readdirSync(migrations)
+      .filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f))
+      .toSorted()
+      .filter((f) => Number(f.slice(0, 4)) <= 19);
+    expect(files).toHaveLength(19);
+    for (const file of files) db.exec(readFileSync(join(migrations, file), "utf8"));
+    db.exec("PRAGMA user_version = 19");
+
+    db.prepare(
+      "INSERT INTO sessions (id, agent_id, title, created_at, updated_at) VALUES ('old', 'legacy-bot', '老对话', 1000, 1000)",
+    ).run();
+    db.prepare(
+      "INSERT INTO messages (id, session_id, role, seq, client_message_id, created_at) VALUES ('m-old', 'old', 'assistant', 1, NULL, 1000)",
+    ).run();
+    db.prepare(
+      "INSERT INTO turn_plans (id, session_id, user_message_id, responder_ids, completed_ids, status, created_at, updated_at) VALUES ('plan-old', 'old', 'm-old', ?, '[]', 'running', 1000, 1000)",
+    ).run(JSON.stringify(["legacy-bot"]));
+
+    migrate(db, migrations);
+
+    const messages = createMessagesRepo(db);
+    expect(messages.get("m-old")?.delegationReason).toBeNull();
+    expect(messages.get("m-old")?.delegatedByAgentId).toBeNull();
+    expect(messages.listBySession("old")).toHaveLength(1);
+    const turnPlans = createTurnPlansRepo(db);
+    expect(turnPlans.get("plan-old")?.delegationDepth).toBe(0);
+    expect(turnPlans.get("plan-old")?.delegatedByAgentId).toBeNull();
+    expect(turnPlans.get("plan-old")?.delegationSourceSeq).toBeNull();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   });
 });

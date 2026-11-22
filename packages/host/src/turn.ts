@@ -79,6 +79,13 @@ export interface AssistantTurnInput {
    */
   historyUpToSeq?: number;
   signal?: AbortSignal;
+  /**
+   * 这条回复是被哪位同事委派出来的。
+   *
+   * 委派回合就是普通助手回合：同一个网关、同一个模型、同一个档位。这里只多两件事：
+   * 消息上留一个"由谁委派"的标记，以及给模型的系统提示里说清楚"接着同事的活做"。
+   */
+  delegation?: { byAgentId: string; byName: string; reason: string };
 }
 
 export interface RunTurnDeps {
@@ -355,6 +362,12 @@ export async function runAssistantTurn(
     sessionId: input.sessionId,
     role: "assistant",
     authorAgentId: input.authorAgentId,
+    ...(input.delegation === undefined
+      ? {}
+      : {
+          delegatedByAgentId: input.delegation.byAgentId,
+          delegationReason: input.delegation.reason,
+        }),
   }).message;
   bus.emit({
     type: "message.created",
@@ -364,6 +377,9 @@ export async function runAssistantTurn(
       sessionId: input.sessionId,
       role: "assistant",
       authorAgentId: input.authorAgentId,
+      // 界面在消息刚创建时就要画出"由 X 委派"：群聊里那条回复可能就是整轮唯一的产出，
+      // 等历史重拉才标出来，用户会先看到一条没有来历的气泡
+      ...(input.delegation === undefined ? {} : { delegation: input.delegation }),
       createdAt: assistant.createdAt,
       parts: [],
     },
@@ -405,7 +421,12 @@ export async function runAssistantTurn(
     withheld.length === 0
       ? ""
       : `\n\n这一轮没有直接提供这些工具：${withheld.join("、")}。需要用时先调用 ${REQUEST_TOOLS_NAME} 申请，下一轮就能用。`;
-  const systemPrompt = `${input.systemPrompt ?? ""}${toolHint}`.trim();
+  // 委派说明放在传入的系统提示之后：身份与人格仍然是主角，这里只补"这次为什么找你"
+  const delegationNote =
+    input.delegation === undefined
+      ? ""
+      : `\n\n【委派】同事「${input.delegation.byName}」把这件事交给你：${input.delegation.reason}。请直接接着做，不要重复他已经做完的部分。`;
+  const systemPrompt = `${input.systemPrompt ?? ""}${delegationNote}${toolHint}`.trim();
 
   state.chatMessages = [
     ...(systemPrompt ? [{ role: "system" as const, content: systemPrompt }] : []),
