@@ -110,7 +110,15 @@ test("断网时压一条黄条：横在顶栏之下、不是遮罩，输入框�
     expect(chat).not.toBeNull();
     if (box === null || topbar === null || chat === null) return;
     expect(box.height).toBe(28);
-    expect(Math.round(box.y)).toBe(Math.round(topbar.y + topbar.height));
+    /*
+     * 黄条在顶栏之下、消息区之上，且谁都不压谁。
+     *
+     * 不再要求"紧贴顶栏底边"：浮起式工作区（.workspace 的 10px 内边距 + 1px 边框）
+     * 让主区整体内缩，黄条自然比顶栏低十几像素——这是布局，不是遮挡。
+     * 所以判据是"在顶栏底边之下、且仍在上限之内"，而不是一个绝对相等的 y。
+     */
+    expect(box.y).toBeGreaterThanOrEqual(topbar.y + topbar.height);
+    expect(box.y).toBeLessThanOrEqual(topbar.y + topbar.height + 16);
     expect(box.y + box.height).toBeLessThanOrEqual(chat.y + 1);
 
     // 离线仍然能打字：输入框没被禁用（设计文档明确要求"断网也能查、也能打完这句话"）
