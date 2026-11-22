@@ -473,11 +473,42 @@ corepack pnpm package:win                         # Windows 安装包（四步�
 
 ### 两台机器来回开发
 
-正常 `git pull` / `git push` 就行。有三件事要注意：
+远程是私有的 `tinglan-ai/HiBot`，正常 `git pull` / `git push` 就行。
 
-1. **`corepack pnpm install`**：`pnpm-lock.yaml` 进了仓库，另一台机器改过依赖后拉下来要重跑一次。
-2. **改了 `packages/` 就重跑** `corepack pnpm -r --filter "./packages/**" build`，否则 `apps/desktop` 读到的是旧 `dist`。
+**这台机器已经配好**：origin 用 SSH（`git@github.com:tinglan-ai/HiBot.git`），
+SSH 走 `ssh.github.com:443`（22 端口被墙），密钥在 `~/.ssh/id_ed25519_hibot`，
+master 已跟踪 `origin/master`。**不需要 token，也不需要每次输密码。**
+
+**另一台机器**配一次 SSH 就一样省事：
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_hibot -N "" -C "hibot@another-pc"
+# 把 ~/.ssh/id_ed25519_hibot.pub 的内容加到 https://github.com/settings/keys
+
+# 22 端口连不上时（国内常见），让它走 443：
+cat >> ~/.ssh/config <<'EOF'
+Host github.com
+  HostName ssh.github.com
+  Port 443
+  User git
+  IdentityFile ~/.ssh/id_ed25519_hibot
+  IdentitiesOnly yes
+EOF
+
+ssh -T git@github.com          # 看到 "Hi tinglan-ai!" 就成了
+git clone git@github.com:tinglan-ai/HiBot.git && cd HiBot
+```
+
+不想配 SSH 就用 HTTPS，把 token 当密码：`git clone https://github.com/tinglan-ai/HiBot.git`。
+
+**拉完更新后记得三步**：
+
+1. `corepack pnpm install` —— 别人改过依赖时`pnpm-lock.yaml` 会变。
+2. 改过 `packages/` 就重跑 `corepack pnpm -r --filter "./packages/**" build`，否则 `apps/desktop` 读到的是旧 `dist`。
 3. **换行已统一为 LF**（`.gitattributes` 的 `* text=auto eol=lf`）：别让本机的 `core.autocrlf=true` 把整份文件变成 CRLF 再提交，那样每次 diff 都是整文件。
+
+**冲突高发区**：`README.md`、`docs-internal/00-产品/07-开发进度.md`（两边都爱写）。
+真冲突了别硬来——`git pull --rebase` 之后逐段看，这两个文件的内容都是给人读的，合错了比丢了更糟。
 
 **渲染器代码分割**：首屏只加载主 chunk（左栏、消息流、输入框、顶栏），
 设置 / 审批中心 / 任务中心 / 对话面板 / Bot 表单 / 群聊创建 / 已归档 / 快捷键速查
