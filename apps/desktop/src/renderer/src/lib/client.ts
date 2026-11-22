@@ -14,6 +14,7 @@ import type {
   GroupSummaryResponse,
   HealthResponse,
   ImportResult,
+  MessageDelegation,
   ModelSettings,
   ModelTestResult,
   PermissionSettings,
@@ -284,6 +285,13 @@ export interface MessageView {
   role: "user" | "assistant" | "system";
   /** 群聊里这条回复的作者；用户消息与升级前的历史为 null */
   authorAgentId: string | null;
+  /**
+   * 这条回复是被哪位同事委派出来的；null = 不是委派。
+   *
+   * 可选是因为旧宿主的历史接口没有这个字段（升级前的会话不该因此读不出来），
+   * 进 store 前由 chat.ts 统一归一成 null，界面只处理"有对象 / null"两种状态。
+   */
+  delegation?: MessageDelegation | null;
   createdAt: number;
   parts: PartView[];
   /**

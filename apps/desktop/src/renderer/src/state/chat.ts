@@ -98,11 +98,22 @@ export type ChatAction =
    */
   | { type: "clear_error_if"; message: string };
 
+/**
+ * 历史消息进 store 前的归一化。
+ *
+ * 委派字段是后加的：升级前写下的历史、或者旧宿主的响应里根本没有这个 key。
+ * 界面上只该有两种状态（有委派 / null），undefined 混进来会让"不是委派"的判断
+ * 变成三态、每个读消息的地方都要防一次。这里补齐一次，后面就都干净了。
+ */
+function withDelegation(message: MessageView): MessageView {
+  return message.delegation === undefined ? { ...message, delegation: null } : message;
+}
+
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "reset":
       return {
-        messages: action.messages,
+        messages: action.messages.map(withDelegation),
         streamingId: null,
         approvals: action.approvals ?? [],
         // 切会话/重拉历史后，上一个会话的"正在输入"不能跟过来
@@ -117,7 +128,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "prepend": {
       // 按 id 去重：重试上一次失败的分页时，同一批消息可能已经插过了
       const existing = new Set(state.messages.map((m) => m.id));
-      const older = action.messages.filter((m) => !existing.has(m.id));
+      const older = action.messages.filter((m) => !existing.has(m.id)).map(withDelegation);
       if (older.length === 0) return state;
       return { ...state, messages: [...older, ...state.messages] };
     }
@@ -178,6 +189,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
               sessionId: e.message.sessionId,
               role: e.message.role,
               authorAgentId: e.message.authorAgentId,
+              // 旧宿主的事件里没有这个字段：统一存 null，界面不用再分辨 undefined
+              delegation: e.message.delegation ?? null,
               createdAt: e.message.createdAt,
               parts: e.message.parts.map((p) => ({ id: p.id, kind: p.kind, content: p.content })),
             },

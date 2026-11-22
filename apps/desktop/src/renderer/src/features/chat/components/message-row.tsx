@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Markdown } from "../../../components/markdown.js";
 import { type MessageView } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
+import { delegationAriaLabel, delegationLabel } from "../../../lib/delegation-label.js";
 import {
   messageReasoning,
   messageText,
@@ -136,6 +137,10 @@ export function MessageRow({
   const isUser = message.role === "user";
   const text = messageText(message);
   const reasoning = messageReasoning(message);
+  /** 历史旧数据可能没有这个 key；配合 store 的归一化，这里只认"有 / null"两种 */
+  const delegation = message.delegation ?? null;
+  /** 委派理由的展开状态同样只活在这一行：它不是需要跨会话记住的偏好 */
+  const [delegationOpen, setDelegationOpen] = useState(false);
   // 折叠状态只活在这一行里：写进 store 就要为"展开过哪几条"做持久化，
   // 而这件事对用户体验只值一次会话内的记忆
   const [expanded, setExpanded] = useState(false);
@@ -265,6 +270,22 @@ export function MessageRow({
           {continues ? null : (
             <span className="msg__role">{isUser ? "你" : author === null ? botName : author.name}</span>
           )}
+          {delegation !== null && !isUser ? (
+            /*
+             * 显示在名字之后、时间之前：读起来是"小周 · 由「阿明」委派 · 14:03"。
+             * 用 button 而不是 span：理由要能点开，键盘用户也必须够得到。
+             */
+            <button
+              type="button"
+              className="msg__delegation"
+              data-testid="msg-delegation"
+              aria-label={delegationAriaLabel({ byName: delegation.byName, expanded: delegationOpen })}
+              aria-expanded={delegationOpen}
+              onClick={() => setDelegationOpen((open) => !open)}
+            >
+              ↳ {delegationLabel({ byName: delegation.byName })}
+            </button>
+          ) : null}
           <time className="msg__time" dateTime={new Date(message.createdAt).toISOString()}>
             {clockOf(message.createdAt)}
           </time>
@@ -278,6 +299,15 @@ export function MessageRow({
             </button>
           )}
         </div>
+        {/*
+          理由紧跟 head、在正文之前：用户点开标签后先看到"为什么叫我"，
+          再读回复本身。流式中也显示——委派信息在消息创建时就已经确定了。
+        */}
+        {delegation !== null && !isUser && delegationOpen ? (
+          <blockquote className="msg__delegation-reason" data-testid="msg-delegation-reason">
+            {delegation.reason}
+          </blockquote>
+        ) : null}
         {reasoning ? <div className="msg__reasoning">{reasoning}</div> : null}
 
         {body}
