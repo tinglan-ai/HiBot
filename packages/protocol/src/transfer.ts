@@ -94,6 +94,13 @@ export interface ExportSession {
   updatedAt: number;
   /** 群聊参与者（含归属 Bot），按名字给 */
   participants: string[];
+  /**
+   * 群聊「未点名时谁回」。
+   *
+   * 可选：加这个字段之前导出的包没有它，导入端按产品默认 all 处理——
+   * 不能因为一个缺省字段就拒掉整个旧包（加字段不升版本）。
+   */
+  replyPolicy?: "all" | "primary";
 }
 
 export interface ExportMessagePart {
@@ -117,6 +124,13 @@ export interface ExportMessage {
   createdAt: number;
   completedAt: number | null;
   parts: ExportMessagePart[];
+  /**
+   * 这条回复是被哪位同事委派出来的；null / 缺省 = 不是委派。
+   *
+   * 用 Bot 名字而不是 id：id 换台机器就失效，名字是用户在界面上认得的锚。
+   * 可选：老包没有这一项，按"没有委派"处理，不是坏包。
+   */
+  delegation?: { byBotName: string; reason: string } | null;
 }
 
 /**

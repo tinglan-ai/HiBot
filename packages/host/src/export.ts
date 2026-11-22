@@ -204,18 +204,28 @@ export function buildExportBundle(input: BuildBundleInput): ExportBundle {
       .map((row) => nameById.get(row.agentId) ?? "")
       // 名字查不到的参与者（Bot 被硬删过）不写空串，宁可少一个人
       .filter((name) => name !== ""),
+    // 群策略跟着会话走：只带 id 与标题的话，导入后群里每句话都会唤醒所有人
+    replyPolicy: session.replyPolicy,
   }));
 
-  const messages: ExportMessage[] = snapshot.messages.map((message) => ({
-    id: message.id,
-    sessionId: message.sessionId,
-    role: message.role,
-    seq: message.seq,
-    authorBotName: message.authorAgentId === null ? null : (nameById.get(message.authorAgentId) ?? null),
-    createdAt: message.createdAt,
-    completedAt: message.completedAt,
-    parts: message.parts,
-  }));
+  const messages: ExportMessage[] = snapshot.messages.map((message) => {
+    // 委派者只写名字：id 换台机器就失效。查不到（Bot 被硬删）就整条委派信息记 null，
+    // 不拿一个空名字占位——那会让导入端以为委派者是"某位已不存在的同事"
+    const byBotName =
+      message.delegatedByAgentId === null ? undefined : nameById.get(message.delegatedByAgentId);
+    return {
+      id: message.id,
+      sessionId: message.sessionId,
+      role: message.role,
+      seq: message.seq,
+      authorBotName: message.authorAgentId === null ? null : (nameById.get(message.authorAgentId) ?? null),
+      createdAt: message.createdAt,
+      completedAt: message.completedAt,
+      parts: message.parts,
+      delegation:
+        byBotName === undefined ? null : { byBotName, reason: message.delegationReason ?? "" },
+    };
+  });
 
   // 步骤与产物跟着它们的任务一起走：分开成两张平表的话，读包的人还得自己 join
   const taskRuns: ExportTaskRun[] = snapshot.taskRuns.map((task) => ({
@@ -294,6 +304,7 @@ const asNumberOrNull = (value: unknown): number | null =>
 const ROLES = new Set(["user", "assistant", "system"]);
 const PART_KINDS = new Set(["text", "reasoning", "tool_call", "attachment"]);
 const TIERS = new Set(["readonly", "workspace", "full"]);
+const REPLY_POLICIES = new Set(["all", "primary"]);
 const TASK_STATUSES = new Set(["running", "done", "failed", "killed", "interrupted"]);
 const STEP_STATUSES = new Set(["ok", "error", "denied"]);
 
@@ -393,20 +404,33 @@ export function parseImportBundle(raw: unknown): ParseOutcome {
     return { ok: false, error: "这是一个 full 包，但里面没有 sessions 或 messages 列表。" };
   }
 
-  bundle.sessions = rawSessions.filter(isRecord).map((session) => ({
-    id: asString(session["id"]),
-    botName: asString(session["botName"]),
-    title: typeof session["title"] === "string" ? session["title"] : null,
-    createdAt: asNumber(session["createdAt"]),
-    updatedAt: asNumber(session["updatedAt"]),
-    participants: Array.isArray(session["participants"])
-      ? session["participants"].filter((name): name is string => typeof name === "string")
-      : [],
-  }));
+  bundle.sessions = rawSessions.filter(isRecord).map((session) => {
+    const replyPolicy = asString(session["replyPolicy"]);
+    return {
+      id: asString(session["id"]),
+      botName: asString(session["botName"]),
+      title: typeof session["title"] === "string" ? session["title"] : null,
+      createdAt: asNumber(session["createdAt"]),
+      updatedAt: asNumber(session["updatedAt"]),
+      participants: Array.isArray(session["participants"])
+        ? session["participants"].filter((name): name is string => typeof name === "string")
+        : [],
+      // 认不出的策略值按缺省处理（导入端会落 all），不因为一个可选字段拒掉整个包
+      ...(REPLY_POLICIES.has(replyPolicy)
+        ? { replyPolicy: replyPolicy as NonNullable<ExportSession["replyPolicy"]> }
+        : {}),
+    };
+  });
 
   bundle.messages = rawMessages.filter(isRecord).map((message) => {
     const role = asString(message["role"]);
     const parts = Array.isArray(message["parts"]) ? message["parts"].filter(isRecord) : [];
+    const delegation = isRecord(message["delegation"]) ? message["delegation"] : null;
+    // 缺省 / null / 坏形状一律当"不是委派"：老包没有这一项，手改坏的包也不该整包拒
+    const byBotName =
+      delegation !== null && typeof delegation["byBotName"] === "string"
+        ? delegation["byBotName"]
+        : "";
     return {
       id: asString(message["id"]),
       sessionId: asString(message["sessionId"]),
@@ -424,6 +448,10 @@ export function parseImportBundle(raw: unknown): ParseOutcome {
           createdAt: asNumber(part["createdAt"]),
         };
       }),
+      delegation:
+        byBotName === ""
+          ? null
+          : { byBotName, reason: asString(delegation?.["reason"]) },
     };
   });
 
