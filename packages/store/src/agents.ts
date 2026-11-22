@@ -210,8 +210,8 @@ export function createAgentsRepo(db: Db) {
 
       const now = Date.now();
       db.prepare(
-        `INSERT INTO agents (id, name, emoji, persona, model, tier, created_at, updated_at)
-         VALUES ('default', 'HiBot', '🤖', '', NULL, 'workspace', ?, ?)`,
+        `INSERT INTO agents (id, name, emoji, avatar, persona, model, tier, created_at, updated_at)
+         VALUES ('default', 'HiBot', '🤖', 'preset:geom-circle', '', NULL, 'workspace', ?, ?)`,
       ).run(now, now);
 
       const created = this.get("default");

@@ -1,21 +1,15 @@
-/* 47-system.css —— 设置里的「系统」区（托盘常驻、开机自启、窗口尺寸记忆）
-   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。
+/* 47-system.css —— 设置里的「权限」「系统」「数据」区
+   ------------------------------------------------------------
+   分区外壳（浅底卡片、16/650 标题、16px 图标）由 45-settings.css 统一提供；
+   这里只负责本区的行距、档位卡片与注释块。颜色全部走语义 token，亮暗两套只换明度。 */
 
-   颜色全部走语义 token：这一段在浅色/深色下都要读得出来，写死一个 #hex 会立刻坏一套主题。 */
-
-/* ---------- 系统区 ---------- */
-/* 与外观区一样独立一段：上面是"界面长什么样"，这里换的是"应用怎么活着"，拉一条分隔线 */
-.system {
-  margin-top: var(--space-4);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-border);
+/* 分区图标 */
+.system[data-testid="settings-system"] .system__title {
+  --section-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.2' y='3' width='11.6' height='8' rx='1.4'/%3E%3Cpath d='M6 13.2h4M8 11v2.2'/%3E%3C/svg%3E");
 }
 
-.system__title {
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--color-text-primary);
+.system[data-testid="settings-permission"] .system__title {
+  --section-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 2.2 12.7 4v3.4c0 3-1.9 5.1-4.7 6.4-2.8-1.3-4.7-3.4-4.7-6.4V4L8 2.2Z'/%3E%3Cpath d='m6.1 7.9 1.3 1.3 2.6-2.6'/%3E%3C/svg%3E");
 }
 
 .system__group {
@@ -25,25 +19,19 @@
   margin-bottom: var(--space-3);
 }
 
-/*
- * 分段控件（收进托盘 / 直接退出）只有两格。
- * 凹槽与按钮的样式沿用 46-appearance.css 的 .appearance__segments /
- * .appearance__segment：同一个面板里的同一种控件，抄一份就等于给以后改样式留两处后果。
- * 这里只覆盖列数。
- */
-.system__segments {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+/* 系统区的开关行：白底卡片，和浅底的分区拉开一层 */
+.system .settings__field--check {
+  margin-bottom: var(--space-2);
+  border-color: color-mix(in srgb, var(--color-border) 82%, transparent);
+  background: var(--color-surface);
 }
 
-/*
- * 勾选框右边的「开关名 + 说明」要各自成行。
- *
- * .settings__label 与 .settings__hint 都是 inline span，直接排会连成一句
- * 「开机自启登录系统后自动启动，只到托盘…」——开关名和说明糊在一起，
- * 读者分不清哪个词是开关、哪句是解释（截图里最明显）。
- * 「外观」区的减少动效是同一种结构、同一个毛病，但那块的样式在 46-appearance.css，
- * 不归这条支线，改这里不能顺手把别人的面板一起改了。
- */
+.system .settings__field--check:hover {
+  border-color: var(--color-border-strong);
+}
+
+/* .settings__label / .settings__hint 都是 inline span：必须各自成行，
+   否则「开机自启登录系统后自动启动…」会连成一句，读不出哪句是开关名 */
 .system .settings__field--check > span {
   display: flex;
   flex-direction: column;
@@ -61,18 +49,74 @@
   margin: var(--space-2) 0 0;
 }
 
+/* ---------- 权限档位：三张等宽选项卡 ---------- */
+/* 横向三列能在点之前横向比较代价；窄窗回落到单列（见文件末尾） */
+.system .bot-tier {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.system .bot-tier__option {
+  padding: 11px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.system .bot-tier__option:hover {
+  border-color: var(--color-border-strong);
+  background: var(--color-hover);
+}
+
+.system .bot-tier__option:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+/* 选中必须盖过 hover（66-avatar-crop.css 里那条 hover 选择器权重相同，这里多一层 .system） */
+.system .bot-tier__option--active,
+.system .bot-tier__option--active:hover {
+  border-color: color-mix(in srgb, var(--brand-500) 55%, transparent);
+  background: color-mix(in srgb, var(--brand-500) 10%, var(--color-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 22%, transparent);
+}
+
+.system .bot-tier__label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.system .bot-tier__option--active .bot-tier__label {
+  color: var(--color-brand-solid);
+}
+
+/* 暗色下 brand-600 压不住深色底：选中档的标题换亮一档 */
+[data-theme="dark"] .system .bot-tier__option--active .bot-tier__label {
+  color: var(--brand-400);
+}
+
+.system .bot-tier__hint {
+  font-size: var(--text-xs);
+  line-height: 18px;
+  color: var(--color-text-secondary);
+}
+
 /* ---------- 数据（导出 / 导入） ---------- */
-/*
- * 单独一段并拉一条分隔线：上面是"应用怎么活着"，这里是"我的东西怎么拿走"。
- * 四个按钮横排会挤（中文标签都不短），所以允许换行而不是压缩字号。
- */
 .system__data {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   margin-top: var(--space-4);
   padding-top: var(--space-4);
-  border-top: 1px solid var(--color-border);
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
+}
+
+.system__data > .settings__label {
+  font-size: var(--text-sm);
+  font-weight: 650;
+  color: var(--color-text-primary);
 }
 
 .system__data-actions {
@@ -88,27 +132,12 @@
 }
 
 /* ---------- 块级注释（.note） ---------- */
-/*
- * .note：块级注释（解释一句话），不是状态行，也不是警告。
- *
- * 上一轮这一块有两套长相：权限区的说明是灰底 + 左侧竖线 + 6px 圆角，
- * 「完全」的警示是红底 + 8px 圆角。同一个面板里"解释一句"长成两样，
- * 用户每读一处都要重新判断"这段是提醒还是危险"。这里收敛成一套尺寸：
- * 灰底、圆角、--text-sm、上下留白；危险只换颜色，不改形状。
- *
- * 背景用 --color-raised 而不是 --color-hover：后者是"鼠标悬停"的语义，
- * 而且暗色下 n-800 是一块中灰，同一段文字压上去只有 7.1:1——技术上过线，
- * 但在一屏近黑的面板里它是最亮的一块，眼睛会先看到底而不是字。
- * --color-raised（暗色 #2a2320）把这段文字抬到 11.9:1，层级回到"注释"。
- *
- * 颜色全部走语义 token：浅色/深色下只换明度，写死一个 #hex 会立刻坏一套主题。
- *
- * .note--danger 也列进基础选择器：万一有人只写修饰符，方块也得是同一套几何。
- */
+/* .note：块级注释（解释一句话），不是状态行，也不是警告。
+   全站一套几何：灰底、10px 圆角、13/20；危险只换颜色，不改形状。 */
 .note,
 .note--danger {
   margin: 0;
-  padding: var(--space-2) var(--space-3);
+  padding: 10px 12px;
   border-radius: var(--radius-md);
   background: var(--color-raised);
   color: var(--color-text-secondary);
@@ -116,21 +145,18 @@
   line-height: 20px;
 }
 
-/*
- * 危险与解释不是一类消息，所以保留独立修饰符，不硬合并进 .note。
- * 但尺寸、圆角、内距全部继承 .note：同一块面板里的方块只有一套几何。
- */
 .note--danger {
   background: var(--color-bad-bg);
   color: var(--color-bad-fg);
 }
 
-/*
- * 来源行只占一行：默认态下它下面没有状态行占位，不为"可能出现的第二行"预留高度。
- * 文案是固定的短句；真遇到更长的语言/缩放，宁可省略号也不要换行把版心撑开。
- */
+/* 来源行只占一行：默认态下它下面没有状态行占位，不为"可能出现的第二行"预留高度 */
 .permission__source {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 760px) {
+  .system .bot-tier { grid-template-columns: minmax(0, 1fr); }
 }

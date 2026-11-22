@@ -6,52 +6,85 @@
 .avatar-picker {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: 16px;
 }
 
+/* 预览是一块"身份卡"：大头像 + 当前头像说明，和下面的选项区分开 */
 .avatar-picker__preview {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--brand-500) 8%, var(--color-surface)), var(--color-surface) 62%);
+  box-shadow: var(--shadow-card);
+}
+
+.avatar-picker__preview .bot-avatar {
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--brand-500) 12%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 18%, transparent),
+    0 3px 8px -2px rgb(30 20 15 / 18%);
 }
 
 .avatar-picker__summary {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
+}
+
+.avatar-picker__summary .settings__label {
+  color: var(--color-text-primary);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.02em;
+}
+
+.avatar-picker__summary .settings__hint {
+  line-height: 18px;
 }
 
 .avatar-picker__section {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 8px;
 }
 
 .avatar-picker__grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: var(--space-2);
+  gap: 8px;
 }
 
+/* 每个预设是一块可选的图块：hover 浮起、选中出品牌描边与右上角勾 */
 .avatar-picker__preset {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
-  padding: 4px 2px;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 4px 6px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
   color: var(--color-text-secondary);
   font: inherit;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-out-quint),
-    border-color var(--dur-fast) var(--ease-out-quint);
+  transition:
+    transform var(--dur-fast) var(--ease-out-quint),
+    background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
 }
 
 .avatar-picker__preset:hover {
-  background: var(--color-hover);
+  border-color: var(--color-border-strong);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-1px);
 }
 
 .avatar-picker__preset:focus-visible {
@@ -59,10 +92,29 @@
   outline-offset: 2px;
 }
 
-.avatar-picker__preset--active {
+.avatar-picker__preset--active,
+.avatar-picker__preset--active:hover {
   border-color: var(--color-brand-solid);
-  background: color-mix(in srgb, var(--brand-500) 14%, transparent);
+  background: color-mix(in srgb, var(--brand-500) 12%, var(--color-surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 14%, transparent);
   color: var(--color-brand-solid);
+}
+
+.avatar-picker__preset--active::after {
+  content: "✓";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-full);
+  background: var(--color-brand-solid);
+  color: var(--n-0);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .avatar-picker__preset-icon {
@@ -80,8 +132,8 @@
 .avatar-picker__preset-label {
   max-width: 100%;
   overflow: hidden;
-  font-size: 10px;
-  line-height: 14px;
+  font-size: var(--text-2xs);
+  line-height: 15px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -90,3 +142,60 @@
   align-self: flex-start;
 }
 
+.avatar-picker__upload::before {
+  content: "+";
+  font-size: var(--text-md);
+  font-weight: 500;
+  line-height: 1;
+}
+
+/* ---------- emoji 兜底（与预设同一套选择语言） ---------- */
+.bot-emoji {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bot-emoji__option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: var(--text-md);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    transform var(--dur-fast) var(--ease-out-quint),
+    background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
+}
+
+.bot-emoji__option:hover {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-1px);
+}
+
+.bot-emoji__option:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.bot-emoji__option--active {
+  border-color: var(--color-brand-solid);
+  background: color-mix(in srgb, var(--brand-500) 12%, var(--color-surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 14%, transparent);
+}
+
+/* 窄窗：预设从 6 列退到 4 列，图块不挤成一条线 */
+@media (max-width: 560px) {
+  .avatar-picker__grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

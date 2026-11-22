@@ -20,10 +20,10 @@ import { contrastRatio } from "../../../lib/contrast.js";
 
 const LIGHT_RAISED = "#f2eeeb";
 const DARK_RAISED = "#2a2320";
-const LIGHT_PRIMARY = "#4e4642";
-const DARK_PRIMARY = "#f2eeeb";
+const LIGHT_PRIMARY = "#241f1c";
+const DARK_PRIMARY = "#f4efeb";
 const LIGHT_TERTIARY = "#706762";
-const DARK_TERTIARY = "#d7cfcb";
+const DARK_TERTIARY = "#9c928a";
 
 const GROUP_CSS = fileURLToPath(new URL("../../../styles/84-group.css", import.meta.url));
 const TOKENS_CSS = fileURLToPath(new URL("../../../styles/00-tokens.css", import.meta.url));
@@ -77,10 +77,10 @@ describe("群聊摘要块配色", () => {
     expect(stale).toContain("font-size: var(--text-xs);");
     expect(stale).toContain("font-weight: 600;");
 
-    // 标题是次级标题档位：13px 半粗
+    // 标题是次级标题档位：13px 半粗（v2 字重档 650）
     const title = rule(groupCss, ".group-summary__title");
     expect(title).toContain("font-size: var(--text-sm);");
-    expect(title).toContain("font-weight: 600;");
+    expect(title).toContain("font-weight: 650;");
 
     // 上面那组十六进制值必须仍对应这两套主题的 token 映射
     expect(tokensCss).toContain("--n-200: #f2eeeb;");
@@ -89,9 +89,9 @@ describe("群聊摘要块配色", () => {
     expect(tokensCss).toContain("--n-800: #4e4642;");
     expect(tokensCss).toContain("--color-raised: var(--n-200);");
     expect(tokensCss).toContain("--color-raised: #2a2320;");
-    expect(tokensCss).toContain("--color-text-primary: var(--n-800);");
-    expect(tokensCss).toContain("--color-text-primary: var(--n-200);");
-    expect(tokensCss).toContain("--color-text-tertiary: var(--n-700);");
-    expect(tokensCss).toContain("--color-text-tertiary: var(--n-400);");
+    expect(tokensCss).toContain("--color-text-primary: #241f1c;");
+    expect(tokensCss).toContain("--color-text-primary: #f4efeb;");
+    expect(tokensCss).toContain("--color-text-tertiary: #706762;");
+    expect(tokensCss).toContain("--color-text-tertiary: #9c928a;");
   });
 });

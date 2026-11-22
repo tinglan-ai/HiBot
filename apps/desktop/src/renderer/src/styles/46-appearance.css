@@ -1,53 +1,46 @@
 /* 46-appearance.css —— 外观设置（主题模式分段控件 + 主题色色板）
-   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。
+   ------------------------------------------------------------
+   外观区是 Preferences 里最"产品化"的一屏：左侧标签、右侧控件，分段控件像
+   桌面应用的单选开关，色板像一条调色盘。颜色全部走语义 token，亮暗两套只换明度。 */
 
-   颜色只用语义 token，不写死：整套外观在浅色/深色下都靠 00-tokens.css 的映射换，
-   这里不出现任何 #hex —— 一旦出现，暗色主题就会立刻坏。 */
-
-/* ---------- 外观区 ---------- */
-/* 独立一段：上面是网关表单，这里换主题，跟"配模型"不是一回事，所以拉一条分隔线 */
-.appearance {
-  margin-top: var(--space-4);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-border);
-}
-
+/* 调色板图标（和 45-settings 的分区标题同一套线性图标） */
 .appearance__title {
-  margin: 0 0 var(--space-1);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--color-text-primary);
+  --section-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 2.4c-3.1 0-5.6 2.5-5.6 5.6s2.5 5.6 5.6 5.6c.9 0 1.5-.6 1.5-1.3 0-.4-.2-.7-.4-1-.2-.3-.3-.6-.3-.9 0-.7.6-1.2 1.3-1.2h1.3c1.2 0 2.2-.9 2.2-2.1 0-2.7-2.5-4.7-5.6-4.7Z'/%3E%3Ccircle cx='5.4' cy='7.2' r='.65' fill='black' stroke='none'/%3E%3Ccircle cx='7.2' cy='4.9' r='.65' fill='black' stroke='none'/%3E%3Ccircle cx='10.2' cy='5.3' r='.65' fill='black' stroke='none'/%3E%3C/svg%3E");
 }
 
+/* 标签在左、控件在右：这是 Preferences，不是一列堆叠的表单 */
 .appearance__group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
   margin-bottom: var(--space-3);
 }
 
 .appearance__label {
-  font-size: var(--text-xs);
   color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 18px;
 }
 
 /*
  * 分段控件：一个凹槽 + 三个等宽格。
- * 凹槽用 --color-hover（浅色 n-200 / 暗色 n-800），选中格盖上 --color-surface，
- * 于是"选中的那块是凸出来的"，两种主题下都读得出来，不用另挑颜色。
+ * 凹槽比卡片深一档，选中格浮回 --color-surface 并带一层轻投影；
+ * 暗色下选中格改用 --color-raised，才不会比凹槽更暗。
  */
 .appearance__segments {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--color-border);
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 82%, transparent);
   border-radius: var(--radius-md);
-  background: var(--color-hover);
+  background: color-mix(in srgb, var(--color-text-primary) 5%, var(--color-surface-2));
 }
 
 .appearance__segment {
-  height: 30px;
+  height: 32px;
   padding: 0 var(--space-2);
   border: none;
   border-radius: var(--radius-sm);
@@ -55,26 +48,33 @@
   color: var(--color-text-secondary);
   font: inherit;
   font-size: var(--text-xs);
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-out-quint),
-    color var(--dur-fast) var(--ease-out-quint);
+  transition:
+    background var(--dur-fast) var(--ease-out-quint),
+    color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
 }
 
-.appearance__segment:hover:not([aria-pressed="true"]) {
+.appearance__segment:hover:not([aria-pressed="true"]):not(:disabled) {
   color: var(--color-text-primary);
+  background: color-mix(in srgb, var(--color-surface) 60%, transparent);
 }
 
-/*
- * 选中态：底色 + 字重 + 阴影，三样一起变。
- * 只靠颜色区分的话，在色弱/低对比屏幕上看不出选的是哪个。
- */
+/* 选中态：底色 + 字重 + 阴影，三样一起变；只靠颜色区分的分段控件在色弱下等于没有 */
 .appearance__segment[aria-pressed="true"] {
   background: var(--color-surface);
   color: var(--color-text-primary);
   font-weight: 600;
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--n-1000) 14%, transparent);
+  box-shadow: var(--shadow-card);
 }
+
+[data-theme="dark"] .appearance__segment[aria-pressed="true"] {
+  background: var(--color-raised);
+}
+
+.appearance__segment:disabled { opacity: 0.5; cursor: default; }
 
 .appearance__segment:focus-visible {
   outline: 2px solid var(--color-focus-ring);
@@ -83,17 +83,22 @@
 }
 
 /* ---------- 主题色色板 ---------- */
-/* 色块之间留出 gap：选中环画在色块外面，内边距不够会互相压住 */
+/* 色块装进一条白色浅槽：色块有地方"落"，也不会把卡片底色当成色块的一部分 */
 .appearance__accents {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
-  padding: 3px;
+  align-items: center;
+  justify-self: start;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 82%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
 }
 
 .accent-swatch {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: none;
   border-radius: var(--radius-full);
@@ -102,7 +107,8 @@
   cursor: pointer;
   /* 一圈内描边：浅色块（比如琥珀）在浅底上不至于边缘糊掉 */
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--n-1000) 14%, transparent);
-  transition: transform var(--dur-fast) var(--ease-out-quint),
+  transition:
+    transform var(--dur-fast) var(--ease-out-quint),
     box-shadow var(--dur-fast) var(--ease-out-quint);
 }
 
@@ -113,7 +119,7 @@
 
 .accent-swatch:hover {
   /* 只动 transform：改宽高会触发相邻色块重排 */
-  transform: scale(1.08);
+  transform: scale(1.1);
 }
 
 /*
@@ -121,7 +127,10 @@
  * 环是形状上的差异，不依赖颜色；aria-pressed 给读屏。
  */
 .accent-swatch[aria-pressed="true"] {
-  box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 3.5px var(--color-focus-ring);
+  box-shadow:
+    0 0 0 2px var(--color-surface),
+    0 0 0 4px var(--color-focus-ring),
+    inset 0 0 0 1px color-mix(in srgb, var(--n-1000) 14%, transparent);
 }
 
 .accent-swatch:focus-visible {
@@ -129,7 +138,21 @@
   outline-offset: 3px;
 }
 
-/* 动效偏好在这里也是最后一个字段：不再需要额外留白 */
+/* 动效开关是外观区的最后一行：和白底复选行同一套材质 */
 .appearance .settings__field--check {
-  margin-bottom: 0;
+  margin: 2px 0 0;
+  border-color: color-mix(in srgb, var(--color-border) 82%, transparent);
+  background: var(--color-surface);
+}
+
+.appearance .settings__field--check:hover {
+  border-color: var(--color-border-strong);
+}
+
+/* 窄窗：标签换成上方一行，控件占满整行；不横向硬挤 */
+@media (max-width: 760px) {
+  .appearance__group {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
 }

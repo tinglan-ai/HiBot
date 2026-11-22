@@ -2486,12 +2486,37 @@ export function App(): React.JSX.Element {
                       titleClassName="empty__title"
                     />
                   ) : (
-                    <EmptyState
-                      title={`跟「${currentAgent?.name ?? "HiBot"}」说点什么`}
-                      hint="我可以读写文件、执行命令，动你电脑上的东西前会先问你。"
-                      testId="chat-empty"
-                      titleClassName="empty__title"
-                    />
+                    <>
+                      <EmptyState
+                        title={`跟「${currentAgent?.name ?? "HiBot"}」说点什么`}
+                        hint="我可以读写文件、执行命令，动你电脑上的东西前会先问你。"
+                        testId="chat-empty"
+                        titleClassName="empty__title"
+                      />
+                      {/*
+                        三个真实可点的起手式：空态最怕只剩一句话。
+                        点击只把话填进输入框、不自动发送——用户还能改，决定权仍在手里。
+                      */}
+                      <div className="empty__suggestions">
+                        {[
+                          "整理这周的销售数据，按地区拆开",
+                          "读一下这个项目的说明，告诉我它能做什么",
+                          "帮我写一封给客户的英文回复",
+                        ].map((prompt) => (
+                          <button
+                            key={prompt}
+                            type="button"
+                            className="empty__suggestion"
+                            onClick={() => {
+                              setDraft(prompt);
+                              requestAnimationFrame(() => inputRef.current?.focus());
+                            }}
+                          >
+                            {prompt}
+                          </button>
+                        ))}
+                      </div>
+                    </>
                   )}
                 </div>
               ) : (

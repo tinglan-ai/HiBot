@@ -1,11 +1,10 @@
-/* 70-approvals.css —— 「需要你」面板
-   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
-   改顺序等于改动级联优先级，别随意调。 */
+/* 70-approvals.css —— 「需要你」面板（v2：分区 + 卡片行）
+   顺序在 styles.css 的 @import 列表里固定，改顺序等于改动级联优先级，别随意调。 */
 
 /* ---------- 「需要你」面板（跨会话待审批 + 已记住的授权） ---------- */
-/* 待审批卡带参数预览与三个按钮，520px 会把按钮挤成两行 */
+/* 待审批卡带参数预览与三个按钮；620px 让筛选行和卡片头都有呼吸空间 */
 .settings__panel--approvals {
-  max-width: 560px;
+  max-width: 620px;
 }
 
 /* 顶栏按钮与数字徽标：徽标要"贴着"按钮右上角，所以按钮自己开定位 */
@@ -40,103 +39,147 @@
   box-sizing: border-box;
 }
 
+/* 分区标题：小标签 + 上方的分隔线，让"待办 / 已记住的授权"是两块，而不是一条长列表 */
 .panel__section {
-  margin: var(--space-4) 0 var(--space-2);
-  font-size: var(--text-xs);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-6) 0 var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 82%, transparent);
+  font-size: var(--text-2xs);
   font-weight: 600;
   color: var(--color-text-tertiary);
-  text-transform: none;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .panel__empty {
-  margin: var(--space-2) 0 0;
+  margin: 0 0 var(--space-2);
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
+  line-height: 18px;
 }
 
 .panel__list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.pending {
-  padding: var(--space-3);
-  border: 1px solid var(--color-warn-line);
-  border-radius: var(--radius-md);
-  background: var(--color-warn-bg);
+/*
+ * 待办卡：白底卡片，琥珀色只留在卡头与状态胶囊上，不整卡铺色。
+ *
+ * 选择器必须带上审批面板：30-chat.css 里 .pending 是"待发消息队列"的容器，
+ * 同名不同义。不限定范围的话，这里会把聊天里的待发消息也画成审批卡。
+ */
+.settings__panel--approvals .pending {
+  width: auto;
+  max-height: none;
+  margin: 0;
+  overflow: visible;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  transition:
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
+}
+
+.settings__panel--approvals .pending:hover {
+  border-color: color-mix(in srgb, var(--color-border-strong) 42%, var(--color-border));
+  box-shadow: var(--shadow-float);
 }
 
 .grant {
-  padding: var(--space-3);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 12px 14px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
+  transition: background var(--dur-fast) var(--ease-out-quint);
 }
+
+.grant:hover { background: var(--color-surface-2); }
 
 .grant__head {
   display: flex;
+  flex: 1 1 100%;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-2);
 }
 
 .grant__tool {
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--color-text-primary);
 }
 
 .grant__scope {
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   color: var(--color-text-secondary);
 }
 
 .grant__expiry {
   margin-left: auto;
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 
 .grant__desc {
-  margin: var(--space-1) 0 var(--space-2);
+  flex: 1 1 220px;
+  min-width: 0;
+  margin: 0;
   font-size: var(--text-xs);
+  line-height: 18px;
   color: var(--color-text-secondary);
   word-break: break-all;
 }
 
+.grant > .btn { margin-left: auto; }
+
 /* ---------- 待办行 ---------- */
 /*
  * 高风险待办行的左红条，和会话里那张审批卡同一档（3px、--color-bad-fg）。
- *
- * 为什么画在行上而不是卡片上：卡片嵌进待办时用的是 .approval--embedded，
- * 它把边框整个清零（外框由 .pending 提供）。不补这一条，待办列表里
- * 红色影响面块和普通行看着一样"平"，"这行是删东西的"就只剩颜色在说话。
+ * 卡片嵌进待办时用的是 .approval--embedded，它把边框整个清零（外框由 .pending 提供）。
  */
-.pending--high {
+.settings__panel--approvals .pending--high {
   border-left: 3px solid var(--color-bad-fg);
 }
 
 /* ---------- 合并卡（连着的同类审批） ---------- */
-/*
- * 合并卡嵌在 .pending 行里（复用 .approval--embedded），所以这里只管内部排版。
- * 标题、影响面、按钮全部沿用单张卡的样子：合并改变的是"点几次"，
- * 不改变"这张卡长什么样、说了什么"，用户不用为它再学一遍。
- */
 .approval-stack__items {
-  margin-top: var(--space-2);
+  margin-top: var(--space-3);
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
   font-size: var(--text-xs);
 }
 
 .approval-stack__items summary {
   cursor: pointer;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
+  font-weight: 600;
 }
 
-.approval-stack__items summary:hover { color: var(--color-text-secondary); }
+.approval-stack__items summary:hover { color: var(--color-text-primary); }
 
 .approval-stack__items summary:focus-visible {
   outline: 2px solid var(--color-focus-ring);
@@ -149,27 +192,24 @@
   list-style: none;
 }
 
-/*
- * 一行一条，行间用虚线分开，而不是三条各自一张卡：
- * 它们本来就是"同一次答复"里的三条，画成三张卡又回到了"数卡片"。
- */
+/* 一行一条，行间用实线分开（规范禁止虚线边框） */
 .approval-stack__row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) 0;
-  border-top: 1px dashed var(--color-border);
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
 }
 
 /* 路径要能原样核对：等宽字体 + 允许换行，长路径不撑破面板 */
 .approval-stack__path {
   flex: 1 1 220px;
   min-width: 0;
-  padding: 2px 6px;
+  padding: 4px 8px;
   border-radius: var(--radius-sm);
-  background: var(--card-inset-bg);
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  background: var(--color-surface);
+  font-family: var(--font-mono);
   color: var(--color-text-primary);
   word-break: break-all;
 }
@@ -185,4 +225,35 @@
   margin: var(--space-2) 0 0;
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
+}
+/* ---------- 本任务四个面板共用的空态排版 ---------- */
+/*
+ * 90-onboarding.css 里的基线是 14/600：放在 620px 的弹层中央会缩成一句小字。
+ * 这里只改带面板前缀的选择器，不碰其他面板的空态。
+ */
+.settings__panel--approvals .feedback--empty,
+.settings__panel--jobs .feedback--empty,
+.settings__panel--sessions .feedback--empty,
+.settings__panel--archived .feedback--empty {
+  padding: var(--space-8) var(--space-6);
+}
+
+.settings__panel--approvals .feedback--empty .feedback__title,
+.settings__panel--jobs .feedback--empty .feedback__title,
+.settings__panel--sessions .feedback--empty .feedback__title,
+.settings__panel--archived .feedback--empty .feedback__title {
+  font-family: var(--font-display);
+  font-size: var(--text-md);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.settings__panel--approvals .feedback--empty .feedback__hint,
+.settings__panel--jobs .feedback--empty .feedback__hint,
+.settings__panel--sessions .feedback--empty .feedback__hint,
+.settings__panel--archived .feedback--empty .feedback__hint {
+  max-width: 420px;
+  margin: 0 auto;
+  font-size: var(--text-xs);
+  line-height: 19px;
 }

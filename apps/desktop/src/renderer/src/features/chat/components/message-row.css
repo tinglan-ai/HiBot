@@ -1,183 +1,139 @@
-/* message-row.css —— 单条消息内部：日期分隔、头像列、署名行、正文/气泡、悬停操作、折叠、流式光标
-   行与行之间的间距（含"紧排/松排"的数值）不在这里：它做在行盒子的 padding 上，
-   和 .msg 一起留在 30-chat.css。"间距做进 borderBox"的理由见那个文件的 .msg 注释。 */
+/* message-row.css —— 单条消息（v2：用户实色气泡、Bot 文档流、克制的元信息） */
 
-/* ---------- 角色区分 ---------- */
-/* 一行是 grid：左列头像、右列正文。默认单列，Bot 行在下面把左列打开 */
 .msg {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
 }
 
-/*
- * Bot 回复走文档流：左列 28px 放头像，正文自己占满整行。
- * 不做成气泡，是因为长回复套进气泡后左右各让出两层内边距，一屏能读的字少了两成。
- */
+/* Bot：32px 头像列 + 文档流正文（长回复不套气泡，阅读宽度最大） */
 .msg--bot {
-  grid-template-columns: 28px minmax(0, 1fr);
-  column-gap: var(--space-3);
+  grid-template-columns: 32px minmax(0, 1fr);
+  column-gap: 12px;
 }
 
-.msg--system {
-  justify-items: center;
-}
+.msg--system { justify-items: center; }
 
 .msg__system {
-  padding: 0 var(--space-4);
-  font-size: var(--text-xs);
-  line-height: 20px;
+  padding: 0 16px;
   color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  line-height: 20px;
   text-align: center;
 }
 
-/* ---------- 日期分隔 ---------- */
-/*
- * 挂在一行的盒子里（不是独立的一行）：虚拟滚动按"测到的一行高度"推进，
- * 独立成行就要在模型里多认一种行；放进行盒子，高度被一起量到，滚动模型不用改。
- * grid-column: 1 / -1 让它横跨整行——Bot 行的第一列是 28px 头像列，不跨过去会窄一截。
- */
+/* 日期分隔 */
 .msg__day {
   display: flex;
   grid-column: 1 / -1;
   align-items: center;
-  gap: var(--space-3);
-  margin-bottom: var(--space-2);
+  gap: 12px;
+  margin-bottom: 8px;
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
 }
 
-/* 两侧细线：用它标记"这是新的一天"，比只给小字换色更清楚（颜色不能是唯一信息载体） */
 .msg__day::before,
 .msg__day::after {
   content: "";
   flex: 1 1 auto;
   height: 1px;
-  background: var(--color-border);
+  background: color-mix(in srgb, var(--color-border) 75%, transparent);
 }
 
-/* 数字等宽：一串日期竖着扫下来不会左右摇 */
-.msg__day-text {
-  font-variant-numeric: tabular-nums;
-}
+.msg__day-text { font-variant-numeric: tabular-nums; }
 
 .msg__avatar {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  /* 顶边对齐名字那一行，不与正文垂直居中：长回复居中后头像会飘到看不见的地方 */
-  padding-top: 2px;
+  padding-top: 1px;
+}
+
+/* 头像：圆形 + 柔和描边，去掉 emoji 直接贴在背景上的廉价感 */
+.msg__avatar img,
+.msg__avatar > * {
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-border) 80%, transparent);
 }
 
 .msg__content {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: 4px;
   min-width: 0;
 }
 
-/* 用户消息是"我说的"：右对齐、没有头像列，和左侧的文档流一眼分得开 */
-.msg--user .msg__content {
-  align-items: flex-end;
-}
+.msg--user .msg__content { align-items: flex-end; }
 
 .msg__head {
   display: flex;
-  /*
-   * 委派标签是后加的一枚按钮：窄窗口里"名字 + 标签 + 时间"一行放不下时，
-   * 允许换行，而不是把名字压成省略号或把时间挤出可视区。
-   */
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: 8px;
   width: 100%;
   min-height: 20px;
 }
 
 .msg--user .msg__head {
+  width: auto;
+  max-width: 100%;
+  align-self: flex-end;
   justify-content: flex-end;
 }
 
 .msg__role {
   min-width: 0;
   overflow: hidden;
-  font-size: var(--text-xs);
-  /* 加粗而不是换色：两种主题下都不用赌哪一个品牌色刚好够对比度 */
-  font-weight: 600;
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* 数字等宽：一列时间上下对齐，扫一眼就能看出间隔多久 */
 .msg__time {
   flex: 0 0 auto;
-  font-size: var(--text-xs);
   color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- 连发（同一作者紧排） ---------- */
-/*
- * 一条连发行的署名行里只剩时间，所以默认不显形，悬停或聚焦时才出现。
- *
- * 用 opacity 而不是 display:none / visibility：
- * - 时间必须留在无障碍树里（读屏用户靠它知道"这句是几点说的"），display:none 会把它摘掉；
- * - 更重要的是不能改变布局：这一行的高度是虚拟滚动量出来的，悬停时把它撑高一点都不行，
- *   否则鼠标一扫过消息列表，行高就变、窗口跟着重算，画面会自己跳。
- */
+/* 连发：时间只在悬停时出现（保持不变，虚拟滚动依赖行高稳定） */
 .msg--cont .msg__time {
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-out-quint);
 }
 
 .msg--cont:hover .msg__time,
-.msg--cont:focus-within .msg__time {
-  opacity: 1;
-}
+.msg--cont:focus-within .msg__time { opacity: 1; }
 
-/* ---------- 委派标记 ---------- */
-/*
- * 「由 X 委派」：一枚低调的胶囊，靠 --color-raised 与正文区分开。
- *
- * 它不能像复制按钮那样悬停才出现：这条消息"不是 Bot 主动说的"是理解上下文的前提，
- * 必须一直可见、读屏也一直读得到。字号用 --text-xs，和名字/时间同一层级。
- */
+/* 委派标记 */
 .msg__delegation {
   display: inline-block;
   max-width: 100%;
-  padding: 1px var(--space-2);
+  padding: 1px 8px;
   overflow: hidden;
-  border: 1px solid var(--color-border);
+  border: 1px solid color-mix(in srgb, var(--brand-500) 22%, transparent);
   border-radius: var(--radius-full);
-  background: var(--color-raised);
-  color: var(--color-text-secondary);
+  background: color-mix(in srgb, var(--brand-500) 7%, transparent);
+  color: var(--color-brand-solid);
   font: inherit;
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
 }
 
-.msg__delegation:hover {
-  background: var(--color-hover);
-}
+.msg__delegation:hover { background: color-mix(in srgb, var(--brand-500) 13%, transparent); }
 
-.msg__delegation:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 1px;
-}
+.msg__delegation:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
 
-/*
- * 理由摘录：和正文分开、但不抢正文的注意力。
- * 左边一条细线表示"这段是转述来的"，比整块彩色更容易跟正文区分，
- * 也不用赌暗色下某个浅色底和文字的对比度。
- */
 .msg__delegation-reason {
   max-width: 100%;
   margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border-left: 2px solid var(--color-border);
+  padding: 8px 12px;
+  border-left: 2px solid color-mix(in srgb, var(--brand-500) 32%, transparent);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--color-raised);
   color: var(--color-text-secondary);
@@ -187,132 +143,84 @@
   overflow-wrap: anywhere;
 }
 
-/* ---------- 悬停操作 ---------- */
-/*
- * 复制按钮常驻布局、只用 opacity 显隐：
- * 用 display:none 会让它从 Tab 顺序里消失（键盘用户永远够不到），
- * 用"隐藏时才占位"的写法又会让鼠标一移入就把正文挤动一下。
- */
+/* 悬停复制 */
 .msg__copy {
   margin-left: auto;
-  padding: 1px var(--space-2);
+  padding: 2px 8px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
-  color: var(--color-text-secondary);
+  color: var(--color-text-tertiary);
   font: inherit;
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   line-height: 16px;
   cursor: pointer;
   opacity: 0;
-  /* 看不见的时候也不吃点击：否则点到行尾空白会莫名触发一次复制 */
   pointer-events: none;
   transition: opacity var(--dur-fast) var(--ease-out-quint);
 }
 
 .msg:hover .msg__copy,
-.msg:focus-within .msg__copy {
-  opacity: 1;
-  pointer-events: auto;
-}
+.msg:focus-within .msg__copy { opacity: 1; pointer-events: auto; }
 
-.msg__copy:hover {
-  background: var(--color-hover);
-}
+.msg__copy:hover { background: var(--color-hover); color: var(--color-text-primary); }
+.msg__copy:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
 
-.msg__copy:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 1px;
-}
+/* 正文 */
+.msg__body { min-width: 0; max-width: 100%; }
 
-.msg--user .msg__copy {
-  margin-left: var(--space-1);
-}
-
-/* ---------- 正文 ---------- */
-.msg__body {
-  min-width: 0;
-  max-width: 100%;
-}
-
-/* 用户消息才是一枚气泡：淡品牌底由 --brand-500 混出来，暗色主题自动跟着变 */
+/* 用户消息：品牌实色气泡，白字。这是整屏唯一的实色面，视线一眼能找到自己说的话 */
 .msg--user .msg__body {
-  max-width: min(720px, 100%);
-  padding: var(--space-3) var(--space-4);
-  /* 只收窄右下角，视觉上指向"这句是我发的" */
-  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl);
-  background: color-mix(in srgb, var(--brand-500) 9%, var(--color-surface));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 14%, transparent);
+  max-width: min(620px, 78%);
+  padding: 10px 15px;
+  border-radius: 18px 18px 6px 18px;
+  background: var(--color-user-bubble);
+  color: var(--color-user-bubble-text);
+  box-shadow: 0 4px 14px -8px rgb(24 16 12 / 35%);
 }
 
 .msg__text {
-  font-size: var(--text-base);
-  line-height: 24px;
   color: var(--color-text-primary);
+  font-size: 14.5px;
+  line-height: 24px;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
-/*
- * 纯文本阶段的换行要留着：markdown 落地前正文就是一个文本节点，不留 pre-wrap 会把
- * 多行回答压成一行。落地后根元素里是 <p>/<ul>/<pre> 这些块，块之间的排版归
- * 32-markdown.css 管（它在本文件之后加载），这里就不再往它们的行内空白里伸手。
- */
-.msg__text:not(:has(> *)) {
-  white-space: pre-wrap;
-}
+.msg--user .msg__text { color: var(--color-user-bubble-text); }
+
+.msg__text:not(:has(> *)) { white-space: pre-wrap; }
+
+.msg--user .msg__text a { color: #fff; text-decoration: underline; }
 
 .msg__reasoning {
   max-width: 100%;
-  padding-left: var(--space-3);
-  /* 用语义边框色而不是 --n-300：色阶不随主题翻转，暗色下那条会变成一条刺眼的亮线 */
-  border-left: 2px solid var(--color-border);
+  padding-left: 12px;
+  border-left: 2px solid color-mix(in srgb, var(--color-border) 90%, transparent);
+  color: var(--color-text-tertiary);
   font-size: var(--text-xs);
   line-height: 20px;
-  color: var(--color-text-tertiary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* ---------- 长回复折叠 ---------- */
-/*
- * 纯文字按钮：长回复里再冒出一个实心块按钮，比正文本身还抢眼。
- * 品牌色在暗色下换成更亮的一档（brand-600 在近黑底上读不清）。
- */
+/* 长回复折叠 */
 .msg__fold {
   align-self: flex-start;
   padding: 0;
   border: none;
   background: none;
-  color: var(--brand-600);
+  color: var(--color-brand-solid);
   font: inherit;
   font-size: var(--text-sm);
   cursor: pointer;
 }
 
-.msg--user .msg__fold {
-  align-self: flex-end;
-}
+.msg--user .msg__fold { align-self: flex-end; color: #fff; }
+.msg__fold:hover { text-decoration: underline; }
+.msg__fold:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 
-.msg__fold:hover {
-  text-decoration: underline;
-}
-
-.msg__fold:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 2px;
-}
-
-[data-theme="dark"] .msg__fold {
-  color: var(--brand-400);
-}
-
-/* ---------- 流式光标 ---------- */
-/*
- * 一颗呼吸的圆点，替掉原来的闪烁竖条。
- * 只动 opacity/transform：动 width/height 会让流式那一行每帧都重排，
- * 虚拟滚动正挂在它的高度上，跟着一起抖。
- */
+/* 流式光标 */
 .caret {
   width: 6px;
   height: 6px;
@@ -326,3 +234,6 @@
   0%, 100% { opacity: 0.35; transform: scale(0.75); }
   50% { opacity: 1; transform: scale(1); }
 }
+
+/* 用户气泡悬停时复制按钮也要在白底之外可见：它在 head 行，不受影响 */
+.msg--user .msg__copy { border-color: var(--color-border); }

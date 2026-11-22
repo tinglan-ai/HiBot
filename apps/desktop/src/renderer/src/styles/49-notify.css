@@ -1,21 +1,26 @@
 /* 49-notify.css —— 设置里的「通知」区（免打扰、上限）
-   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。
+   ------------------------------------------------------------
+   分区外壳、开关行都复用 45/47 的统一材质，这里只补两件事：
+   通知图标，以及「现在会怎样」这条结论行。颜色全部走语义 token。 */
 
-   颜色全部走语义 token（--color-raised / --color-text-secondary）：这一段在浅色/深色下
-   都要读得出来，写死一个 #hex 会立刻坏一套主题。段落标题、分组、勾选框行都复用
-   47-system.css 的 .system 那一套——同一个面板里同一种结构，抄一份就是给以后改样式留两处。 */
+.system[data-testid="settings-notify"] .system__title {
+  --section-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 2.6a3.7 3.7 0 0 0-3.7 3.7c0 2.4-.8 3.2-1.3 3.8h10c-.5-.6-1.3-1.4-1.3-3.8A3.7 3.7 0 0 0 8 2.6Z'/%3E%3Cpath d='M6.6 12.4a1.5 1.5 0 0 0 2.8 0'/%3E%3C/svg%3E");
+}
 
 /*
  * 「现在会怎样」这一行。
  *
- * 给一块淡底而不是只加一行灰字：两个勾选框摆在一起时，用户真正想知道的是结论，
- * 结论需要在视觉上离开"可点的控件"那一列，否则会被当成又一个说明文字划过去。
+ * 两个勾选框摆在一起时，用户真正想知道的是结论；给一块白底 + 左侧品牌条，
+ * 让它离开"可点的控件"那一列，而不是又一行会被划过去的说明文字。
  */
 .notify__now {
   margin: 0 0 var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
-  background: var(--color-raised);
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 82%, transparent);
+  border-left: 3px solid var(--color-brand-solid);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  line-height: 18px;
 }

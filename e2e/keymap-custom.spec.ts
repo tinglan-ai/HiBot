@@ -89,8 +89,14 @@ test("把「打开设置」改成 Alt+,：旧键立刻失灵、新键生效，�
       await win.locator("[data-testid=keymap-edit-open-settings]").click();
       const recording = win.locator("[data-testid=keymap-recording-open-settings]");
       await expect(recording).toBeVisible({ timeout: 10_000 });
-      // 录制中的提示是虚线框：它表示"正在等你按"，不是一个已经成立的键帽
-      expect(await recording.evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe("dashed");
+      // 录制中的提示是实线品牌描边 + role=status：它表示"正在等你按"，不是一个已经成立的键帽。
+      // UI v2 起不再用虚线（虚线在商业界面里读起来像未完成的占位）。
+      const recordingSkin = await recording.evaluate((el) => ({
+        border: getComputedStyle(el).borderTopStyle,
+        role: el.getAttribute("role"),
+      }));
+      expect(recordingSkin.border).toBe("solid");
+      expect(recordingSkin.role).toBe("status");
 
       // 真的按一遍（不是填输入框）：Alt+,
       await win.keyboard.press("Alt+Comma");

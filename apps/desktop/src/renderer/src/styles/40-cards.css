@@ -1,6 +1,5 @@
-/* 40-cards.css —— 工具卡与审批卡
-   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
-   改顺序等于改动级联优先级，别随意调。 */
+/* 40-cards.css —— 工具卡与审批卡（v2：有层次的卡片，而不是裸列表）
+   顺序在 styles.css 的 @import 列表里固定，改顺序等于改动级联优先级，别随意调。 */
 
 /* ---------- 工具卡与审批卡 ---------- */
 :root {
@@ -27,15 +26,16 @@
 
 /* ---------- 工具卡 ---------- */
 /*
- * 12px 圆角 + 1px 边 + 无阴影：它嵌在消息流里，卡片自己先"安静"下来，
- * 让状态胶囊的颜色成为唯一的注意力入口。
+ * 消息流里的卡：卡头（图标 + 动作 + 状态胶囊）→ 可选参数块 → 输出预览块。
+ * 阴影只给一层极轻的 --shadow-card，让卡片从页面底上浮起来，但不和正文抢注意力。
  */
 .tool {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-3);
   margin: var(--space-2) 0;
+  box-shadow: var(--shadow-card);
   font-size: var(--text-xs);
 }
 
@@ -46,11 +46,20 @@
   min-width: 0;
 }
 
+/* 图标放进 26px 的浅底方块：它给"这是什么动作"一个视觉锚点 */
 .tool__icon {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
-  color: var(--color-text-tertiary);
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
 }
+
+.tool__icon svg { width: 15px; height: 15px; }
 
 /* 动作 + 目标一行读完；目标太长就截断，完整值留在 title 里 */
 .tool__title {
@@ -59,12 +68,15 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 .tool__target {
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--color-text-secondary);
 }
 
 /* 状态胶囊：四态四色。文字始终在——颜色不是唯一的信息载体 */
@@ -72,10 +84,13 @@
   position: relative;
   flex: 0 0 auto;
   overflow: hidden;
-  padding: 1px 8px;
+  padding: 2px 8px;
   border-radius: var(--radius-full);
-  background: var(--color-hover);
+  background: var(--color-surface-2);
   color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 16px;
   white-space: nowrap;
 }
 
@@ -90,7 +105,6 @@
 
 /*
  * 运行中：一道微光扫过胶囊，不用 spinner。
- * 转圈在"等一个不出声的进程"这件事上会被读成"卡住重试"；微光只表示"还在跑"。
  * 只动 transform：长对话里几十张卡可能同时动，动 background-position 会一直重绘整条消息。
  */
 .tool--running .tool__status::after {
@@ -119,6 +133,7 @@
 .tool__args summary {
   cursor: pointer;
   color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
 }
 
 .tool__args summary:hover { color: var(--color-text-secondary); }
@@ -129,26 +144,28 @@
 }
 
 .tool__name {
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .tool__args pre {
   margin: var(--space-1) 0 0;
-  padding: var(--space-2);
+  padding: 10px 12px;
   max-height: 160px;
   overflow: auto;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--card-inset-bg);
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 18px;
   white-space: pre-wrap;
   word-break: break-all;
 }
 
-/* 输出块：和参数块同为"凹进去"的底色，但它是结果不是细节，所以带一条复制入口 */
+/* 输出块：浅底预览块；它是结果不是细节，所以带一条复制入口 */
 .tool__output {
   margin-top: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
   background: var(--card-inset-bg);
 }
 
@@ -172,7 +189,9 @@
   margin: 0;
   max-height: 220px;
   overflow: auto;
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 18px;
   color: var(--color-text-primary);
   white-space: pre-wrap;
   word-break: break-all;
@@ -180,8 +199,6 @@
 
 /*
  * 有折叠按钮时由折叠兜底限高（必须写在这条之后：同权重选择器靠顺序取胜）。
- * 不然「展开全部（共 40 行）」旁边其实只看得到 11 行，两种藏法叠在一起：
- * 用户既数不清行，也不知道该滚还是该点开。
  */
 .tool__summary--fold {
   max-height: none;
@@ -197,24 +214,22 @@
   border-top: 1px solid var(--color-border);
   /* 容器用页面底色：卡片自己才是白面，"这里挂着几张卡"才数得清 */
   background: var(--color-bg);
-  /* 一轮里连调几个工具会同时挂几张审批卡；不给上限会把输入框顶出窗口 */
-  max-height: 40vh;
+  /* 一轮里连调几个工具会同时挂几张审批卡；给足一张完整卡的高度，
+     再高才让容器自己滚——否则「拒绝/允许这一次」会被裁在输入框上方。 */
+  max-height: min(560px, 68vh);
   overflow-y: auto;
-  flex: 0 1 auto;
+  /* 不参与 flex 收缩：让卡片拿到完整高度，聊天区自己让位 */
+  flex: 0 0 auto;
 }
 
 /*
- * 矮窗口（笔记本 768 高、或者用户把窗口拉扁）下 40vh 装不下一张审批卡：
- * 一张卡约 274px，而 600 高的窗口里 40vh 只有 240、扣掉上下内距只剩 226 ——
- * 卡头（是谁在请求）与底部的三个按钮没法同屏，用户得在"看清是什么事"与
- * "做决定"之间来回滚。审批是主路径，这个来回不能留。
- *
- * 52vh 在 600 高时给到约 290，刚好装下一张卡；再高就轮到卡片自己滚，
- * 与原来的设计一致（上限存在的意义是别把输入框顶出去，不是让卡不可读）。
+ * 矮窗口下 40vh 装不下一张审批卡：52vh 在 600 高时刚好装下一张卡；
+ * 再高就轮到卡片自己滚，与原来的设计一致。
  */
 @media (max-height: 760px) {
   .approvals {
-    max-height: 52vh;
+    /* 矮窗口优先保证一张卡的按钮可见，正文区自己让位 */
+    max-height: min(560px, 78vh);
   }
 }
 
@@ -226,13 +241,14 @@
   border: 1px solid var(--color-border);
   background: var(--color-surface);
   border-radius: var(--radius-lg);
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-4);
+  box-shadow: var(--shadow-card);
 }
 
 /*
- * 三档视觉，靠边框形态区分，不靠整卡换色：
+ * 三档视觉，靠边框与卡头图标区分，不靠整卡换色：
  * 普通 = 中性边框；高风险 = 左侧 3px 红条（再配「高风险」文字标签）；
- * 已挂起 = 虚线框——它是"停住了在等你"，不是出错，不该用红色。
+ * 已挂起 = 琥珀色实线边（不是虚线、不是红色——它是"停住了在等你"，不是出错）。
  */
 .approval--high {
   border-left-width: 3px;
@@ -240,79 +256,111 @@
   border-left-color: var(--color-bad-fg);
 }
 
-.approval--suspended {
-  border-style: dashed;
+.approval--high .approval__dot {
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
 }
 
+.approval--suspended {
+  border-color: var(--color-warn-line);
+}
+
+.approval--suspended .approval__dot {
+  background: var(--color-warn-bg);
+  color: var(--color-warn-fg);
+}
+
+/* 卡头：图标 + 标题 + 状态胶囊 */
 .approval__head {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 78%, transparent);
+  font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--color-warn-fg);
-  margin-bottom: var(--space-1);
+  color: var(--color-text-primary);
 }
 
 .approval__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: var(--color-warn-fg);
-  animation: approval-blink 1.6s var(--ease-out-quint) infinite;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--color-warn-bg);
+  color: var(--color-warn-fg);
 }
 
-@keyframes approval-blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
+.approval__dot svg { width: 16px; height: 16px; }
+
+/* 待处理状态胶囊：低饱和琥珀，只在卡头占一小块 */
+.approval__status {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-warn-bg);
+  color: var(--color-warn-fg);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
 }
 
 /*
  * 发起人：比标题轻、比理由重——它是"认人"的一行。
- * 不放进 .approval__head：那句「需要你确认」是状态，混进人名会读成"小周需要你确认"。
  */
 .approval__author {
-  margin-top: var(--space-1);
+  margin-top: 2px;
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
 }
 
 .approval__desc {
   color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  line-height: 20px;
   word-break: break-all;
 }
 
 .approval__reason {
-  margin-top: var(--space-1);
+  margin-top: 4px;
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  line-height: 18px;
 }
 
-/* 挂起标记：中性灰，不是告警——它只是"停住了"，没有出错 */
+/* 挂起标记：低饱和琥珀胶囊，不是告警 */
 .approval__suspended {
   display: inline-block;
-  margin-top: var(--space-1);
-  padding: 1px 8px;
+  margin-top: var(--space-2);
+  padding: 2px 8px;
   border-radius: var(--radius-full);
-  background: var(--color-hover);
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
+  background: var(--color-warn-bg);
+  color: var(--color-warn-fg);
+  font-size: var(--text-2xs);
+  font-weight: 600;
 }
 
 /*
  * 影响面：用户点允许前最该读的一行。
- * 浅底块把它和上面的理由分开——它是一句"后果"，不是又一段说明。
+ * 浅底预览块把它和上面的理由分开——它是一句"后果"，不是又一段说明。
  */
 .approval__impact {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-2);
-  margin-top: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
-  background: var(--card-inset-bg);
+  margin-top: var(--space-3);
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  line-height: 18px;
 }
 
 .approval__impact--high {
@@ -323,11 +371,13 @@
 /* 「高风险」用实心红标而不是红字：它得在红底块里也一眼可见 */
 .approval__risk {
   flex: 0 0 auto;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: var(--radius-full);
   background: var(--color-bad-fg);
   color: var(--color-surface);
+  font-size: var(--text-2xs);
   font-weight: 600;
+  line-height: 16px;
 }
 
 /* 目标路径一行：等宽字体 + 可复制；长路径换行而不是撑破卡片 */
@@ -347,12 +397,15 @@
 .approval__target-path {
   min-width: 0;
   flex: 1 1 240px;
-  padding: 2px 6px;
+  padding: 4px 8px;
+  overflow: hidden;
   border-radius: var(--radius-sm);
   background: var(--card-inset-bg);
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-family: var(--font-mono);
   color: var(--color-text-primary);
-  word-break: break-all;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
 }
 
 .approval__copy-status {
@@ -367,11 +420,12 @@
 .approval__resume-error,
 .history__resume-error {
   margin-top: var(--space-2);
-  padding: var(--space-2);
-  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
   background: var(--color-bad-bg);
   color: var(--color-bad-fg);
   font-size: var(--text-xs);
+  line-height: 18px;
   word-break: break-all;
 }
 
@@ -381,6 +435,7 @@
   padding: 0;
   border: 0;
   background: transparent;
+  box-shadow: none;
 }
 
 .approval__args {
@@ -391,16 +446,19 @@
 .approval__args summary {
   cursor: pointer;
   color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
 }
 
 .approval__args summary:hover { color: var(--color-text-secondary); }
 
 .approval__args pre {
   margin: var(--space-1) 0 0;
-  padding: var(--space-2);
+  padding: 10px 12px;
   background: var(--card-inset-bg);
-  border-radius: var(--radius-sm);
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 18px;
   white-space: pre-wrap;
   word-break: break-all;
   max-height: 160px;
@@ -410,30 +468,43 @@
 /* 按钮从左到右：拒绝（文字）→ 总是允许（描边）→ 允许这一次（实心主操作） */
 .approval__actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
   margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 78%, transparent);
   justify-content: flex-end;
 }
 
-/*
- * 次要按钮的悬停填充。中性色阶（--n-*）不随主题翻转，暗色下直接拿 --n-200 会得到
- * 近白底配近白字，所以单开一个语义 token 让两种主题各给各的。
- */
-:root { --color-hover: var(--n-200); }
-[data-theme="dark"] { --color-hover: var(--n-800); }
+.approval__actions .btn { flex: 0 0 auto; }
 
 /*
- * 次要按钮。.btn 的基础样式是 border: none，所以这里必须把 border 整个写出来——
- * 只改 border-color 不会产生边框，按钮会看起来像一段纯文字（这条已经踩过一次）。
+ * 次要按钮：白底 + 1px 描边 + 极轻的投影。
+ * .btn 的基础样式是 border: 1px solid transparent，所以这里只换颜色不会掉边框。
  */
 .btn--ghost {
-  background: transparent;
-  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  border-color: var(--color-border);
   color: var(--color-text-secondary);
+  box-shadow: 0 1px 2px rgb(20 12 8 / 4%);
 }
 
 .btn--ghost:hover:not(:disabled) {
   background: var(--color-hover);
+  border-color: var(--color-border-strong);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-card);
+}
+
+/* 禁用态不是"消失"：保留可读文字，只换成无行动力的浅底。
+   opacity: .45 会把文字压到 2:1，用户会以为界面坏了（群聊「创建群聊」最常见）。 */
+.btn:disabled,
+.btn--ghost:disabled {
+  background: var(--color-surface-2);
+  border-color: var(--color-border);
+  color: var(--color-text-tertiary);
+  box-shadow: none;
+  opacity: 1;
 }
 
 /*

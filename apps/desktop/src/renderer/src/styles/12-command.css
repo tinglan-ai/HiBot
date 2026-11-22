@@ -1,31 +1,28 @@
-/* 12-command.css —— 命令面板（Ctrl+K）
+/* 12-command.css —— 命令面板（Ctrl+K，v2：Raycast 式大搜索框）
    复用 45-settings.css 里的遮罩与面板外壳（.settings / .settings__panel）：
-   同样的 40% 遮罩、同样的 z-index 档位、同样的淡入动画，这里只改面板自己的几何与内部排版。 */
+   同样的遮罩、z-index 档位与淡入动画，这里只改面板自己的几何与内部排版。 */
 
 /* ---------- 命令面板（Ctrl+K） ---------- */
 /*
- * 560px：一行要同时放得下"动作名 + 一句说明 + 键帽"，480 会把说明挤成两行；
- * 再宽就是一片空白，反而不像"一按就出"的东西。
- * 60vh：面板永远不超过半屏多，下面的对话还看得见，用户知道自己没离开原来那屏。
+ * 640px：一行同时放得下"动作名 + 一句说明 + 键帽"，再宽就是一片空白。
+ * 64vh：面板不超过大半屏，下面的对话还看得见，用户知道自己没离开原来那屏。
  *
- * 选择器写两个类而不是 .command__panel：本文件在 styles.css 的 @import 里排在
- * 45-settings.css **前面**，同特异度下后加载的 .settings__panel（420px / padding 20px /
- * overflow-y:auto）会把这里的几何整个盖掉——实测过，面板会变成 420px 宽、内容各自乱滚。
+ * 选择器写两个类而不是 .command__panel：本文件在 @import 里排在 45-settings.css
+ * **前面**，同特异度下后加载的 .settings__panel 会把这里的几何盖掉。
  */
 .settings__panel.command__panel {
-  max-width: 560px;
-  max-height: 60vh;
+  max-width: 640px;
+  max-height: 64vh;
   display: flex;
   flex-direction: column;
-  /* 内边距交给三段自己给：输入框要贴边、列表要能滚到边框 */
   padding: 0;
   overflow: hidden;
+  border-radius: 20px;
 }
 
 /*
  * 面板没有可见标题（输入框本身就是它），但对话框必须有可访问名字。
- * 用裁切法隐藏而不是 display:none——后者会把标题从无障碍树里摘掉，
- * 读屏念出来就成了"对话框"，用户不知道这是个什么。
+ * 用裁切法隐藏而不是 display:none——后者会把标题从无障碍树里摘掉。
  */
 .command__title {
   position: absolute;
@@ -39,10 +36,27 @@
   white-space: nowrap;
 }
 
+/* 搜索图标：画在面板左上角，输入框让出左边距 */
+.settings__panel.command__panel::before {
+  content: "";
+  position: absolute;
+  top: 24px;
+  left: 22px;
+  z-index: 1;
+  width: 18px;
+  height: 18px;
+  background: var(--color-text-tertiary);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.5'/%3E%3Cpath d='m10.5 10.5 3 3'/%3E%3C/svg%3E") center / 18px 18px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.5'/%3E%3Cpath d='m10.5 10.5 3 3'/%3E%3C/svg%3E") center / 18px 18px no-repeat;
+  pointer-events: none;
+}
+
+/* 大搜索框：66px 高，16px 字，输入本身就是面板的标题 */
 .command__input {
   flex: 0 0 auto;
   margin: 0;
-  padding: var(--space-4);
+  height: 66px;
+  padding: 0 24px 0 54px;
   border: none;
   border-bottom: 1px solid var(--color-border);
   border-radius: 0;
@@ -57,9 +71,10 @@
   color: var(--color-text-tertiary);
 }
 
-/* 输入框贴着面板边缘，环画在外侧会被 overflow:hidden 裁掉，所以画在里侧 */
+/* 输入框贴着面板边缘，环画在外侧会被 overflow:hidden 裁掉，所以画在里侧。
+   面板永远处于"正在输入"的状态，环只做到能看见即可，不必压过内容。 */
 .command__input:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
+  outline: 2px solid color-mix(in srgb, var(--color-focus-ring) 55%, transparent);
   outline-offset: -2px;
 }
 
@@ -68,41 +83,53 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  /* 滚到尽头时不要把滚动链传给外面的对话区 */
   overscroll-behavior: contain;
-  padding: var(--space-1) 0 var(--space-2);
+  padding: 8px;
+  background: var(--color-surface-2);
 }
 
+.command__group + .command__group { margin-top: 4px; }
+
 .command__group-title {
-  padding: var(--space-2) var(--space-4) var(--space-1);
+  padding: 10px 12px 4px;
   color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   font-weight: 600;
   /*
-   * 组标题靠"大写 + 字距"分层（设计系统里的小标签样式）。
-   * 中文没有大小写，大写只对英文组名生效；字距与颜色两头都在，所以两种语言都读得出来是标签。
+   * 组标题靠"大写 + 字距"分层。中文没有大小写，大写只对英文组名生效；
+   * 字距与颜色两头都在，所以两种语言都读得出来是标签。
    */
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
+/* 行：圆角 10、40px 高；hover 和键盘选中走同一套反馈 */
 .command__option {
   display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-4);
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  margin: 2px 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
   color: var(--color-text-secondary);
   cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
 }
 
+.command__option:hover { background: color-mix(in srgb, var(--color-surface) 62%, transparent); }
+
 /*
- * 当前项。
- * 底色 + 左侧一条品牌色竖线两个线索：只靠底色的话，在高对比度/弱色觉下
- * "选中了哪一条"就没有别的线索可看（颜色不能是唯一的信息载体）。
+ * 当前项（Raycast 式）：白底浮起 + 左侧 3px 品牌条。
+ * 底色 + 竖线两个线索：在高对比度/弱色觉下"选中了哪一条"仍有非颜色线索。
  */
 .command__option--active {
-  background: color-mix(in srgb, var(--brand-500) 14%, var(--color-surface));
-  box-shadow: inset 2px 0 0 var(--color-brand-solid);
+  background: var(--color-surface);
+  box-shadow:
+    inset 3px 0 0 var(--color-brand-solid),
+    var(--shadow-card);
   color: var(--color-text-primary);
 }
 
@@ -110,42 +137,68 @@
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.command__option--active .command__label { font-weight: 600; }
+
 .command__hint {
   flex: 0 0 auto;
   color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
 }
 
-/* 键帽与速查浮层同款，只是小一号：这里它是配角，动作名才是主信息 */
+/* 键帽：和速查浮层同款，只是小一号：这里它是配角，动作名才是主信息 */
 .command__key {
   flex: 0 0 auto;
-  min-width: 18px;
-  padding: 1px 5px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--code-bg, var(--n-200));
-  color: var(--color-text-primary);
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: var(--text-xs);
+  min-width: 20px;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--color-border-strong) 55%, var(--color-border));
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
   line-height: 16px;
   text-align: center;
+  box-shadow: 0 1px 0 rgb(31 20 15 / 8%);
 }
 
 .command__empty {
   margin: 0;
-  padding: var(--space-6) var(--space-4);
-  color: var(--color-text-secondary);
+  padding: var(--space-10) var(--space-6);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
   text-align: center;
 }
 
+/* 底部快捷键提示：一条一条的小键帽，像 Raycast 的 footer */
 .command__foot {
+  display: flex;
   flex: 0 0 auto;
-  padding: var(--space-2) var(--space-4);
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
   border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
   color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
 }
+
+.command__foot-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.command__foot .command__key {
+  min-width: 18px;
+  padding: 1px 5px;
+  font-size: var(--text-2xs);
+}
+
+.command__foot-spacer { flex: 1 1 auto; }

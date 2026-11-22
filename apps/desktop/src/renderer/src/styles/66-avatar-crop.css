@@ -4,32 +4,80 @@
 
 /* ---------- 上传头像的圆形裁剪 ---------- */
 .settings__panel--avatar {
-  max-width: 380px;
+  max-width: 420px;
 }
 
 .avatar-crop__file {
   display: none;
 }
 
+/* 还没选图：一块带品牌图标的浅底选区，而不是一行"选一张图片"的裸提示 */
 .avatar-crop__empty {
+  position: relative;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-  margin-bottom: var(--space-2);
+  align-items: center;
+  gap: 10px;
+  margin-bottom: var(--space-3);
+  padding: 24px 20px 20px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-2);
+  text-align: center;
+}
+
+.avatar-crop__empty::before {
+  content: "";
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--brand-500) 16%, var(--color-surface)), var(--color-surface));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 18%, transparent),
+    0 6px 16px -8px color-mix(in srgb, var(--brand-600) 45%, transparent);
+}
+
+.avatar-crop__empty::after {
+  content: "";
+  position: absolute;
+  top: 42px;
+  left: 50%;
+  width: 24px;
+  height: 24px;
+  background: var(--color-brand-solid);
+  transform: translateX(-50%);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='16' rx='3'/%3E%3Ccircle cx='8.5' cy='9.5' r='1.5'/%3E%3Cpath d='M21 15l-4.5-4.5L7 20'/%3E%3C/svg%3E") center / 24px 24px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='16' rx='3'/%3E%3Ccircle cx='8.5' cy='9.5' r='1.5'/%3E%3Cpath d='M21 15l-4.5-4.5L7 20'/%3E%3C/svg%3E") center / 24px 24px no-repeat;
+  pointer-events: none;
+}
+
+.avatar-crop__empty .panel__empty {
+  margin: 0;
+  max-width: 280px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 19px;
 }
 
 /* 预览框就是最终圆形：overflow:hidden + 圆角，用户看到的边界就是 canvas clip 的边界 */
 .avatar-crop__viewport {
   position: relative;
-  width: 280px;
-  height: 280px;
+  width: 288px;
+  height: 288px;
   max-width: 100%;
   margin: 0 auto var(--space-3);
   overflow: hidden;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-full);
-  background: var(--color-bg);
+  background-color: var(--color-surface-2);
+  background-image: repeating-conic-gradient(
+    color-mix(in srgb, var(--color-border) 55%, transparent) 0% 25%,
+    transparent 0% 50%
+  );
+  background-size: 20px 20px;
+  box-shadow:
+    0 0 0 6px var(--color-surface-2),
+    0 24px 48px -28px rgb(31 20 15 / 38%);
   cursor: grab;
   touch-action: none;
 }
@@ -44,46 +92,63 @@
   user-select: none;
 }
 
+/* 缩放条收进一颗胶囊里，和头像预览的圆形形成稳定的控件带 */
 .avatar-crop__controls {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  margin-bottom: var(--space-2);
+  gap: 10px;
+  margin: 0 auto var(--space-2);
+  padding: 8px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+}
+
+.avatar-crop__controls .settings__label {
+  flex: 0 0 auto;
 }
 
 .avatar-crop__slider {
   flex: 1;
+  min-width: 0;
   accent-color: var(--color-brand-solid);
 }
 
 .avatar-crop__rechoose {
-  margin-bottom: var(--space-2);
+  display: flex;
+  margin: 0 auto var(--space-2);
 }
 
+/* ---------- emoji 兜底 ---------- */
 .bot-emoji {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1);
+  gap: 6px;
 }
 
 .bot-emoji__option {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
   font-size: var(--text-md);
   line-height: 1;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-out-quint),
-    border-color var(--dur-fast) var(--ease-out-quint);
+  transition:
+    transform var(--dur-fast) var(--ease-out-quint),
+    background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
 }
 
 .bot-emoji__option:hover {
-  background: var(--color-hover);
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-1px);
 }
 
 .bot-emoji__option:focus-visible {
@@ -93,13 +158,15 @@
 
 .bot-emoji__option--active {
   border-color: var(--color-brand-solid);
-  background: color-mix(in srgb, var(--brand-500) 14%, transparent);
+  background: color-mix(in srgb, var(--brand-500) 12%, var(--color-surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 14%, transparent);
 }
 
+/* ---------- 人格模板 ---------- */
 .bot-templates {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
+  gap: 6px;
   margin-bottom: var(--space-1);
 }
 
@@ -120,14 +187,14 @@
 .bot-tier {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
 
 .bot-tier__option {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: var(--space-2) var(--space-3);
+  padding: 10px 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
@@ -135,12 +202,15 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-out-quint),
-    border-color var(--dur-fast) var(--ease-out-quint);
+  transition:
+    background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
 }
 
 .bot-tier__option:hover {
-  background: var(--color-hover);
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-card);
 }
 
 .bot-tier__option:focus-visible {
@@ -158,7 +228,8 @@
 .bot-tier__option--active,
 .bot-tier__option--active:hover {
   border-color: var(--color-brand-solid);
-  background: color-mix(in srgb, var(--brand-500) 14%, transparent);
+  background: color-mix(in srgb, var(--brand-500) 12%, var(--color-surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 12%, transparent);
 }
 
 .bot-tier__label {
@@ -177,4 +248,3 @@
   line-height: 18px;
   color: var(--color-text-tertiary);
 }
-

@@ -159,11 +159,11 @@ describe("Bot 仓储", () => {
     db.close();
   });
 
-  it("avatar 迁移后默认 null，创建/更新能往返，显式置空能退回 emoji", () => {
+  it("默认 Bot 用矢量预设，创建/更新能往返，显式置空能退回 emoji", () => {
     const db = freshDb();
     const agents = createAgentsRepo(db);
-    // 存量 Bot 升级后继续用 emoji：迁移只加列不回填
-    expect(agents.get("default")?.avatar).toBeNull();
+    // 0023 只把默认 Bot 的默认 emoji 换成预设；用户自己的 Bot 不会被动
+    expect(agents.get("default")?.avatar).toBe("preset:geom-circle");
 
     const created = agents.create({ name: "小周", avatar: "preset:animal-cat" });
     expect(created.avatar).toBe("preset:animal-cat");

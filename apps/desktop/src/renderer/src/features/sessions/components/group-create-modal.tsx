@@ -118,7 +118,7 @@ export function GroupCreateModal({
         </p>
 
         <label className="settings__field">
-          <span>群名（不填就用名字拼一个）</span>
+          <span className="settings__label">群名（不填就用名字拼一个）</span>
           <input
             className="settings__input"
             value={title}

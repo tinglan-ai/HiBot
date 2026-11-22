@@ -112,11 +112,11 @@ test("选主题色：--brand-600 与其实际去处（主按钮底色）都真�
       await expect.poll(() => htmlTheme(win), { timeout: 5_000 }).toBe("light");
 
       // 默认是暖紫
-      await expect.poll(() => cssVar(win, "--brand-600"), { timeout: 5_000 }).toBe("#9543c6");
+      await expect.poll(() => cssVar(win, "--brand-600"), { timeout: 5_000 }).toBe("#6e56cf");
       const violetButton = await win
         .locator("[data-testid=settings-save]")
         .evaluate((el) => getComputedStyle(el).backgroundColor);
-      expect(violetButton).toBe("rgb(149, 67, 198)");
+      expect(violetButton).toBe("rgb(110, 86, 207)");
 
       await win.locator("[data-testid=accent-blue]").click();
       await expect(win.locator("[data-testid=accent-blue]")).toHaveAttribute("aria-pressed", "true");
