@@ -25,6 +25,26 @@
   border: none;
 }
 
+/* 面板里的空态给一枚品牌光斑：只有一句居中的灰字看起来像"页面坏了" */
+.settings__panel .feedback--empty::before {
+  content: "✦";
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 6px;
+  border-radius: 14px;
+  background:
+    radial-gradient(120% 120% at 30% 20%, #c9bcff 0%, transparent 55%),
+    linear-gradient(145deg, #7c6ce0 0%, #5b45b5 100%);
+  color: #fff;
+  font-size: 20px;
+  line-height: 1;
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 25%),
+    0 8px 22px -8px color-mix(in srgb, var(--brand-600) 55%, transparent);
+}
+
 .feedback--error {
   background: var(--color-bad-bg);
   border: 1px solid var(--color-bad-fg);
@@ -440,12 +460,18 @@
 }
 
 .onboarding__actions {
+  position: sticky;
+  bottom: -28px;
+  z-index: 2;
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: 20px;
   padding-top: 16px;
+  padding-bottom: 4px;
   border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+  box-shadow: 0 -12px 24px -20px rgb(20 12 8 / 18%);
 }
 
 .onboarding__actions .btn {

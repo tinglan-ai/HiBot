@@ -181,7 +181,11 @@ function ApprovalTargetPath({
   return (
     <div className="approval__target">
       <span className="approval__target-label">目标路径</span>
-      <code className="approval__target-path" data-testid={`${testIdPrefix}-target`}>
+      <code
+        className="approval__target-path"
+        data-testid={`${testIdPrefix}-target`}
+        title={path}
+      >
         {path}
       </code>
       <button

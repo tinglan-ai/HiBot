@@ -59,6 +59,15 @@
   min-width: 0;
 }
 
+/*
+ * 当前 Bot 就在旁边时，字标只留 logo 方块：默认 Bot 也叫 HiBot，
+ * 同一个词在 30px 内出现两次是纯噪声。品牌文字仍在 DOM 里（读屏与测试都能读到）。
+ */
+.topbar__left:has(.topbar__bot:not(:disabled)) .brand {
+  gap: 0;
+  font-size: 0;
+}
+
 .topbar__menu {
   display: none;
 }
@@ -109,7 +118,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  max-width: 340px;
+  max-width: min(720px, 45vw);
   min-width: 0;
   height: 32px;
   padding: 0 10px;

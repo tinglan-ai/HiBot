@@ -244,6 +244,11 @@
   margin-bottom: 0;
 }
 
+/* 模型名 +「获取模型列表」：按钮会吃掉半格，必须占满两列才不挤 */
+.settings__form .settings__field:has(.settings__field-row) {
+  grid-column: 1 / -1;
+}
+
 .settings__form .settings__input {
   border-color: color-mix(in srgb, var(--color-border) 82%, transparent);
   background: var(--color-surface);

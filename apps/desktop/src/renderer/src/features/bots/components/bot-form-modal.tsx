@@ -88,8 +88,13 @@ export function BotFormModal({
     [editing],
   );
   const [form, setForm] = useState<BotFormValues>(initialForm);
+  /**
+   * 新建时默认给一个矢量预设，而不是把 🤖 emoji 放大到 64px 当贴纸。
+   * 用户仍可在头像区换成 emoji / 上传图；这里只决定"第一眼"。
+   */
+  const initialAvatar = editing?.avatar ?? (editing === null ? "preset:geom-circle" : null);
   // 头像单独存：它不走 BotFormValues 的文本校验，但同样要参与 dirty 比较
-  const [avatar, setAvatar] = useState<string | null>(editing?.avatar ?? null);
+  const [avatar, setAvatar] = useState<string | null>(initialAvatar);
   // 一打开就满屏红字太凶：动过手才显示校验
   const [dirty, setDirty] = useState(false);
   const [status, setStatus] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
@@ -125,7 +130,7 @@ export function BotFormModal({
   const isDirty =
     form.name !== initialForm.name ||
     form.emoji !== initialForm.emoji ||
-    avatar !== (editing?.avatar ?? null) ||
+    avatar !== initialAvatar ||
     form.persona !== initialForm.persona ||
     form.tier !== initialForm.tier ||
     providerId !== (editing?.providerId ?? null) ||

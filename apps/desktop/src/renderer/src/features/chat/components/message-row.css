@@ -29,7 +29,7 @@
   gap: 12px;
   margin-bottom: 8px;
   color: var(--color-text-tertiary);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
 }
 
 .msg__day::before,
@@ -74,7 +74,12 @@
   min-height: 20px;
 }
 
-.msg--user .msg__head { justify-content: flex-end; }
+.msg--user .msg__head {
+  width: auto;
+  max-width: 100%;
+  align-self: flex-end;
+  justify-content: flex-end;
+}
 
 .msg__role {
   min-width: 0;
@@ -89,7 +94,7 @@
 .msg__time {
   flex: 0 0 auto;
   color: var(--color-text-tertiary);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
 

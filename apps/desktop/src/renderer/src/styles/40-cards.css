@@ -214,10 +214,12 @@
   border-top: 1px solid var(--color-border);
   /* 容器用页面底色：卡片自己才是白面，"这里挂着几张卡"才数得清 */
   background: var(--color-bg);
-  /* 一轮里连调几个工具会同时挂几张审批卡；不给上限会把输入框顶出窗口 */
-  max-height: 40vh;
+  /* 一轮里连调几个工具会同时挂几张审批卡；给足一张完整卡的高度，
+     再高才让容器自己滚——否则「拒绝/允许这一次」会被裁在输入框上方。 */
+  max-height: min(560px, 68vh);
   overflow-y: auto;
-  flex: 0 1 auto;
+  /* 不参与 flex 收缩：让卡片拿到完整高度，聊天区自己让位 */
+  flex: 0 0 auto;
 }
 
 /*
@@ -226,7 +228,8 @@
  */
 @media (max-height: 760px) {
   .approvals {
-    max-height: 52vh;
+    /* 矮窗口优先保证一张卡的按钮可见，正文区自己让位 */
+    max-height: min(560px, 78vh);
   }
 }
 
@@ -395,11 +398,14 @@
   min-width: 0;
   flex: 1 1 240px;
   padding: 4px 8px;
+  overflow: hidden;
   border-radius: var(--radius-sm);
   background: var(--card-inset-bg);
   font-family: var(--font-mono);
   color: var(--color-text-primary);
-  word-break: break-all;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
 }
 
 .approval__copy-status {
@@ -488,6 +494,17 @@
   border-color: var(--color-border-strong);
   color: var(--color-text-primary);
   box-shadow: var(--shadow-card);
+}
+
+/* 禁用态不是"消失"：保留可读文字，只换成无行动力的浅底。
+   opacity: .45 会把文字压到 2:1，用户会以为界面坏了（群聊「创建群聊」最常见）。 */
+.btn:disabled,
+.btn--ghost:disabled {
+  background: var(--color-surface-2);
+  border-color: var(--color-border);
+  color: var(--color-text-tertiary);
+  box-shadow: none;
+  opacity: 1;
 }
 
 /*

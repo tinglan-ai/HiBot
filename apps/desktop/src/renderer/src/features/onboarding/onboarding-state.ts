@@ -54,7 +54,7 @@ export const EMPTY_ONBOARDING_DRAFT: OnboardingDraft = {
   modelConfigured: false,
   modelTail: null,
   botName: DEFAULT_BOT_NAME,
-  avatar: null,
+  avatar: "preset:geom-circle",
   persona: "",
   botId: null,
   skipped: false,

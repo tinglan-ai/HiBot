@@ -145,13 +145,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-tertiary);
-  opacity: 0.5;
+  opacity: 0.8;
   cursor: pointer;
   transition: opacity var(--dur-fast) var(--ease-out-quint),
     background var(--dur-fast) var(--ease-out-quint),
