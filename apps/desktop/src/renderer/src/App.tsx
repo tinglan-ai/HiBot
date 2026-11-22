@@ -497,6 +497,19 @@ export function App(): React.JSX.Element {
 
   // 左栏、顶栏、对话面板都读这一条：派生值，不另存一份 state，否则要多处手工同步
   const currentAgent = agents.find((a) => a.id === currentAgentId) ?? null;
+  /**
+   * 空态里那句"我是谁、能干什么"。
+   *
+   * 有人格就用它的第一行前 60 字（人格可能是一整段，这里要的是自我介绍不是正文）；
+   * 没有人格时给一句通用说明；连 Bot 都没有就是 null，让空态只剩标题。
+   */
+  const emptyStateHint: string | null =
+    currentAgent === null
+      ? null
+      : currentAgent.persona.trim() === ""
+        ? "通用助手：能读写文件、执行命令，动你电脑上的东西前会先问你。"
+        : briefError(currentAgent.persona.trim().split("\n")[0] ?? "", 60);
+
   const visibleAgents = useMemo(() => {
     const query = botQuery.trim().toLowerCase();
     if (query === "") return agents;
@@ -2538,13 +2551,7 @@ export function App(): React.JSX.Element {
                       )}
                       <EmptyState
                         title={`跟「${currentAgent?.name ?? "HiBot"}」说点什么`}
-                        hint={
-                          currentAgent === null
-                            ? undefined
-                            : currentAgent.persona.trim() === ""
-                              ? "通用助手：能读写文件、执行命令，动你电脑上的东西前会先问你。"
-                              : briefError(currentAgent.persona.trim().split("\n")[0] ?? "", 60)
-                        }
+                        {...(emptyStateHint === null ? {} : { hint: emptyStateHint })}
                         testId="chat-empty"
                         titleClassName="empty__title"
                       />
