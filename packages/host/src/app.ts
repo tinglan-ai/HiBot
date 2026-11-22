@@ -43,6 +43,7 @@ import type {
   SessionRow,
   TaskRunRow,
 } from "@hibot/store";
+import { newId } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import { createBudgetRoutes, readBudgetSettings } from "./routes/budget.js";
 import { createGroupSummaryRoutes } from "./routes/group-summary.js";
@@ -852,6 +853,13 @@ export function buildApp(options: BuildAppOptions): Hono {
      */
     userMessageId?: string;
   }): Promise<string[]> {
+    /**
+     * 一次 runReplies 调用 = 一个 attempt。
+     *
+     * 用户对同一条消息重试/重新生成时会重新进这里，拿到新的 attemptId：
+     * 旧 attempt 留下的委派计划也就不该再占这一轮的 2 次上限。
+     */
+    const attemptId = newId();
     const { sessionId, userText, responders, plans, signal } = input;
     const participantsForHistory = responders.map((a) => ({ id: a.id, name: a.name }));
     // 被点名时告诉模型"这轮只点了谁"：它看得见群里其他人，才可能说"让 X 来答"
@@ -972,6 +980,7 @@ export function buildApp(options: BuildAppOptions): Hono {
         : turnPlans.create({
             sessionId,
             userMessageId: input.userMessageId,
+            attemptId,
             responderIds: plans.map((p) => p.agent.id),
           });
     const firstWaveReplies: WaveReply[] = [];
@@ -1039,7 +1048,7 @@ export function buildApp(options: BuildAppOptions): Hono {
           authorAgentId: reply.plan.agent.id,
           candidates: responders,
           spoken,
-          delegatedCount: turnPlans.countDelegatedForUserMessage(input.userMessageId),
+          delegatedCount: turnPlans.countDelegatedForAttempt(attemptId),
         });
         if (target === null) continue;
         // 用库里的当前状态再确认一次：这一轮跑的过程中同事可能已经被归档/移出群
@@ -1064,6 +1073,7 @@ export function buildApp(options: BuildAppOptions): Hono {
         const delegatedRow = turnPlans.create({
           sessionId,
           userMessageId: input.userMessageId,
+          attemptId,
           responderIds: [target.id],
           delegationDepth: reply.depth + 1,
           delegatedByAgentId: reply.plan.agent.id,

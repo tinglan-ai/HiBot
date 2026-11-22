@@ -111,6 +111,26 @@ async function listMessages(
   return ((await res.json()) as { messages: MessageDto[] }).messages;
 }
 
+interface PlanAttemptRow {
+  delegation_depth: number;
+  delegated_by_agent_id: string | null;
+  delegation_source_seq: number | null;
+  attempt_id: string | null;
+}
+
+/** 一次 runReplies 的所有计划共用一个 attemptId（顺便断言"新计划 attempt 全部非空"）。 */
+function attemptOf(host: ReturnType<typeof makeHost>, userMessageId: string): string {
+  const rows = host.db
+    .prepare("SELECT * FROM turn_plans WHERE user_message_id = ?")
+    .all(userMessageId) as unknown as PlanAttemptRow[];
+  expect(rows.length).toBeGreaterThan(0);
+  const ids = new Set(rows.map((row) => row.attempt_id));
+  expect(ids.size).toBe(1);
+  const [id] = [...ids];
+  expect(id).toBeTruthy();
+  return id ?? "";
+}
+
 async function send(
   app: ReturnType<typeof makeHost>["app"],
   sessionId: string,
@@ -150,14 +170,16 @@ describe("群聊委派：第一行开头的 @ 把活交给同事", () => {
       reason: "@小周 帮我审一下这份稿子",
     });
 
-    // 单轮计数读库：1 条 delegation_depth > 0
-    expect(host.turnPlans.countDelegatedForUserMessage(shown[0]?.id ?? "")).toBe(1);
+    // 委派上限读库、按当前 attempt 计数：1 条 delegation_depth > 0
+    const attemptId = attemptOf(host, shown[0]?.id ?? "");
+    expect(host.turnPlans.countDelegatedForAttempt(attemptId)).toBe(1);
     const planRows = host.db
       .prepare("SELECT * FROM turn_plans WHERE user_message_id = ? AND delegation_depth > 0")
-      .all(shown[0]?.id ?? "") as Array<{ delegation_depth: number; delegated_by_agent_id: string | null; delegation_source_seq: number | null }>;
+      .all(shown[0]?.id ?? "") as unknown as PlanAttemptRow[];
     expect(planRows).toHaveLength(1);
     expect(planRows[0]?.delegation_depth).toBe(1);
     expect(planRows[0]?.delegated_by_agent_id).toBe("default");
+    expect(planRows[0]?.attempt_id).toBe(attemptId);
     // 来源 seq 就是委派者那条回复：恢复时靠它把上下文截到这里
     expect(planRows[0]?.delegation_source_seq).toBe(shown[1]?.seq);
 
@@ -195,7 +217,7 @@ describe("群聊委派：第一行开头的 @ 把活交给同事", () => {
     expect(shown[2]?.delegation?.byAgentId).toBe("default");
     expect(shown[3]?.delegation?.byAgentId).toBe(zhou);
     // 小李回 @HiBot：HiBot 已经说过话，不能再被拉回来
-    expect(host.turnPlans.countDelegatedForUserMessage(shown[0]?.id ?? "")).toBe(2);
+    expect(host.turnPlans.countDelegatedForAttempt(attemptOf(host, shown[0]?.id ?? ""))).toBe(2);
     host.db.close();
   });
 
@@ -245,7 +267,63 @@ describe("群聊委派：第一行开头的 @ 把活交给同事", () => {
 
     const shown = await listMessages(host.app, group);
     expect(shown.map((m) => m.authorAgentId)).toEqual([null, "default", zhou, li]);
-    expect(host.turnPlans.countDelegatedForUserMessage(shown[0]?.id ?? "")).toBe(2);
+    expect(host.turnPlans.countDelegatedForAttempt(attemptOf(host, shown[0]?.id ?? ""))).toBe(2);
+    host.db.close();
+  });
+
+  it("旧 attempt 留下的 2 条委派计划不挡新 attempt：重试照样能委派", async () => {
+    const host = makeHost({
+      provider: namedProvider({
+        HiBot: "@小周 来",
+        小周: "好的，我来",
+      }),
+    });
+    const zhou = await createAgent(host.app, "小周");
+    const group = await createGroup(host.app, "default", [zhou]);
+    // 只让主 Bot 回：重试的「该回人数」才是 1，否则上一条完整回复会把重试判成 409
+    const patched = await host.app.request(`/v1/sessions/${group}`, {
+      method: "PATCH",
+      headers: auth,
+      body: JSON.stringify({ replyPolicy: "primary" }),
+    });
+    expect(patched.status).toBe(200);
+
+    // 上一轮 attempt 留下的现场：同一条用户消息、2 条委派计划（模拟旧 attempt 的残留）
+    const user = host.messages.append({ sessionId: group, role: "user", clientMessageId: "r-attempt" }).message;
+    host.messages.appendPart({ messageId: user.id, kind: "text", content: "大家看下" });
+    for (const responder of ["zhou", "default"]) {
+      host.turnPlans.create({
+        sessionId: group,
+        userMessageId: user.id,
+        attemptId: "old-attempt",
+        responderIds: [responder],
+        delegationDepth: 1,
+      });
+    }
+
+    // 真路由重试：新 attempt 若还按 user_message_id 数，这里会看到 2 条旧委派、一次都委派不了
+    const retried = await host.app.request(`/v1/sessions/${group}/messages/${user.id}/retry`, {
+      method: "POST",
+      headers: auth,
+    });
+    expect(retried.status).toBe(200);
+
+    const shown = await listMessages(host.app, group);
+    expect(shown.map((m) => m.authorAgentId)).toEqual([null, "default", zhou]);
+
+    const rows = host.db
+      .prepare("SELECT attempt_id, delegation_depth FROM turn_plans WHERE user_message_id = ? ORDER BY rowid ASC")
+      .all(user.id) as Array<{ attempt_id: string | null; delegation_depth: number }>;
+    expect(rows.filter((row) => row.attempt_id === "old-attempt")).toHaveLength(2);
+    const fresh = rows.filter((row) => row.attempt_id !== "old-attempt");
+    expect(fresh).toHaveLength(2);
+    const freshAttemptIds = new Set(fresh.map((row) => row.attempt_id));
+    expect(freshAttemptIds.size).toBe(1);
+    const freshAttempt = [...freshAttemptIds][0];
+    expect(freshAttempt).toBeTruthy();
+    expect(host.turnPlans.countDelegatedForAttempt(freshAttempt ?? "")).toBe(1);
+    // 旧口径合计 3 条（2 旧 + 1 新）：旧计划还在库里，但不再占新 attempt 的额度
+    expect(host.turnPlans.countDelegatedForUserMessage(user.id)).toBe(3);
     host.db.close();
   });
 });

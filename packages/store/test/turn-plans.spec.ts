@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTurnPlansRepo } from "../src/turn-plans.js";
 import { createMessagesRepo } from "../src/messages.js";
@@ -79,6 +82,53 @@ describe("群聊回合计划", () => {
     db.close();
   });
 
+  it("attempt 字段往返：写入的 attemptId 能读回，没传时为 null", () => {
+    const { db, session, message, turnPlans } = setup();
+    const plan = turnPlans.create({
+      sessionId: session.id,
+      userMessageId: message.id,
+      attemptId: "attempt-1",
+      responderIds: ["default"],
+    });
+    expect(plan.attemptId).toBe("attempt-1");
+    // 老库升级来的计划没有 attempt：读回 null，恢复流程照旧
+    const legacy = turnPlans.create({ sessionId: session.id, userMessageId: message.id, responderIds: ["default"] });
+    expect(legacy.attemptId).toBeNull();
+    db.close();
+  });
+
+  it("两个 attempt 各 2 条委派：按 attempt 计数互不干扰", () => {
+    const { db, session, message, turnPlans } = setup();
+    const createDelegations = (attemptId: string): void => {
+      turnPlans.create({
+        sessionId: session.id,
+        userMessageId: message.id,
+        attemptId,
+        responderIds: ["zhou"],
+        delegationDepth: 1,
+      });
+      turnPlans.create({
+        sessionId: session.id,
+        userMessageId: message.id,
+        attemptId,
+        responderIds: ["li"],
+        delegationDepth: 2,
+      });
+    };
+    // 初始回复（depth 0）不算委派：上限只数 Bot→Bot 的交接
+    turnPlans.create({ sessionId: session.id, userMessageId: message.id, attemptId: "attempt-1", responderIds: ["default"] });
+    createDelegations("attempt-1");
+    createDelegations("attempt-2");
+
+    expect(turnPlans.countDelegatedForAttempt("attempt-1")).toBe(2);
+    expect(turnPlans.countDelegatedForAttempt("attempt-2")).toBe(2);
+    // 两个 attempt 同属一条用户消息：旧口径合计仍是 4，隔离不是靠换 userMessageId 做出来的
+    expect(turnPlans.countDelegatedForUserMessage(message.id)).toBe(4);
+    // 不存在的 attempt 不会数到别人头上
+    expect(turnPlans.countDelegatedForAttempt("attempt-3")).toBe(0);
+    db.close();
+  });
+
   it("委派计数只数 delegation_depth > 0，并按用户消息隔离", () => {
     const { db, session, message, turnPlans } = setup();
     const other = createMessagesRepo(db).append({ sessionId: session.id, role: "user" }).message;
@@ -109,6 +159,37 @@ describe("群聊回合计划", () => {
     expect(turnPlans.countDelegatedForUserMessage(message.id)).toBe(2);
     expect(turnPlans.countDelegatedForUserMessage(other.id)).toBe(1);
     db.close();
+  });
+
+  it("0022 升级：旧库的计划保留，attempt_id 为 NULL，不占新 attempt 的额度", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hibot-store-0022-"));
+    const db = openDb(join(dir, "old.db"));
+    const migrations = defaultMigrationsDir();
+    // 造一个停在 0021 的库：只执行前 21 个迁移文件
+    const files = readdirSync(migrations)
+      .filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f))
+      .toSorted()
+      .filter((f) => Number(f.slice(0, 4)) <= 21);
+    expect(files).toHaveLength(21);
+    for (const file of files) db.exec(readFileSync(join(migrations, file), "utf8"));
+    db.exec("PRAGMA user_version = 21");
+
+    db.prepare(
+      "INSERT INTO sessions (id, agent_id, title, created_at, updated_at) VALUES ('s-old', 'legacy-bot', '老对话', 1000, 1000)",
+    ).run();
+    db.prepare(
+      "INSERT INTO turn_plans (id, session_id, user_message_id, responder_ids, completed_ids, status, delegation_depth, created_at, updated_at) VALUES ('plan-old', 's-old', 'm-old', ?, '[]', 'running', 1, 1000, 1000)",
+    ).run(JSON.stringify(["legacy-bot"]));
+
+    migrate(db, migrations);
+
+    const turnPlans = createTurnPlansRepo(db);
+    expect(turnPlans.get("plan-old")?.attemptId).toBeNull();
+    expect(turnPlans.get("plan-old")?.delegationDepth).toBe(1);
+    // 旧计划没有 attempt：新 attempt 的计数是 0，不会被它占掉额度
+    expect(turnPlans.countDelegatedForAttempt("fresh-attempt")).toBe(0);
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it("按 id 取消息带着 text 片段：恢复要读回用户原话", () => {
