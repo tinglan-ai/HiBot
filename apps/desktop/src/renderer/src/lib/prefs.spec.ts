@@ -29,6 +29,14 @@ describe("归一化主进程给回来的偏好", () => {
     });
   });
 
+  it("主题三态都保留：system 不再被归一化成浅色", () => {
+    expect(parsePrefs({ theme: "system" }).theme).toBe("system");
+    expect(parsePrefs({ theme: "light" }).theme).toBe("light");
+    expect(parsePrefs({ theme: "dark" }).theme).toBe("dark");
+    // 不认识的仍退默认——默认现在是跟随系统，不是浅色
+    expect(parsePrefs({ theme: "auto" }).theme).toBe("system");
+  });
+
   it("autostart 只认真正的 true：字符串/1 都不算", () => {
     expect(parseState({ prefs: {}, autostart: "true" }).autostart).toBe(false);
     expect(parseState({ autostart: true }).autostart).toBe(true);
@@ -97,15 +105,22 @@ describe("从 window.hibot 取桥", () => {
 });
 
 describe("主题同步给主进程", () => {
-  it("只写 theme 一个键；写失败不抛（冷启动底色不值得让切主题失败）", async () => {
+  it("写的是用户态 mode：跟随系统就写 system，不是解析后的 light/dark", async () => {
     const saveUiPrefs = vi.fn(() => Promise.reject(new Error("磁盘满了")));
-    saveTheme({ loadUiPrefs: async () => null, saveUiPrefs }, "dark");
-    expect(saveUiPrefs).toHaveBeenCalledWith({ theme: "dark" });
+    saveTheme({ loadUiPrefs: async () => null, saveUiPrefs }, "system");
+    expect(saveUiPrefs).toHaveBeenCalledWith({ theme: "system" });
     // 等一个微任务：拒绝已经被 catch 掉，不会变成未处理拒绝
     await Promise.resolve();
   });
 
+  it("只写 theme 一个键，显式浅/深也原样写 mode", async () => {
+    const saveUiPrefs = vi.fn(async () => ({ ok: true }));
+    saveTheme({ loadUiPrefs: async () => null, saveUiPrefs }, "dark");
+    expect(saveUiPrefs).toHaveBeenCalledWith({ theme: "dark" });
+    await Promise.resolve();
+  });
+
   it("没有桥时安静跳过", () => {
-    expect(() => saveTheme(null, "dark")).not.toThrow();
+    expect(() => saveTheme(null, "system")).not.toThrow();
   });
 });

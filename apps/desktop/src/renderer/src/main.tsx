@@ -89,8 +89,8 @@ initTheme();
  * 订阅只为了"改完立刻同步"：用户切到深色后马上关掉应用，下次起屏也得是深色。
  */
 const prefsBridge = currentBridge();
-saveTheme(prefsBridge, getTheme().resolved);
-subscribeTheme(() => saveTheme(prefsBridge, getTheme().resolved));
+saveTheme(prefsBridge, getTheme().mode);
+subscribeTheme(() => saveTheme(prefsBridge, getTheme().mode));
 
 /**
  * 动效偏好在 React 挂载之前就落到 <html>。

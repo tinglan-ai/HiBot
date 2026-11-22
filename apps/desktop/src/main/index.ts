@@ -1,7 +1,7 @@
 import { writeSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { BrowserWindow, app, dialog, ipcMain, safeStorage, screen, shell } from "electron";
+import { BrowserWindow, app, dialog, ipcMain, nativeTheme, safeStorage, screen, shell } from "electron";
 import { startHost, type HostHandle, type SecretBox } from "@hibot/host";
 import {
   DEEP_LINK_CHANNEL,
@@ -22,6 +22,7 @@ import {
   readUiFile,
   uiPrefsFile,
   writeUiPrefs,
+  type ResolvedTheme,
   type UiFile,
   type UiPrefs,
 } from "./ui-prefs.js";
@@ -132,7 +133,12 @@ let tray: Electron.Tray | null = null;
  * 界面偏好（关闭行为、窗口记忆、底色）的当前值。
  * ready 之前是默认值，ready 之后从 ui.json 读；每次写入都整体重读，内存里不维护第二份副本。
  */
-let uiFile: UiFile = { ...DEFAULT_UI_PREFS, window: null };
+let uiFile: UiFile = { ...DEFAULT_UI_PREFS, resolvedTheme: "light", window: null };
+
+/** 系统当前的浅/深偏好：只在这里取一次口径，ready 之后 nativeTheme 才可用 */
+function systemTheme(): ResolvedTheme {
+  return nativeTheme.shouldUseDarkColors ? "dark" : "light";
+}
 
 /**
  * 真的在退出了。
@@ -165,11 +171,11 @@ function bootstrapArgs(): string[] {
     `--hibot-origin=${host.origin}`,
     `--hibot-token=${host.token}`,
     /*
-     * 首帧骨架的配色必须和窗口底色同一个来源：ui.json 里已经解析好的 light|dark（见上面
+     * 首帧骨架的配色必须和窗口底色同一个来源：ui.json 里已经解析好的 light|dark（见下面
      * backgroundColor）。preload 在文档创建时把它写到 <html data-theme>，早于首帧；
      * 否则 index.html 只能拿系统偏好猜，用户手选深色 + 系统浅色时骨架会是一块浅灰。
      */
-    `--hibot-theme=${uiFile.theme}`,
+    `--hibot-theme=${uiFile.resolvedTheme}`,
   ];
 }
 
@@ -379,8 +385,8 @@ function createWindow(): BrowserWindow | undefined {
     minHeight: MIN_HEIGHT,
     show: false,
     // 冷启动底色：深色主题下这一帧是用户在 CSS 落地前唯一看到的东西，
-    // 写死浅色就会闪白（M2 上一轮记下的缺陷）。值来自 ui.json，见 ui-prefs.ts。
-    backgroundColor: WINDOW_BACKGROUND[uiFile.theme],
+    // 写死浅色就会闪白（M2 上一轮记下的缺陷）。值来自 ui.json 的解析结果，见 ui-prefs.ts。
+    backgroundColor: WINDOW_BACKGROUND[uiFile.resolvedTheme],
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     webPreferences: {
       preload: join(__dirname, "../preload/index.js"),
@@ -632,7 +638,7 @@ ipcMain.handle("hibot:ui-prefs-set", (_event, input: unknown) => {
   const written = writeUiPrefs(dataDir, patch);
   if (!written.ok) error = `设置没能保存到磁盘：${written.error}`;
 
-  uiFile = readUiFile(dataDir);
+  uiFile = readUiFile(dataDir, systemTheme());
   return { ok: error === null, error, ...prefsSnapshot() };
 });
 
@@ -874,9 +880,10 @@ if (!gotLock) {
       throw error;
     }
     // 先读偏好再建窗口：底色与窗口位置都必须在 new BrowserWindow 之前定下来
-    uiFile = readUiFile(dataDir);
+    uiFile = readUiFile(dataDir, systemTheme());
     startupLog.stage("uiPrefs", {
       theme: uiFile.theme,
+      resolvedTheme: uiFile.resolvedTheme,
       closeToTray: uiFile.closeToTray,
       rememberWindow: uiFile.rememberWindow,
     });

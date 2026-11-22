@@ -1412,8 +1412,11 @@ test("截图：首屏骨架 @shot", async () => {
     const lightBg = await valueOverCdp(cdp, "getComputedStyle(document.documentElement).backgroundColor");
 
     /*
-     * 骨架的配色只跟 prefers-color-scheme 走（这一帧还没有 data-theme 可用，见 index.html 的注释），
-     * 所以暗色那张必须把这个媒体特性翻过来。
+     * 这扇探针窗口没有 preload，拿不到主进程按 ui.json 解析好的 --hibot-theme，
+     * 所以这一帧没有 data-theme 可用（见 index.html 的注释），骨架配色只跟
+     * prefers-color-scheme 走；暗色那张必须把这个媒体特性翻过来。
+     * 真窗口不是这样：preload 会在骨架出现前把 data-theme 落上，用户手选深色 + 系统浅色
+     * 也不会闪浅灰；两条交叉组合见 e2e/skeleton-theme.spec.ts。
      * 用 CDP 的 Emulation 而不是 nativeTheme.themeSource：后者在从未显示过的窗口里
      * 不会触发重算，两次拍出来是同一张图（实测 sha256 一致），那是最坏的一种"通过"。
      */

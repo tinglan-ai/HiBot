@@ -27,6 +27,7 @@ import {
   taskDuration,
   taskTimeline,
 } from "../task-state.js";
+import { outputHeader } from "./output-header.js";
 
 /** 空态引导用的示例：够长、能转后台，又不依赖具体项目结构 */
 const EXAMPLE_COMMAND = "npm test";
@@ -84,7 +85,12 @@ export function TasksPanel({
   const [openId, setOpenId] = useState<string | null>(null);
   const [output, setOutput] = useState("");
   const [outputOffset, setOutputOffset] = useState(0);
-  const [outputError, setOutputError] = useState<string | null>(null);
+  /** 读输出失败：它决定「最新 N 行」那一行能不能出现，不能和复制失败混用 */
+  const [outputReadError, setOutputReadError] = useState<string | null>(null);
+  /** 首帧输出有没有读到：没读到之前 0 行 0 字节只是猜测 */
+  const [outputLoaded, setOutputLoaded] = useState(false);
+  /** 复制等动作失败：只在动作反馈区说，不影响输出行数 */
+  const [actionError, setActionError] = useState<string | null>(null);
   const [outputNote, setOutputNote] = useState<string | null>(null);
   const [outputTruncated, setOutputTruncated] = useState(false);
   /** 这条任务名下的用量（"本任务花了多少"）。null = 还没读到 / 没有归属记录 */
@@ -145,11 +151,12 @@ export function TasksPanel({
         setOutputOffset(read.nextOffset);
         setOutputNote(read.note ?? null);
         setOutputTruncated(read.truncated === true);
-        setOutputError(null);
+        setOutputLoaded(true);
+        setOutputReadError(null);
         if (read.finished) stopPolling();
       } catch (error) {
         if (cancelled) return;
-        setOutputError(errorText(error));
+        setOutputReadError(errorText(error));
         stopPolling();
       }
     };
@@ -177,7 +184,9 @@ export function TasksPanel({
 
     setOutput("");
     setOutputOffset(0);
-    setOutputError(null);
+    setOutputReadError(null);
+    setOutputLoaded(false);
+    setActionError(null);
     setOutputNote(null);
     setOutputTruncated(false);
     setSteps([]);
@@ -235,13 +244,21 @@ export function TasksPanel({
     allTasks.find((task) => task.resumedFrom === taskId);
   // "最新 N 行"是给用户判断"值不值得读"的：空输出不该算成 1 行
   const outputLines = output === "" ? 0 : output.replace(/\n$/, "").split("\n").length;
+  const outputHead = outputHeader({
+    loading: !outputLoaded,
+    error: outputReadError,
+    lines: outputLines,
+    bytes: outputOffset,
+  });
 
   /** 剪贴板被拒时要说出来：静默失败会被当成"复制成功了但粘不出来" */
   const copy = async (key: string, text: string): Promise<void> => {
     if (!(await copyText(text))) {
-      setOutputError("复制失败：当前环境不允许访问剪贴板。");
+      // 动作失败只进动作反馈区：读输出本身可能是好的，不能因此把行数藏掉
+      setActionError("复制失败：当前环境不允许访问剪贴板。");
       return;
     }
+    setActionError(null);
     setCopied(key);
     window.setTimeout(() => setCopied(null), COPIED_FLASH_MS);
   };
@@ -536,9 +553,7 @@ export function TasksPanel({
             <pre className="job__command-full">{task.command}</pre>
 
             <div className="job__output-head">
-              <span data-testid="task-output-lines">
-                最新 {outputLines} 行 · {outputOffset} 字节
-              </span>
+              {outputHead.show ? <span data-testid="task-output-lines">{outputHead.text}</span> : null}
               {outputTruncated ? <span>已达缓冲上限，更早的输出没有保留</span> : null}
               <span className="job__output-actions">
                 <button
@@ -559,9 +574,22 @@ export function TasksPanel({
                 </button>
               </span>
             </div>
-            {outputError === null ? null : (
-              <div className="settings__status settings__status--bad" role="alert">
-                {outputError}
+            {actionError === null ? null : (
+              <div
+                className="settings__status settings__status--bad"
+                role="alert"
+                data-testid="task-output-action-error"
+              >
+                {actionError}
+              </div>
+            )}
+            {outputReadError === null ? null : (
+              <div
+                className="settings__status settings__status--bad"
+                role="alert"
+                data-testid="task-output-error"
+              >
+                {outputReadError}
               </div>
             )}
             {outputNote === null ? null : (
@@ -572,9 +600,14 @@ export function TasksPanel({
             <pre className="job__output" data-testid="job-output" ref={outputRef}>
               {/*
                 读失败时同样不能写「（还没有输出）」：那是断言，而我们并不知道。
+                还没读到首帧时也一样——空白比一句错误的"没有输出"诚实。
                 outputNote 有值时（宿主重启、旧输出不可读）本来就有专门的说明，不重复。
               */}
-              {output === "" ? (outputError === null && outputNote === null ? "（还没有输出）" : "") : output}
+              {output === ""
+                ? outputLoaded && outputReadError === null && outputNote === null
+                  ? "（还没有输出）"
+                  : ""
+                : output}
             </pre>
           </div>
         ) : null}
