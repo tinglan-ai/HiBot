@@ -211,6 +211,14 @@
 
 .msg--user .msg__text { color: var(--color-user-bubble-text); }
 
+/* 暗色下气泡与底的明度差只有一档，补一圈内描边让边界立住 */
+[data-theme="dark"] .msg--user .msg__body {
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 9%),
+    inset 0 1px 0 rgb(255 255 255 / 7%),
+    0 6px 18px -10px rgb(0 0 0 / 60%);
+}
+
 .msg__text:not(:has(> *)) { white-space: pre-wrap; }
 
 .msg--user .msg__text a { color: #fff; text-decoration: underline; }
