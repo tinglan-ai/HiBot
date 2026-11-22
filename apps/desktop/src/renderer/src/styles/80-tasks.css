@@ -43,7 +43,7 @@
   display: grid;
   grid-template-columns: 28px 8px auto minmax(0, 1fr) auto auto;
   grid-template-areas:
-    "icon dot status . bot time"
+    "icon dot status title bot time"
     "command command command command command command";
   align-items: center;
   gap: 8px 10px;
@@ -135,6 +135,17 @@
   color: var(--color-text-primary);
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.job__kind {
+  grid-area: title;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .job__bot {

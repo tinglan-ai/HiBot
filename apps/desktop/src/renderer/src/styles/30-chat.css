@@ -21,7 +21,7 @@
   justify-content: center;
   max-width: 760px;
   margin: 0 auto 12px;
-  padding: 0 32px;
+  padding: 0 20px;
 }
 
 .chat__jump {
@@ -43,7 +43,8 @@
 .thread {
   list-style: none;
   margin: 0 auto;
-  padding: 0 32px;
+  /* 20px 而不是 32px：12px 让给 .msg 的悬停底，正文行宽与对齐完全不变 */
+  padding: 0 20px;
   max-width: 760px;
   display: flex;
   flex-direction: column;
@@ -53,8 +54,19 @@
 
 /* 行间距：padding 进 borderBox，虚拟滚动的推进量自动含间距 */
 .msg {
+  position: relative;
   animation: rise var(--dur-base) var(--ease-out-quint);
-  padding-top: 20px;
+  padding: 20px 12px 0;
+  border-radius: var(--radius-lg);
+  transition: background var(--dur-fast) var(--ease-out-quint);
+}
+
+/*
+ * 悬停浮出极淡的整行底：让"这一条"在长对话里能被单独指认，
+ * 也给右侧的复制按钮一个视觉归属。用 background 而不是边框，避免多一圈线。
+ */
+.msg:hover {
+  background: color-mix(in srgb, var(--color-text-primary) 3.5%, transparent);
 }
 
 .msg--cont { padding-top: 8px; }
@@ -220,7 +232,7 @@
   max-height: 40vh;
   overflow-y: auto;
   margin: 0 auto;
-  padding: 0 32px 12px;
+  padding: 0 20px 12px;
   list-style: none;
 }
 

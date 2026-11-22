@@ -44,13 +44,11 @@
 .composer {
   flex: 0 0 auto;
   position: relative;
-  display: flex;
-  gap: 10px;
-  align-items: flex-end;
+  display: block;
   width: calc(100% - 64px);
   max-width: 884px;
   margin: 0 auto 18px;
-  padding: 9px 10px 9px 16px;
+  padding: 9px 10px 7px 16px;
   border: 1px solid var(--color-border);
   border-radius: 20px;
   background: var(--color-surface);
@@ -58,6 +56,28 @@
   transition:
     border-color var(--dur-fast) var(--ease-out-quint),
     box-shadow var(--dur-fast) var(--ease-out-quint);
+}
+
+.composer__row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.composer__hintrow {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 1px 4px 0 2px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  line-height: 16px;
+  user-select: none;
+}
+
+.composer__count {
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 
 .composer:focus-within {
@@ -120,6 +140,11 @@
 
 .composer__input::placeholder { color: var(--color-text-tertiary); }
 
+/*
+ * 输入框自己不画焦点环：焦点反馈由外层 .composer 卡片的边框 + 光环承担。
+ * 两层环叠在一起就是"框里套框"，看着像控件套控件。
+ * 键盘用户仍然看得到——卡片那圈的对比度按非文本 3:1 调过。
+ */
 .composer__input:focus-visible { outline: none; }
 
 /* 发送：输入区唯一的实色动作 */
@@ -130,6 +155,26 @@
   padding: 0 16px;
   border-radius: 12px;
   font-weight: 600;
+}
+
+/* 按钮里的图标：用 mask 内联 SVG，颜色跟 currentColor（禁用态自动跟着变灰） */
+.composer__icon {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+}
+
+.composer__icon--arrow {
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 12.5V3.5M4.2 7.3 8 3.5l3.8 3.8'/%3E%3C/svg%3E") center / 14px 14px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 12.5V3.5M4.2 7.3 8 3.5l3.8 3.8'/%3E%3C/svg%3E") center / 14px 14px no-repeat;
+}
+
+.composer__icon--square {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
 }
 
 .composer .btn:disabled {

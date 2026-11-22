@@ -150,3 +150,13 @@ export function ToolRequestIcon(): React.JSX.Element {
     </svg>
   );
 }
+
+/** 搜索：左栏过滤同事 / 面板搜索共用 */
+export function SearchIcon(): React.JSX.Element {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="m10.2 10.2 3.2 3.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}

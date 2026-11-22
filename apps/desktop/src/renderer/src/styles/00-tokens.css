@@ -171,8 +171,54 @@ body {
   font-feature-settings: "kern" 1, "liga" 1;
 }
 
-/* 细滚动条：现代桌面应用的默认观感 */
+/* 细滚动条：现代桌面应用的默认观感。滑块在 hover 时才明显，静止时几乎不可见 */
 * {
   scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--color-text-tertiary) 45%, transparent) transparent;
+  scrollbar-color: color-mix(in srgb, var(--color-text-tertiary) 32%, transparent) transparent;
+}
+
+*:hover {
+  scrollbar-color: color-mix(in srgb, var(--color-text-tertiary) 55%, transparent) transparent;
+}
+
+/* 选中文字用品牌色浅染，而不是系统蓝 */
+::selection {
+  background: color-mix(in srgb, var(--brand-500) 24%, transparent);
+  color: var(--color-text-primary);
+}
+
+/*
+ * 全局按压反馈：可点元素按下时缩一点。
+ * 只动 transform，不触发布局；已经自己写过 transform 的元素（如色板放大）不受影响，
+ * 因为它们的选择器更具体。
+ */
+button:not(:disabled):active,
+.btn:not(:disabled):active,
+[role="option"]:active,
+[role="tab"]:active {
+  transform: scale(0.985);
+}
+
+/* 触屏 / 精确指针之外的设备不做悬停抬升，避免"点一下就卡住" */
+@media (hover: hover) and (pointer: fine) {
+  .tool,
+  .job,
+  .pending,
+  .grant,
+  .session-item,
+  .archived {
+    transition:
+      border-color var(--dur-fast) var(--ease-out-quint),
+      box-shadow var(--dur-fast) var(--ease-out-quint),
+      transform var(--dur-fast) var(--ease-out-quint);
+  }
+
+  .tool:hover,
+  .job:hover,
+  .grant:hover,
+  .session-item:hover,
+  .archived:hover {
+    border-color: var(--color-border-strong);
+    box-shadow: var(--shadow-float);
+  }
 }

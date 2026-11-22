@@ -26,12 +26,81 @@
 .sidebar__title {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   height: 26px;
   padding: 0 10px;
   color: var(--color-text-tertiary);
   font-size: var(--text-2xs);
   font-weight: 650;
   letter-spacing: 0.02em;
+}
+
+.sidebar__count {
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+/* 侧栏搜索：真实过滤，不是装饰 */
+.sidebar__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  margin: 2px 4px 6px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-tertiary);
+  box-shadow: var(--shadow-card);
+  transition:
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
+}
+
+.sidebar__search:focus-within {
+  border-color: color-mix(in srgb, var(--brand-500) 50%, var(--color-border));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--brand-500) 10%, transparent),
+    var(--shadow-card);
+}
+
+.sidebar__search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.sidebar__search input::placeholder { color: var(--color-text-tertiary); }
+
+.sidebar__search-clear {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sidebar__no-match {
+  margin: 8px 10px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  text-align: center;
 }
 
 .bot-list {

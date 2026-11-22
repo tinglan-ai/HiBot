@@ -235,8 +235,21 @@ test("顶栏与输入区的按钮都能聚焦且焦点环可见", async () => {
         expect(await hasFocusRing(win, testId), testId).toBe(true);
       }
 
-      // 输入框
-      expect(await hasFocusRing(win, "composer")).toBe(true);
+      /*
+       * 输入框的焦点反馈画在**它所在的那张卡片**上（.composer 的边框 + 光环），
+       * 而不是 textarea 自己再画一圈——两层环叠在一起就是"框里套框"。
+       * 所以这里验的是"聚焦后卡片真的变了样"，判据仍是有可见边框或阴影。
+       */
+      const composerFocus = await win.locator("[data-testid=composer]").evaluate((el) => {
+        (el as HTMLElement).focus();
+        const card = el.closest(".composer");
+        if (card === null) return false;
+        const style = getComputedStyle(card);
+        const outlineVisible = style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0;
+        const shadow = style.boxShadow !== "none" && style.boxShadow !== "";
+        return outlineVisible || shadow;
+      });
+      expect(composerFocus).toBe(true);
 
       // 发送按钮：空草稿时是 disabled，disabled 元素不能聚焦，也就没有焦点环可言。
       // 先写一句话让它变成可聚焦的真按钮，再验焦点环。

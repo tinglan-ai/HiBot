@@ -87,21 +87,36 @@
   padding: var(--space-2) 0;
 }
 
+/* 骨架条：一道扫光。比整体呼吸更能说明"正在来"，也不让整块一起闪 */
 .feedback__bone {
+  position: relative;
   display: block;
   height: 12px;
+  overflow: hidden;
   border-radius: var(--radius-sm);
-  background: var(--color-border);
-  animation: feedback-bone 1.2s var(--ease-out-quint) infinite;
+  background: var(--color-surface-2);
+}
+
+.feedback__bone::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--color-text-primary) 9%, transparent) 45%,
+    transparent
+  );
+  transform: translateX(-100%);
+  animation: feedback-shimmer 1.5s var(--ease-in-out-cubic) infinite;
+}
+
+@keyframes feedback-shimmer {
+  to { transform: translateX(100%); }
 }
 
 .feedback__bone:nth-child(2n) { width: 72%; }
 .feedback__bone:nth-child(3n) { width: 88%; }
-
-@keyframes feedback-bone {
-  0%, 100% { opacity: 0.45; }
-  50% { opacity: 1; }
-}
 
 /* ---------- 启动向导（HIB-053） ----------
    这是一块"首次使用的门面"：全屏暖底 + 品牌光斑，卡片本身保持克制。

@@ -387,6 +387,7 @@ export function TasksPanel({
           <span className="job__status" data-testid="job-status">
             {stoppingNow ? "停止中…" : TASK_STATUS_LABEL[task.status]}
           </span>
+          <span className="job__kind">后台任务</span>
           <code className="job__command" title={task.command}>
             {commandHead(task.command)}
           </code>

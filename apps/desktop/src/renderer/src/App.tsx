@@ -33,7 +33,7 @@ import { archiveCountLabel } from "./lib/count-label.js";
 import { onOpen } from "./lib/ui-events.js";
 import { formatLastActive } from "./lib/time.js";
 import { chatReducer, initialChatState, pendingMessages } from "./state/chat.js";
-import { ArchiveIcon } from "./components/ui/icons.js";
+import { ArchiveIcon, SearchIcon } from "./components/ui/icons.js";
 import { DelayedSkeleton, EmptyState, ErrorState, Skeleton } from "./components/feedback.js";
 import { OfflineBanner, type OfflinePhase } from "./components/offline-banner.js";
 import { PanelBoundary } from "./components/panel-fallback.js";
@@ -211,6 +211,8 @@ export function App(): React.JSX.Element {
    */
   const [bannerHidden, setBannerHidden] = useState(false);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
+  /** 左栏搜索：只过滤显示，不改变当前选中 */
+  const [botQuery, setBotQuery] = useState("");
   const [currentAgentId, setCurrentAgentId] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [state, dispatch] = useReducer(chatReducer, initialChatState);
@@ -495,6 +497,13 @@ export function App(): React.JSX.Element {
 
   // 左栏、顶栏、对话面板都读这一条：派生值，不另存一份 state，否则要多处手工同步
   const currentAgent = agents.find((a) => a.id === currentAgentId) ?? null;
+  const visibleAgents = useMemo(() => {
+    const query = botQuery.trim().toLowerCase();
+    if (query === "") return agents;
+    return agents.filter(
+      (agent) => agent.name.toLowerCase().includes(query) || agent.emoji.includes(query),
+    );
+  }, [agents, botQuery]);
   /**
    * 窗口标题跟着当前 Bot 变：`<Bot 名> · HiBot`（ADR-0012）。
    *
@@ -2290,9 +2299,35 @@ export function App(): React.JSX.Element {
         ) : null}
         {/* tabIndex=-1：只做程序化聚焦的落点（打开抽屉时焦点进这里，读屏才会念出「Bot 列表」） */}
         <aside className="sidebar" aria-label="Bot 列表" ref={sidebarRef} tabIndex={-1}>
-          <div className="sidebar__title">Bot</div>
+          <div className="sidebar__title">
+            <span>Bot</span>
+            {agents.length === 0 ? null : <span className="sidebar__count">{agents.length}</span>}
+          </div>
+          {agents.length === 0 ? null : (
+            <label className="sidebar__search">
+              <SearchIcon />
+              <input
+                value={botQuery}
+                onChange={(event) => setBotQuery(event.target.value)}
+                placeholder="搜索同事"
+                aria-label="搜索同事"
+                spellCheck={false}
+                data-testid="bot-search"
+              />
+              {botQuery === "" ? null : (
+                <button
+                  type="button"
+                  className="sidebar__search-clear"
+                  aria-label="清空搜索"
+                  onClick={() => setBotQuery("")}
+                >
+                  ×
+                </button>
+              )}
+            </label>
+          )}
           <ul className="bot-list" data-testid="bot-list">
-            {agents.map((agent) => {
+            {visibleAgents.map((agent) => {
               const active = agent.id === currentAgentId;
               return (
                 <li key={agent.id}>
@@ -2363,6 +2398,10 @@ export function App(): React.JSX.Element {
                   hint="点下面的「+ 新建 Bot」，或者走一遍启动向导。"
                   testId="bot-list-empty"
                 />
+              </li>
+            ) : visibleAgents.length === 0 ? (
+              <li>
+                <p className="sidebar__no-match">没有匹配的同事</p>
               </li>
             ) : null}
           </ul>
@@ -2730,6 +2769,7 @@ export function App(): React.JSX.Element {
                 ))}
               </ul>
             ) : null}
+            <div className="composer__row">
             <textarea
               ref={inputRef}
               className="composer__input"
@@ -2747,7 +2787,7 @@ export function App(): React.JSX.Element {
                   ? "正在准备对话…"
                   : loadingSession
                     ? "正在读取这段对话…"
-                    : "发消息…（Enter 发送，Shift+Enter 换行）"
+                    : "发消息…"
               }
               // placeholder 不算标签：读屏只会念"编辑框"，用户得自己试出来这是发消息的地方
               aria-label="消息内容"
@@ -2827,19 +2867,26 @@ export function App(): React.JSX.Element {
               data-testid="composer"
             />
             {sending ? (
-              <button className="btn btn--ghost" onClick={() => void stop()} data-testid="stop">
+              <button className="btn btn--ghost composer__stop" onClick={() => void stop()} data-testid="stop">
+                <span className="composer__icon composer__icon--square" aria-hidden="true" />
                 停止
               </button>
             ) : (
               <button
-                className="btn"
+                className="btn composer__send"
                 onClick={() => void send()}
                 disabled={!draft.trim() || sessionId === null || loadingSession}
                 data-testid="send"
               >
                 发送
+                <span className="composer__icon composer__icon--arrow" aria-hidden="true" />
               </button>
             )}
+            </div>
+            <div className="composer__hintrow" aria-hidden="true">
+              <span>Enter 发送 · Shift+Enter 换行</span>
+              {draft.length === 0 ? null : <span className="composer__count">{draft.length} 字</span>}
+            </div>
           </footer>
         </main>
       </div>
