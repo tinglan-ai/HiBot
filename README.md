@@ -404,18 +404,80 @@ providers:
 
 ## 开发
 
+### 换一台电脑：从 clone 到能跑
+
+只需要 **Node 24+**（自带 corepack）与一个 Git。**不要全局装 pnpm**——仓库锁的是 corepack 那条路。
+
 ```bash
-# 需要 Node 24+
-pnpm install
-pnpm dev          # 启动开发环境
-pnpm test         # 单元 + 集成测试
-pnpm test:e2e     # Playwright 端到端（真 Electron）
-pnpm build        # 生产构建
-pnpm package:win  # 打 Windows 安装包（自带四步校验，见下）
+git clone <这个仓库> HiBot && cd HiBot
+
+corepack enable                 # 一次性：让 corepack 接管 pnpm
+corepack pnpm install           # 装依赖（有网时去掉 --offline）
+
+# ★ 先构建工作区包，再做别的
+corepack pnpm -r --filter "./packages/**" build
+
+corepack pnpm dev               # 起开发环境（Electron 窗口）
+```
+
+> **第 4 步不能省。** `apps/desktop` 依赖 `@hibot/protocol`、`@hibot/store`、`@hibot/host` 的
+> **构建产物**（`dist/`，不进仓库）。不先构建包，dev 会死在解析 `@hibot/protocol/pure`。
+> 拉完新代码后如果只改了 `packages/`，也要重跑一次这条。
+
+### 常用命令
+
+```bash
+corepack pnpm -r --filter "./packages/**" build   # 构建工作区包（改 packages/ 后必跑）
+corepack pnpm dev                                 # 开发环境
+corepack pnpm -r test                             # 全部单测（约 1400 条）
+corepack pnpm -r typecheck                        # 六个 tsconfig 全过
+corepack pnpm lint                                # oxlint --deny-warnings
+npx playwright test                               # 端到端（真 Electron，全量约 55 分钟）
+npx playwright test e2e/cards.spec.ts --workers=1  # 只跑一个 spec（够快，推荐）
+corepack pnpm build                               # 生产构建
+corepack pnpm package:win                         # Windows 安装包（四步校验，见下）
 ```
 
 **不需要** Visual Studio Build Tools——因为不用 `better-sqlite3`。
 `nut-js` 有预编译二进制，也不需要编译。
+
+### 仓库里有什么
+
+| 目录 | 是什么 |
+| --- | --- |
+| `apps/desktop` | Electron 桌面端：主进程 / preload / 渲染器 |
+| `packages/protocol` | 共享类型与 zod schema（含给渲染器用的 `/pure` 子路径） |
+| `packages/store` | `node:sqlite` 仓储层 + `migrations/` |
+| `packages/host` | 本地 HTTP + SSE 宿主（Agent 内核、工具编排、审批） |
+| `packages/tools` | 内置工具（读写文件 / 命令 / 搜索 / 后台任务） |
+| `packages/llm` | 模型接入层与 mock provider |
+| `e2e` | Playwright 端到端（真 Electron 窗口） |
+| `docs-internal` | **产品与工程文档**（产品需求、架构、ADR、前端规范、开发进度、踩坑清单）——换机器继续开发主要看这里 |
+| `.tmp/` | 本地产物：截图、探测脚本、临时 worktree（**不进仓库**） |
+
+### 文档怎么读
+
+`docs-internal/README.md` 是索引。三条主线：
+
+1. **要改产品** → `00-产品/`（PRD、交互与信息架构、Bot 创建与人格、开发进度）
+2. **要改代码** → `10-架构/`（总体架构、数据模型、Agent 内核、工具与权限、模型接入）+ `20-前端/`（设计系统、UI 规范、性能预算）
+3. **要知道为什么这么做** → `50-决策/`（ADR，每条都写了被否掉的方案与理由）
+
+`00-产品/07-开发进度.md` 末尾有「已知缺陷」与「下一轮」，接手前先读它。
+
+### 密钥不进仓库
+
+仓库里任何地方都不该出现真密钥。唯一的例外目录是 `docs-internal/.local/`（**已 gitignore**）：
+从旧机器带过来的密钥原文放在那里，只在本机可读。**换一台电脑时它是空的**——新机器自己配模型 Key，
+或者在设置界面里填一次（会写进宿主侧的 safeStorage/DPAPI，不出本机）。
+
+### 两台机器来回开发
+
+正常 `git pull` / `git push` 就行。有三件事要注意：
+
+1. **`corepack pnpm install`**：`pnpm-lock.yaml` 进了仓库，另一台机器改过依赖后拉下来要重跑一次。
+2. **改了 `packages/` 就重跑** `corepack pnpm -r --filter "./packages/**" build`，否则 `apps/desktop` 读到的是旧 `dist`。
+3. **换行已统一为 LF**（`.gitattributes` 的 `* text=auto eol=lf`）：别让本机的 `core.autocrlf=true` 把整份文件变成 CRLF 再提交，那样每次 diff 都是整文件。
 
 **渲染器代码分割**：首屏只加载主 chunk（左栏、消息流、输入框、顶栏），
 设置 / 审批中心 / 任务中心 / 对话面板 / Bot 表单 / 群聊创建 / 已归档 / 快捷键速查
