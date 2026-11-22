@@ -272,11 +272,22 @@ export function SettingsPanel({
               正在读取网关…
             </p>
           ) : providers.providers.length === 0 ? (
-            <p className="settings__hint">还没有网关。填一个地址和密钥，第一个会自动成为默认网关。</p>
+            <p className="settings__hint providers__empty">
+              还没有网关。填一个地址和密钥，第一个会自动成为默认网关。
+            </p>
           ) : (
             <div className="providers" data-testid="settings-providers">
               {providers.providers.map((provider) => (
-                <div className="provider-row" key={provider.id} data-testid="settings-provider">
+                <div
+                  className="provider-row"
+                  key={provider.id}
+                  data-testid="settings-provider"
+                  data-editing={editingId === provider.id ? "true" : undefined}
+                >
+                  {/* 首字母徽记：让每行网关有身份，长列表里扫起来不必逐字读名字 */}
+                  <span className="provider-row__mark" aria-hidden="true">
+                    {provider.name.trim().slice(0, 1) || "网"}
+                  </span>
                   <div className="provider-row__main">
                     <span className="provider-row__name">
                       {provider.name}
@@ -352,84 +363,88 @@ export function SettingsPanel({
             </div>
           )}
 
-          <p className="provider-form__title">
-            {editingId === null ? "新增网关" : `编辑网关：${form.name || "未命名"}`}
-          </p>
+          {/* 表单字段收进一张浅底卡片：与上方的网关列表是"选谁"和"改谁"两层，
+              不是一列从头到尾的裸表单 */}
+          <div className="settings__form">
+            <p className="provider-form__title">
+              {editingId === null ? "新增网关" : `编辑网关：${form.name || "未命名"}`}
+            </p>
 
-          <label className="settings__field">
-            <span className="settings__label">名字</span>
-            <input
-              className="settings__input"
-              maxLength={40}
-              spellCheck={false}
-              autoComplete="off"
-              placeholder="例如 公司网关、便宜模型"
-              value={form.name}
-              onChange={(event) => {
+            <label className="settings__field">
+              <span className="settings__label">名字</span>
+              <input
+                className="settings__input"
+                maxLength={40}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="例如 公司网关、便宜模型"
+                value={form.name}
+                onChange={(event) => {
+                  setDirty(true);
+                  setForm((f) => ({ ...f, name: event.target.value }));
+                }}
+                data-testid="settings-provider-name"
+              />
+              {dirty && nameError !== null ? <span className="settings__error">{nameError}</span> : null}
+            </label>
+
+            <label className="settings__field">
+              <span className="settings__label">网关地址</span>
+              <input
+                className="settings__input"
+                autoFocus
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="https://your-gateway.example.com/v1"
+                value={form.baseURL}
+                onChange={(event) => {
+                  setDirty(true);
+                  setForm((f) => ({ ...f, baseURL: event.target.value }));
+                }}
+                data-testid="settings-baseurl"
+              />
+              {dirty && errors.baseURL ? <span className="settings__error">{errors.baseURL}</span> : null}
+            </label>
+
+            <ModelNameField
+              client={client}
+              providerId={editingId}
+              label="模型名"
+              placeholder="例如 deepseek-v3.2"
+              value={form.model}
+              onChange={(next) => {
                 setDirty(true);
-                setForm((f) => ({ ...f, name: event.target.value }));
+                setForm((f) => ({ ...f, model: next }));
               }}
-              data-testid="settings-provider-name"
+              // 未保存的新网关还没有 id：清单接口只能按已保存的配置拉
+              disabled={busy}
+              disabledHint="先保存这个网关，再获取模型列表"
+              fieldError={dirty ? (errors.model ?? null) : null}
+              testId="settings-model"
             />
-            {dirty && nameError !== null ? <span className="settings__error">{nameError}</span> : null}
-          </label>
 
-          <label className="settings__field">
-            <span className="settings__label">网关地址</span>
-            <input
-              className="settings__input"
-              autoFocus
-              spellCheck={false}
-              autoComplete="off"
-              placeholder="https://your-gateway.example.com/v1"
-              value={form.baseURL}
-              onChange={(event) => {
-                setDirty(true);
-                setForm((f) => ({ ...f, baseURL: event.target.value }));
-              }}
-              data-testid="settings-baseurl"
-            />
-            {dirty && errors.baseURL ? <span className="settings__error">{errors.baseURL}</span> : null}
-          </label>
-
-          <ModelNameField
-            client={client}
-            providerId={editingId}
-            label="模型名"
-            placeholder="例如 deepseek-v3.2"
-            value={form.model}
-            onChange={(next) => {
-              setDirty(true);
-              setForm((f) => ({ ...f, model: next }));
-            }}
-            // 未保存的新网关还没有 id：清单接口只能按已保存的配置拉
-            disabled={busy}
-            disabledHint="先保存这个网关，再获取模型列表"
-            fieldError={dirty ? (errors.model ?? null) : null}
-            testId="settings-model"
-          />
-
-          <label className="settings__field">
-            <span className="settings__label">API Key</span>
-            <input
-              className="settings__input"
-              type="password"
-              spellCheck={false}
-              autoComplete="new-password"
-              placeholder="留空表示不修改"
-              value={form.apiKey}
-              onChange={(event) => {
-                setDirty(true);
-                setForm((f) => ({ ...f, apiKey: event.target.value }));
-              }}
-              data-testid="settings-apikey"
-            />
-            {keyTail === undefined ? null : (
-              <span className="settings__hint" data-testid="settings-key">
-                {keyLabel(keyTail)}
-              </span>
-            )}
-          </label>
+            <label className="settings__field">
+              <span className="settings__label">API Key</span>
+              <input
+                className="settings__input"
+                type="password"
+                spellCheck={false}
+                autoComplete="new-password"
+                placeholder="留空表示不修改"
+                value={form.apiKey}
+                onChange={(event) => {
+                  setDirty(true);
+                  setForm((f) => ({ ...f, apiKey: event.target.value }));
+                }}
+                data-testid="settings-apikey"
+              />
+              {keyTail === undefined ? null : (
+                <span className="settings__hint" data-testid="settings-key">
+                  {keyLabel(keyTail)}
+                </span>
+              )}
+            </label>
+          </div>
 
           {/*
             外观（M2-HIB-101/102）：独立一段。
