@@ -9,22 +9,23 @@
  */
 .group-manage {
   margin: 0 0 var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-2);
 }
 
 .group-manage__row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: 8px;
 }
 
 .group-manage__label {
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: var(--text-xs);
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -33,13 +34,15 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 4px 3px 8px;
+  min-height: 28px;
+  padding: 3px 4px 3px 10px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-full);
-  background: var(--color-bg);
+  background: var(--color-surface);
   color: var(--color-text-primary);
-  font-size: 12px;
+  font-size: var(--text-xs);
   white-space: nowrap;
+  box-shadow: 0 1px 2px rgb(31 20 15 / 4%);
 }
 
 .group-chip__name {
@@ -54,10 +57,10 @@
   padding: 0 4px;
 }
 
-/* 点击区域给够 18px：12px 的字配一个小叉，点起来像在拆炸弹 */
+/* 点击区域给够 20px：12px 的字配一个小叉，点起来像在拆炸弹 */
 .group-chip__remove {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   display: inline-grid;
   place-items: center;
   border: none;
@@ -82,7 +85,7 @@
 /*
  * 图标按钮的焦点环。
  *
- * .group-chip__remove 是纯图标（✕）且只有 18px，没有焦点环时键盘用户
+ * .group-chip__remove 是纯图标（✕）且只有 20px，没有焦点环时键盘用户
  * 完全看不出自己停在哪一个成员身上——这一格是会把人踢出群聊的动作。
  */
 .group-chip__remove:focus-visible {
@@ -93,15 +96,18 @@
 
 .group-manage__add {
   width: auto;
-  height: 28px;
-  padding: 0 var(--space-2);
-  font-size: 12px;
+  height: 30px;
+  padding: 0 10px;
+  border-color: var(--color-border);
+  background: var(--color-surface);
+  font-size: var(--text-xs);
 }
 
 .group-manage__hint {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   color: var(--color-text-tertiary);
-  font-size: 11px;
+  font-size: var(--text-2xs);
+  line-height: 17px;
 }
 
 .group-manage__hint code {
@@ -114,14 +120,14 @@
 /*
  * 摘要回答的是"这个群到底聊了什么、定下了什么"，和成员名单一样属于
  * "这个群是什么"的元信息。但它以前和下面的会话行同底同圆角，扫一眼就是
- * "列表里多了一条"；现在用比会话行（--color-surface + --radius-md）高一档的
- * --color-raised 底和 --radius-lg：底色与圆角都不同，不用读字也知道这是块元信息。
+ * "列表里多了一条"；现在用比会话行高一档的 --color-raised 底和更大的圆角：
+ * 底色与圆角都不同，不用读字也知道这是块元信息。
  * 不再另加左侧品牌竖线——两种记号叠在一起只会让这个块更花。
  */
 .group-summary {
   margin: 0 0 var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
   border-radius: var(--radius-lg);
   background: var(--color-raised);
 }
@@ -131,31 +137,43 @@
  * 比正文小一档但不抢面板大标题「对话」的位置，读屏则靠它把这块念成区域名。
  */
 .group-summary__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0 0 var(--space-2);
   color: var(--color-text-primary);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: 650;
+}
+
+.group-summary__title::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--color-brand-solid);
 }
 
 /* 没有摘要时的那句引导：说清"这块是干什么的"，而不是留一片空白 */
 .group-summary__lead {
   margin: 0;
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: var(--text-xs);
+  line-height: 19px;
 }
 
 .group-summary__text {
   margin: 0;
   color: var(--color-text-primary);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: var(--text-sm);
+  line-height: 1.6;
 }
 
 .group-summary__points {
   margin: 6px 0 0;
   padding-left: 18px;
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.7;
 }
 
@@ -173,7 +191,7 @@
 .group-summary__meta {
   margin: 6px 0 0;
   color: var(--color-text-tertiary);
-  font-size: 11px;
+  font-size: var(--text-2xs);
 }
 
 /*
@@ -192,7 +210,7 @@
 .group-summary__note {
   margin: 6px 0 0;
   color: var(--color-text-tertiary);
-  font-size: 11px;
+  font-size: var(--text-2xs);
 }
 
 .group-summary__actions {
@@ -205,5 +223,146 @@
 /* "会调用一次模型"：花钱的事得在按下去之前就看见 */
 .group-summary__cost {
   color: var(--color-text-tertiary);
-  font-size: 11px;
+  font-size: var(--text-2xs);
+}
+
+
+/* ============================================================
+   新建群聊：成员选择
+   ============================================================ */
+/*
+ * 这段规则原本写在 80-tasks.css 里，是裸行 + 原生 checkbox 的列表。
+ * 84-group 在 80 之后加载，这里按"可选卡片"重画；类名与结构都不动，
+ * 只把视觉换成和全站一致的卡片选择。
+ */
+.group-members {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 300px;
+  overflow-y: auto;
+  margin: 4px 0 16px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-2);
+}
+
+/* 主 Bot 不是"可选之一"：用品牌浅底 + 右标签说明它在群里的身份，不用虚线框 */
+.group-members__host {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--brand-500) 32%, var(--color-border));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--brand-500) 6%, var(--color-surface));
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+}
+
+/* 候选成员：整行是一张可选卡，checkbox 只是卡内的状态点 */
+.group-member {
+  display: grid;
+  grid-template-columns: 18px 22px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-fast) var(--ease-out-quint);
+}
+
+.group-member:hover {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-card);
+}
+
+.group-member:has(input:checked) {
+  border-color: var(--color-brand-solid);
+  background: color-mix(in srgb, var(--brand-500) 8%, var(--color-surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 10%, transparent);
+}
+
+.group-member:has(input:checked) > span:last-child {
+  color: var(--color-brand-solid);
+  font-weight: 600;
+}
+
+/* 原生 checkbox 重画成 18px 状态点：保持键盘可操作，只是不再"裸" */
+.group-member input[type="checkbox"] {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1.5px solid var(--color-border-strong);
+  border-radius: 6px;
+  background: var(--color-surface);
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint);
+}
+
+.group-member input[type="checkbox"]::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  margin-top: -2px;
+  border-bottom: 2px solid var(--n-0);
+  border-left: 2px solid var(--n-0);
+  transform: rotate(-45deg) scale(0);
+  transition: transform var(--dur-fast) var(--ease-out-quint);
+}
+
+.group-member input[type="checkbox"]:checked {
+  border-color: var(--color-brand-solid);
+  background: var(--color-brand-solid);
+}
+
+.group-member input[type="checkbox"]:checked::after {
+  transform: rotate(-45deg) scale(1);
+}
+
+.group-member input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.group-member input[type="checkbox"]:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.group-members__tag {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.group-member__emoji,
+.group-members__emoji {
+  font-size: var(--text-md);
+}
+
+/* 候选为空 / 读取失败时，错误态与空态不应该被凹槽挤得贴边 */
+.group-members .feedback {
+  margin: 0;
 }

@@ -332,73 +332,75 @@ export function OnboardingWizard({
               用你自己的网关和 Key。密钥加密存在这台机器上，界面上只会显示尾号。
             </p>
 
-            <label className="settings__field">
-              <span className="settings__label">网关地址</span>
-              <input
-                className="settings__input"
-                autoFocus
-                spellCheck={false}
-                autoComplete="off"
-                placeholder="https://your-gateway.example.com/v1"
-                value={draft.baseURL}
-                onChange={(event) => {
-                  setTested(false);
-                  patch({ baseURL: event.target.value });
-                }}
-                data-testid="onboarding-baseurl"
-              />
-              {check.ok || draft.baseURL.trim() === "" ? null : (
-                <span className="settings__error">{check.errors.baseURL}</span>
-              )}
-            </label>
+            <div className="onboarding__form">
+              <label className="settings__field">
+                <span className="settings__label">网关地址</span>
+                <input
+                  className="settings__input"
+                  autoFocus
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="https://your-gateway.example.com/v1"
+                  value={draft.baseURL}
+                  onChange={(event) => {
+                    setTested(false);
+                    patch({ baseURL: event.target.value });
+                  }}
+                  data-testid="onboarding-baseurl"
+                />
+                {check.ok || draft.baseURL.trim() === "" ? null : (
+                  <span className="settings__error">{check.errors.baseURL}</span>
+                )}
+              </label>
 
-            <ModelNameField
-              client={client}
-              // 保存过网关才有 id：清单接口只按宿主里**已保存**的那份地址与密钥去问
-              providerId={providerId}
-              label="模型名"
-              placeholder="例如 deepseek-v3.2"
-              value={draft.model}
-              onChange={(next) => {
-                setTested(false);
-                patch({ model: next });
-              }}
-              disabled={busy}
-              disabledHint="保存网关之后才能取列表：点「测试连接」会先保存再测"
-              /*
-               * 灰着的按钮自己说不出原因，所以这里当面写清：保存之后就能取列表，
-               * 而模型名本来也可以手敲——不能让人以为"必须先有清单才能填"。
-               */
-              hint={
-                providerId === null
-                  ? "清单只是帮你选模型名：点「测试连接」会先保存网关，保存完这里就能取列表，模型名也可以直接敲。"
-                  : undefined
-              }
-              testId="onboarding-model"
-            />
-
-            <label className="settings__field">
-              <span className="settings__label">API Key</span>
-              <input
-                className="settings__input"
-                // type=password：明文不回显。这是"密钥一步都不出宿主"在界面上的那一半
-                type="password"
-                spellCheck={false}
-                autoComplete="new-password"
-                placeholder={draft.modelConfigured ? "已保存，留空表示不修改" : "sk-…"}
-                value={apiKey}
-                onChange={(event) => {
+              <ModelNameField
+                client={client}
+                // 保存过网关才有 id：清单接口只按宿主里**已保存**的那份地址与密钥去问
+                providerId={providerId}
+                label="模型名"
+                placeholder="例如 deepseek-v3.2"
+                value={draft.model}
+                onChange={(next) => {
                   setTested(false);
-                  setApiKey(event.target.value);
+                  patch({ model: next });
                 }}
-                data-testid="onboarding-apikey"
+                disabled={busy}
+                disabledHint="保存网关之后才能取列表：点「测试连接」会先保存再测"
+                /*
+                 * 灰着的按钮自己说不出原因，所以这里当面写清：保存之后就能取列表，
+                 * 而模型名本来也可以手敲——不能让人以为"必须先有清单才能填"。
+                 */
+                hint={
+                  providerId === null
+                    ? "清单只是帮你选模型名：点「测试连接」会先保存网关，保存完这里就能取列表，模型名也可以直接敲。"
+                    : undefined
+                }
+                testId="onboarding-model"
               />
-              {draft.modelConfigured ? (
-                <span className="settings__hint" data-testid="onboarding-key">
-                  {keyLabel(draft.modelTail)}
-                </span>
-              ) : null}
-            </label>
+
+              <label className="settings__field">
+                <span className="settings__label">API Key</span>
+                <input
+                  className="settings__input"
+                  // type=password：明文不回显。这是"密钥一步都不出宿主"在界面上的那一半
+                  type="password"
+                  spellCheck={false}
+                  autoComplete="new-password"
+                  placeholder={draft.modelConfigured ? "已保存，留空表示不修改" : "sk-…"}
+                  value={apiKey}
+                  onChange={(event) => {
+                    setTested(false);
+                    setApiKey(event.target.value);
+                  }}
+                  data-testid="onboarding-apikey"
+                />
+                {draft.modelConfigured ? (
+                  <span className="settings__hint" data-testid="onboarding-key">
+                    {keyLabel(draft.modelTail)}
+                  </span>
+                ) : null}
+              </label>
+            </div>
 
             {status === null ? null : (
               <div
@@ -487,84 +489,102 @@ export function OnboardingWizard({
               )
             ) : null}
 
-            <label className="settings__field">
-              <span className="settings__label">名字</span>
-              <input
-                className="settings__input"
-                autoFocus
-                maxLength={40}
-                spellCheck={false}
-                autoComplete="off"
-                placeholder={DEFAULT_BOT_NAME}
-                value={draft.botName}
-                onChange={(event) => patch({ botName: event.target.value })}
-                data-testid="onboarding-bot-name"
-              />
-            </label>
+            <section className="onboarding__section" aria-labelledby="onboarding-identity-title">
+              <header className="onboarding__section-head">
+                <h2 className="onboarding__section-title" id="onboarding-identity-title">
+                  身份
+                </h2>
+                <span className="onboarding__section-hint">名字和头像</span>
+              </header>
 
-            <div className="settings__field">
-              <span className="settings__label" id="onboarding-avatar-label">
-                头像
-              </span>
-              {/* 复用现有的 12 个内置头像：向导里再造一套图案，等于同一件事有两个真相 */}
-              <div className="avatar-picker__grid" role="group" aria-labelledby="onboarding-avatar-label">
-                {AVATAR_PRESETS.map((preset) => {
-                  const value = `preset:${preset.id}`;
-                  const active = draft.avatar === value;
-                  const Svg = preset.Svg;
-                  return (
+              <label className="settings__field">
+                <span className="settings__label">名字</span>
+                <input
+                  className="settings__input"
+                  autoFocus
+                  maxLength={40}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder={DEFAULT_BOT_NAME}
+                  value={draft.botName}
+                  onChange={(event) => patch({ botName: event.target.value })}
+                  data-testid="onboarding-bot-name"
+                />
+              </label>
+
+              <div className="settings__field">
+                <span className="settings__label" id="onboarding-avatar-label">
+                  头像
+                </span>
+                {/* 复用现有的 12 个内置头像：向导里再造一套图案，等于同一件事有两个真相 */}
+                <div className="avatar-picker__grid" role="group" aria-labelledby="onboarding-avatar-label">
+                  {AVATAR_PRESETS.map((preset) => {
+                    const value = `preset:${preset.id}`;
+                    const active = draft.avatar === value;
+                    const Svg = preset.Svg;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`avatar-picker__preset${active ? " avatar-picker__preset--active" : ""}`}
+                        aria-pressed={active}
+                        aria-label={`${preset.category}头像：${preset.label}`}
+                        title={`${preset.category} · ${preset.label}`}
+                        onClick={() => patch({ avatar: active ? null : value })}
+                        data-testid={`onboarding-avatar-${preset.id}`}
+                      >
+                        <span className="avatar-picker__preset-icon">
+                          <Svg />
+                        </span>
+                        <span className="avatar-picker__preset-label">{preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="onboarding__preview">
+                  <BotAvatar agent={{ emoji: effectiveBot?.emoji ?? "🤖", avatar: draft.avatar }} size={40} />
+                  <span className="settings__hint">{draft.botName.trim() === "" ? DEFAULT_BOT_NAME : draft.botName}</span>
+                </div>
+              </div>
+            </section>
+
+            <section className="onboarding__section" aria-labelledby="onboarding-persona-title">
+              <header className="onboarding__section-head">
+                <h2 className="onboarding__section-title" id="onboarding-persona-title">
+                  人格
+                </h2>
+                <span className="onboarding__section-hint">决定它怎么说话</span>
+              </header>
+
+              <div className="settings__field">
+                <span className="settings__label">人格</span>
+                <div className="bot-templates">
+                  {PERSONA_TEMPLATES.map((template) => (
                     <button
-                      key={preset.id}
+                      key={template.label}
                       type="button"
-                      className={`avatar-picker__preset${active ? " avatar-picker__preset--active" : ""}`}
-                      aria-pressed={active}
-                      aria-label={`${preset.category}头像：${preset.label}`}
-                      title={`${preset.category} · ${preset.label}`}
-                      onClick={() => patch({ avatar: active ? null : value })}
-                      data-testid={`onboarding-avatar-${preset.id}`}
+                      className="btn btn--ghost btn--sm"
+                      aria-pressed={draft.persona === template.text}
+                      // 模板只是起点：填进去还能接着改，所以直接覆盖 textarea 的值
+                      onClick={() => patch({ persona: template.text })}
+                      data-testid={`onboarding-persona-${template.label}`}
                     >
-                      <span className="avatar-picker__preset-icon">
-                        <Svg />
-                      </span>
-                      <span className="avatar-picker__preset-label">{preset.label}</span>
+                      {template.label}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
+                <textarea
+                  className="settings__textarea onboarding__persona"
+                  rows={5}
+                  maxLength={4000}
+                  placeholder="或者自己写：你是谁、什么风格、怎么工作、不做什么"
+                  value={draft.persona}
+                  onChange={(event) => patch({ persona: event.target.value })}
+                  aria-label="人格"
+                  data-testid="onboarding-persona"
+                />
               </div>
-              <div className="onboarding__preview">
-                <BotAvatar agent={{ emoji: effectiveBot?.emoji ?? "🤖", avatar: draft.avatar }} size={40} />
-                <span className="settings__hint">{draft.botName.trim() === "" ? DEFAULT_BOT_NAME : draft.botName}</span>
-              </div>
-            </div>
-
-            <div className="settings__field">
-              <span className="settings__label">人格</span>
-              <div className="bot-templates">
-                {PERSONA_TEMPLATES.map((template) => (
-                  <button
-                    key={template.label}
-                    type="button"
-                    className="btn btn--ghost btn--sm"
-                    aria-pressed={draft.persona === template.text}
-                    // 模板只是起点：填进去还能接着改，所以直接覆盖 textarea 的值
-                    onClick={() => patch({ persona: template.text })}
-                    data-testid={`onboarding-persona-${template.label}`}
-                  >
-                    {template.label}
-                  </button>
-                ))}
-              </div>
-              <textarea
-                className="settings__textarea onboarding__persona"
-                rows={5}
-                maxLength={4000}
-                placeholder="或者自己写：你是谁、什么风格、怎么工作、不做什么"
-                value={draft.persona}
-                onChange={(event) => patch({ persona: event.target.value })}
-                aria-label="人格"
-                data-testid="onboarding-persona"
-              />
-            </div>
+            </section>
 
             {status === null ? null : (
               <div

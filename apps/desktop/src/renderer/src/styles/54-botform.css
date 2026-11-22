@@ -3,9 +3,129 @@
    改顺序等于改动级联优先级，别随意调。 */
 
 /* ---------- Bot 表单弹层（新建 / 设置，复用 .settings 的遮罩与面板） ---------- */
-/* 人格 textarea 加四排模板按钮，420px 会挤成两行一个字，宽一点读得下去 */
+/* 人格 textarea 加四排模板按钮，420px 会挤成两行一个字，宽一点读得下去；
+   分区之后每块都是凹槽，600px 才放得下两列人格字段 */
 .settings__panel--wide {
-  max-width: 520px;
+  max-width: 600px;
+}
+
+/* ---------- 表单分区 ----------
+   身份 / 人格 / 模型 / 档位四块，每块是一层 surface-2 凹槽：
+   面板本身是材质，凹槽负责"把同一件事的字段收在一起"。
+   不给每块再加白卡和阴影——那就是卡片套卡片。 */
+.bot-form__section {
+  margin-bottom: var(--space-4);
+  padding: 16px 16px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 72%, transparent);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-2);
+}
+
+.bot-form__section:last-of-type {
+  margin-bottom: var(--space-3);
+}
+
+.bot-form__section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 68%, transparent);
+}
+
+.bot-form__section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--color-text-primary);
+  font-family: var(--font-display);
+  font-size: var(--text-sm);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.bot-form__section-title::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--color-brand-solid);
+}
+
+.bot-form__section-hint {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 凹槽里的输入框回到白底：surface-2 上的输入框如果还是 surface-2，等于没有边界 */
+.bot-form__section .settings__input,
+.bot-form__section .settings__textarea,
+.bot-form__section .settings__field-row .settings__input {
+  border-color: var(--color-border);
+  background: var(--color-surface);
+}
+
+.bot-form__section .settings__field {
+  margin-bottom: 12px;
+}
+
+.bot-form__section .settings__field:last-child {
+  margin-bottom: 12px;
+}
+
+/* 模板按钮是一组可点的起点，不是三个工具按钮 */
+.bot-form__section .bot-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.bot-form__section .bot-templates .btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  font-size: var(--text-2xs);
+}
+
+.bot-form__section .bot-templates .btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--brand-500) 45%, var(--color-border));
+  color: var(--color-brand-solid);
+}
+
+/* 表单状态：有内容才占位，成功/失败都是一块可读的底色 */
+.settings__panel--wide .settings__status {
+  min-height: 0;
+  margin-top: var(--space-3);
+  padding: 0;
+}
+
+.settings__panel--wide .settings__status:empty {
+  display: none;
+}
+
+.settings__panel--wide .settings__status--ok,
+.settings__panel--wide .settings__status--bad {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+}
+
+.settings__panel--wide .settings__status--ok {
+  background: var(--color-ok-bg);
+  color: var(--color-ok-fg);
+}
+
+.settings__panel--wide .settings__status--bad {
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
 }
 
 /* ---------- 档位上限 ---------- */
@@ -30,3 +150,8 @@
   margin-top: var(--space-2);
 }
 
+/* 弹层底部的动作条沿用设置面板：主按钮只有一个（保存/创建），取消是描边 */
+.settings__panel--wide .settings__actions {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+}
