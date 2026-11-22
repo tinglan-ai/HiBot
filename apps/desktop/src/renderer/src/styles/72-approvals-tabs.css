@@ -1,36 +1,41 @@
-/* 72-approvals-tabs.css —— 审批中心两个页签
-   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
-   改顺序等于改动级联优先级，别随意调。 */
+/* 72-approvals-tabs.css —— 审批中心两个页签（v2：分段控件）
+   顺序在 styles.css 的 @import 列表里固定，改顺序等于改动级联优先级，别随意调。 */
 
 /* ---------- 审批中心的两个页签 ---------- */
 /*
- * 页签贴着一条下边线，选中项用品牌色压一条 2px 的下划线：
- * 不做整块填充，免得和下面的卡片抢视觉重量（面板里已经有琥珀色待审批卡了）。
- * 计数只写成数字，不套胶囊——套上就像一排按钮，用户会以为点它还能选中什么。
+ * 分段控件：外层一块浅色轨道，选中项浮成白底小卡片。
+ * 比起下划线页签，它更能说明"这是同一块内容的两种看法"，也不会和下面的卡片抢视觉重量。
  */
 .approvals-tabs {
   display: flex;
-  gap: var(--space-4);
-  margin: var(--space-3) 0;
-  border-bottom: 1px solid var(--color-border);
+  gap: 4px;
+  margin: var(--space-2) 0 var(--space-5);
+  padding: 4px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
 }
 
 .approvals-tab {
   display: inline-flex;
+  flex: 1 1 0;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 var(--space-1);
-  border: none;
-  border-bottom: 2px solid transparent;
+  height: 34px;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-tertiary);
   font: inherit;
   font-size: var(--text-sm);
+  font-weight: 500;
   cursor: pointer;
   transition:
     color var(--dur-fast) var(--ease-out-quint),
-    border-color var(--dur-fast) var(--ease-out-quint);
+    background var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
 }
 
 .approvals-tab:hover { color: var(--color-text-secondary); }
@@ -41,17 +46,27 @@
 }
 
 .approvals-tab--active {
-  border-bottom-color: var(--color-brand-solid);
+  border-color: var(--color-border);
+  background: var(--color-surface);
   color: var(--color-text-primary);
   font-weight: 600;
+  box-shadow: var(--shadow-card);
 }
 
 .approvals-tab__count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
   color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
 .approvals-tab--active .approvals-tab__count {
+  background: color-mix(in srgb, var(--brand-500) 12%, transparent);
   color: var(--color-brand-solid);
 }

@@ -1,48 +1,74 @@
-/* 80-tasks.css —— 后台任务面板
-   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
-   改顺序等于改动级联优先级，别随意调。 */
+/* 80-tasks.css —— 后台任务面板（v2：任务卡）
+   顺序在 styles.css 的 @import 列表里固定，改顺序等于改动级联优先级，别随意调。 */
 
 /* ---------- 后台任务面板 ---------- */
 .settings__panel--jobs {
-  max-width: 680px;
+  max-width: 720px;
 }
-
 
 .jobs {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 10px;
   margin: var(--space-3) 0 0;
   padding: 0;
   list-style: none;
 }
 
+/* 任务卡：卡头（图标 / 状态点 / 状态胶囊 / Bot / 耗时）+ 命令预览块 + 动作行 */
 .job {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: var(--space-2) var(--space-3);
+  gap: 8px;
+  padding: 14px 16px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-bg);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  transition:
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
+}
+
+.job:hover {
+  border-color: color-mix(in srgb, var(--color-border-strong) 38%, var(--color-border));
+  box-shadow: var(--shadow-float);
 }
 
 /*
- * 一条任务一行：状态点 → 状态字 → 命令首行 → Bot → 耗时（靠右）。
- * 命令吃掉所有剩余宽度并在超长时省略；其余列都不许压缩，
- * 否则窗口一窄就变成"Hi… 耗时 3…"这种读不出来的东西。
+ * 卡头两行：第一行是身份与状态，第二行命令整宽铺成预览块。
+ * 命令可能上千字，必须有自己的整行，否则它会在五列里挤成"Hi… 耗时 3…"。
  */
 .job__row {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  grid-template-columns: 28px 8px auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "icon dot status . bot time"
+    "command command command command command command";
   align-items: center;
-  gap: var(--space-2);
+  gap: 8px 10px;
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
 }
 
-/* 状态点按终态上色；旁边的状态字保证颜色不是唯一信息载体 */
+/* 任务图标：终端窗口的浅底方块，和工具卡同一档 */
+.job__icon {
+  display: inline-flex;
+  grid-area: icon;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+}
+
+.job__icon svg { width: 15px; height: 15px; }
+
+/* 状态点按终态上色；旁边的状态字（胶囊）保证颜色不是唯一信息载体 */
 .job__dot {
+  grid-area: dot;
   width: 7px;
   height: 7px;
   border-radius: var(--radius-full);
@@ -69,41 +95,75 @@
   50% { opacity: 0.3; }
 }
 
+/* 状态胶囊：低饱和底 + 状态字，四态四色 */
 .job__status {
+  grid-area: status;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
   color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
+  font-weight: 600;
   white-space: nowrap;
 }
 
-/* 命令可能上千字：一行省略，完整内容放 title，别把列表撑爆 */
+.job__dot--running + .job__status {
+  background: color-mix(in srgb, var(--brand-500) 13%, transparent);
+  color: var(--color-brand-solid);
+}
+
+.job__dot--done + .job__status { background: var(--color-ok-bg); color: var(--color-ok-fg); }
+.job__dot--failed + .job__status { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+.job__dot--killed + .job__status,
+.job__dot--interrupted + .job__status { background: var(--color-warn-bg); color: var(--color-warn-fg); }
+
+/* 命令预览块：浅底、圆角、等宽字体；一行省略，完整内容放 title */
 .job__command {
+  grid-area: command;
   min-width: 0;
+  padding: 10px 12px;
   overflow: hidden;
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: var(--text-sm);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 18px;
   color: var(--color-text-primary);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
 .job__bot {
+  grid-area: bot;
   color: var(--color-text-tertiary);
   white-space: nowrap;
 }
 
 .job__time {
+  grid-area: time;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
 .job__meta {
-  font-size: var(--text-xs);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  font-size: var(--text-2xs);
   color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 
 .job__actions {
   display: flex;
+  justify-content: flex-end;
   gap: var(--space-2);
-  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 72%, transparent);
 }
 
 /*
@@ -120,22 +180,22 @@
 }
 
 /* ---------- 被中断任务的续跑 ---------- */
-/*
- * 一条被中断的任务要同时说三件事：能不能直接继续、点下去会发生什么、已经第几次。
- * 排成一行（提示 → 后果 → 按钮靠右），窗口窄了自动换行——别把按钮挤出可视区。
- */
 .job__resume {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   margin: 2px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
 }
 
 .job__resume-hint {
   white-space: nowrap;
+  font-weight: 600;
 }
 
 /*
@@ -159,7 +219,7 @@
 }
 
 .job__group {
-  margin-top: var(--space-3);
+  margin-top: var(--space-5);
 }
 
 /* 组头带计数：一眼知道"还有几个在跑" */
@@ -167,8 +227,9 @@
   display: flex;
   align-items: baseline;
   gap: 6px;
-  margin: 0 0 var(--space-1);
+  margin: 0 0 var(--space-2);
   font-size: var(--text-sm);
+  font-weight: 600;
   color: var(--color-text-secondary);
 }
 
@@ -180,38 +241,38 @@
 
 .job__group-empty {
   margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
 }
 
 .job__detail {
   margin-top: var(--space-2);
-  padding-top: var(--space-2);
-  border-top: 1px dashed var(--color-border);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
 }
 
 .job__section-title {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin: var(--space-2) 0 var(--space-1);
-  font-size: var(--text-xs);
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--text-2xs);
   font-weight: 600;
-  color: var(--color-text-secondary);
+  color: var(--color-text-tertiary);
+  letter-spacing: 0.06em;
 }
 
 /* ---------- 时间线 ---------- */
-/*
- * 真竖线 + 圆点，而不是一行行文字：
- * 线画在列表上、点画在每一项上，所以线的长度跟着实际条目走，不会多出一截。
- * 圆点的语气跟任务终态一致（完成绿 / 失败红 / 被停灰），创建与开始是中性/品牌色。
- */
 .job__timeline {
   position: relative;
   margin: 0;
   padding-left: 18px;
   list-style: none;
   font-size: var(--text-xs);
+  line-height: 18px;
   color: var(--color-text-secondary);
 }
 
@@ -234,7 +295,6 @@
   min-height: 18px;
 }
 
-/* 圆点是不透明的，自己就把身后的竖线盖住了，不需要再给白边 */
 .job__point::before {
   content: "";
   position: absolute;
@@ -264,22 +324,18 @@
 .job__command-full {
   max-height: 96px;
   margin: 0;
-  padding: var(--space-2) var(--space-3);
+  padding: 10px 12px;
   overflow: auto;
-  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-bg);
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  background: var(--color-surface-2);
+  font-family: var(--font-mono);
   font-size: var(--text-xs);
+  line-height: 18px;
   white-space: pre-wrap;
   word-break: break-all;
 }
 
 /* ---------- 步骤与产物（HIB-068） ---------- */
-/*
- * 步骤复用上面那套竖线时间线：一个任务详情里两条长得一样的线，含义必须一致
- * （每行一个"做过的动作"，圆点表示成没成）。区别只在内容：这里多一列序号和耗时。
- */
 .job__step-seq {
   min-width: 1.2em;
   color: var(--color-text-tertiary);
@@ -287,13 +343,6 @@
   text-align: right;
 }
 
-/*
- * 步骤行：序号 / 标签 / 耗时三列。
- *
- * 用 grid 而不是 flex：标签列明确是 minmax(0, 1fr)，命令再长也只吃自己的那一格；
- * 耗时列是 auto，按内容定宽、永远不会被挤成半截。标签本身单行省略，
- * 完整文本走整行的 title（见 tasks-panel.tsx），不是把信息截掉就算完。
- */
 .job__step {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -323,9 +372,12 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 2px 0;
+  padding: 6px 4px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-xs);
 }
+
+.job__artifact:hover { background: var(--color-surface-2); }
 
 /* 复制按钮是这一行的唯一操作：路径再长也不许把它挤扁（min-width: 0 只给路径让位） */
 .job__artifact > .btn {
@@ -333,8 +385,8 @@
 }
 
 /*
- * 路径本身就是"复制"按钮：用户要的就是这一整串绝对路径，再去点旁边一个小按钮
- * 只是多一步。等宽字体是必须的——路径里的 . 和 : 在比例字体下容易看错。
+ * 路径本身就是"复制"按钮：用户要的就是这一整串绝对路径。
+ * 等宽字体是必须的——路径里的 . 和 : 在比例字体下容易看错。
  */
 .job__artifact-path {
   flex: 1 1 auto;
@@ -344,7 +396,7 @@
   border: 0;
   background: none;
   color: var(--color-text-secondary);
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: inherit;
   text-align: left;
   text-overflow: ellipsis;
@@ -371,11 +423,12 @@
 
 .job__note {
   margin-bottom: var(--space-1);
-  padding: var(--space-2) var(--space-3);
+  padding: 10px 12px;
   border-radius: var(--radius-md);
-  background: var(--color-hover);
+  background: var(--color-surface-2);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  line-height: 18px;
 }
 
 .job__output-wrap {
@@ -389,7 +442,7 @@
   align-items: center;
   gap: var(--space-2);
   margin-bottom: var(--space-1);
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   color: var(--color-text-tertiary);
 }
 
@@ -402,12 +455,11 @@
 .job__output {
   max-height: 220px;
   margin: 0;
-  padding: var(--space-2) var(--space-3);
+  padding: 10px 12px;
   overflow: auto;
-  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-bg);
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  background: var(--color-surface-2);
+  font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 1.5;
   white-space: pre-wrap;
@@ -433,8 +485,12 @@
 
 .session-row__group {
   margin-left: 6px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
   color: var(--color-text-tertiary);
-  font-size: 11px;
+  font-size: var(--text-2xs);
+  line-height: 18px;
   white-space: nowrap;
 }
 
@@ -454,15 +510,16 @@
   gap: 8px;
   padding: 8px 10px;
   border: 1px solid var(--color-border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text-primary);
   font-size: 13px;
 }
 
-/* 主 Bot 不是"可选之一"，虚线框区分一下 */
+/* 主 Bot 不是"可选之一"：用浅底块区分（不用虚线） */
 .group-members__host {
-  border-style: dashed;
+  border-color: var(--color-border);
+  background: var(--color-surface-2);
 }
 
 .group-member {

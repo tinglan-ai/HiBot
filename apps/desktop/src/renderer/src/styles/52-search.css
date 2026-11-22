@@ -1,15 +1,14 @@
-/* 52-search.css —— 会话搜索命中
-   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
-   改顺序等于改动级联优先级，别随意调。 */
+/* 52-search.css —— 会话搜索命中（v2：结果卡）
+   顺序在 styles.css 的 @import 列表里固定，改顺序等于改动级联优先级，别随意调。 */
 
 /* ---------- 搜索命中 ---------- */
 /* 片段是主信息，放在最上面按原文折行；会话标题和角色退成一行小字做定位 */
 .search-hit {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
   width: 100%;
-  padding: var(--space-2) var(--space-3);
+  padding: 11px 14px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
@@ -17,10 +16,17 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-out-quint);
+  transition:
+    background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
 }
 
-.search-hit:hover { background: var(--color-hover); }
+.search-hit:hover {
+  border-color: color-mix(in srgb, var(--color-border-strong) 35%, var(--color-border));
+  background: var(--color-surface-2);
+  box-shadow: var(--shadow-card);
+}
 
 .search-hit:focus-visible {
   outline: 2px solid var(--color-focus-ring);
@@ -30,17 +36,15 @@
 .search-hit__snippet {
   color: var(--color-text-primary);
   font-size: var(--text-sm);
+  line-height: 20px;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-/* 命中的关键词。
-   底色用品牌色的浅染（跟输入框聚焦、选中态同一档 22%），文字色不动：
-   高亮只加"这里命中了"这一条信息，不额外动对比度，暗色主题下也不需要第二套值。
-   浏览器给 <mark> 的默认底色是亮黄，那是浅色主题专用的，暗色下会刺眼，所以必须覆盖。 */
+/* 命中的关键词：品牌色浅染，文字色不动，暗色下也不需要第二套值 */
 .search-hit__mark {
-  padding: 0 1px;
-  border-radius: var(--radius-sm);
+  padding: 0 2px;
+  border-radius: 3px;
   background: color-mix(in srgb, var(--brand-500) 22%, transparent);
   color: inherit;
 }
@@ -49,7 +53,7 @@
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   color: var(--color-text-tertiary);
 }
 
@@ -65,4 +69,3 @@
   margin-left: auto;
   color: var(--color-text-secondary);
 }
-

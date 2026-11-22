@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ApprovalSummary } from "@hibot/protocol";
-import { ApprovalFacts } from "./approval-card.js";
+import { ApprovalFacts, ApprovalGlyph } from "./approval-card.js";
 import { batchLabel } from "../lib/batch.js";
 
 /**
@@ -43,8 +43,11 @@ export function ApprovalStack({
       data-testid="approval-stack"
     >
       <div className="approval__head">
-        <span className="approval__dot" aria-hidden="true" />
+        <span className="approval__dot" aria-hidden="true">
+          <ApprovalGlyph />
+        </span>
         需要你确认
+        <span className="approval__status">待处理</span>
       </div>
       <div className="approval__desc" data-testid="approval-stack-label">
         {batchLabel(approvals)}
