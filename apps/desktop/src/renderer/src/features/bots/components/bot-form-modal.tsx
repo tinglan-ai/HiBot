@@ -341,217 +341,241 @@ export function BotFormModal({
             : "改名、换头像、调档位，改完点保存。人格历史里能找回之前的设定。"}
         </p>
 
-        <label className="settings__field">
-          <span className="settings__label">名字</span>
-          <input
-            className="settings__input"
-            autoFocus
-            maxLength={40}
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="例如 小助、文案张、老周"
-            value={form.name}
-            onChange={(event) => {
-              setDirty(true);
-              setForm((f) => ({ ...f, name: event.target.value }));
-            }}
-            data-testid="bot-name"
-          />
-          {dirty && errors.name ? <span className="settings__error">{errors.name}</span> : null}
-        </label>
-
-        <div className="settings__field">
-          <span className="settings__label">头像</span>
-          <AvatarPicker
-            client={client}
-            avatar={avatar}
-            emoji={form.emoji}
-            onAvatarChange={(next) => {
-              setDirty(true);
-              setAvatar(next);
-            }}
-            onEmojiChange={(emoji) => {
-              setDirty(true);
-              setForm((f) => ({ ...f, emoji }));
-            }}
-          />
-        </div>
-
-        <div className="settings__field">
-          <span className="settings__label" id="bot-tier-label">
-            权限档位
-          </span>
-          {/* 三选一而不是下拉：这一格是授权决定，三个选项摆开才看得见代价 */}
-          <div className="bot-tier" role="group" aria-labelledby="bot-tier-label" data-testid="bot-tier">
-            {BOT_TIER_OPTIONS.map((option) => {
-              const active = form.tier === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={`bot-tier__option${active ? " bot-tier__option--active" : ""}`}
-                  aria-pressed={active}
-                  onClick={() => setForm((f) => ({ ...f, tier: option.value }))}
-                  data-testid={`bot-tier-${option.value}`}
-                >
-                  <span className="bot-tier__label">{option.label}</span>
-                  <span className="bot-tier__hint">{option.hint}</span>
-                </button>
-              );
-            })}
-          </div>
-          {ceiling === null ? null : (
-            <>
-              {/* 上限写在选项正下方：用户刚读完三档的代价，正好接上"再多也没用"这一句 */}
-              <p className="bot-tier__ceiling" data-testid="bot-tier-ceiling">
-                当前上限：{tierLabel(ceiling)}（由宿主的全局档位决定，可在 设置 → 权限 里调整）
-              </p>
-              {/* 警示那一句用 .note--danger：与权限区同一套方块几何，全站只有一种形状 */}
-              {overCeiling ? (
-                <p className="note note--danger" role="status" data-testid="bot-tier-cap">
-                  选它不会生效：宿主上限是「{tierLabel(ceiling)}」。要真的放开，得先改宿主的全局档位。
-                </p>
-              ) : null}
-            </>
-          )}
-        </div>
-
-        {/*
-          网关：多网关之后"这个同事用谁的钱"是它身份的一部分，和档位一样该在这儿选。
-          四态：没读到（说清 + 重试）/ 正在读 / 一个都没配（不摆下拉，选了也是假的）/ 有内容。
-          没有网关时不摆一个只有"跟随默认网关"的下拉：那会让用户以为已经选好了。
-        */}
-        {providersError !== null ? (
-          <div className="settings__field">
-            <span className="settings__label">网关</span>
-            <ErrorState
-              title="没能读到网关"
-              detail={providersError}
-              onRetry={() => void loadProviders()}
-              retrying={providersLoading}
-              testId="bot-providers-error"
-              retryTestId="bot-providers-retry"
-            />
-            <span className="settings__hint">不耽误新建：模型名可以手填，网关回头在「设置」里补。</span>
-          </div>
-        ) : providers === null ? (
-          <p className="settings__hint" data-testid="bot-providers-loading">
-            正在读取网关…
-          </p>
-        ) : providers.providers.length === 0 ? null : (
+        <section className="bot-form__section" aria-labelledby="bot-section-identity">
+          <header className="bot-form__section-head">
+            <h3 className="bot-form__section-title" id="bot-section-identity">身份</h3>
+            <span className="bot-form__section-hint">名字和头像</span>
+          </header>
           <label className="settings__field">
-            <span className="settings__label">网关</span>
-            <select
+            <span className="settings__label">名字</span>
+            <input
               className="settings__input"
-              value={providerId ?? ""}
+              autoFocus
+              maxLength={40}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="例如 小助、文案张、老周"
+              value={form.name}
               onChange={(event) => {
                 setDirty(true);
-                setProviderId(event.target.value === "" ? null : event.target.value);
+                setForm((f) => ({ ...f, name: event.target.value }));
               }}
-              data-testid="bot-provider"
-            >
-              <option value="">跟随默认网关</option>
-              {providers.providers.map((provider) => (
-                <option key={provider.id} value={provider.id}>
-                  {`${provider.name}（${provider.model}）${provider.isDefault ? " · 默认" : ""}`}
-                </option>
-              ))}
-            </select>
-            <span className="settings__hint">
-              换网关就是换"谁付钱、谁算"。一个网关不够用时，到「模型设置」里再加一个。
-            </span>
+              data-testid="bot-name"
+            />
+            {dirty && errors.name ? <span className="settings__error">{errors.name}</span> : null}
           </label>
-        )}
 
-        <ModelNameField
-          client={client}
-          providerId={modelProviderId}
-          label="模型名（可留空）"
-          placeholder="留空 = 用网关默认的那个；填了就只用这个模型"
-          value={modelOverride}
-          onChange={(next) => {
-            setDirty(true);
-            setModelOverride(next);
-          }}
-          disabled={busy}
-          maxLength={200}
-          testId="bot-model"
-          disabledHint={gatewayHint}
-          showCapability
-        />
-
-        <div className="settings__field">
-          {/* 人格已经不是单个 textarea 了（两个视图），label 用 span + 分组语义，不再 htmlFor */}
-          <span className="settings__label">人格</span>
-          <div className="bot-templates">
-            {PERSONA_TEMPLATES.map((t) => (
-              <button
-                key={t.label}
-                type="button"
-                className="btn btn--ghost btn--sm"
-                // 模板只是起点：填进去之后还能接着改，所以直接覆盖 textarea 的值
-                onClick={() => setForm((f) => ({ ...f, persona: t.text }))}
-                data-testid="bot-template"
-              >
-                {t.label}
-              </button>
-            ))}
+          <div className="settings__field">
+            <span className="settings__label">头像</span>
+            <AvatarPicker
+              client={client}
+              avatar={avatar}
+              emoji={form.emoji}
+              onAvatarChange={(next) => {
+                setDirty(true);
+                setAvatar(next);
+              }}
+              onEmojiChange={(emoji) => {
+                setDirty(true);
+                setForm((f) => ({ ...f, emoji }));
+              }}
+            />
           </div>
-          <PersonaEditor
-            value={form.persona}
-            baseline={initialForm.persona}
+        </section>
+
+        <section className="bot-form__section" aria-labelledby="bot-section-persona">
+          <header className="bot-form__section-head">
+            <h3 className="bot-form__section-title" id="bot-section-persona">人格</h3>
+            <span className="bot-form__section-hint">说话方式与职责</span>
+          </header>
+          <div className="settings__field">
+            {/* 人格已经不是单个 textarea 了（两个视图），label 用 span + 分组语义，不再 htmlFor */}
+            <span className="settings__label">人格</span>
+            <div className="bot-templates">
+              {PERSONA_TEMPLATES.map((t) => (
+                <button
+                  key={t.label}
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  // 模板只是起点：填进去之后还能接着改，所以直接覆盖 textarea 的值
+                  onClick={() => setForm((f) => ({ ...f, persona: t.text }))}
+                  data-testid="bot-template"
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <PersonaEditor
+              value={form.persona}
+              baseline={initialForm.persona}
+              onChange={(next) => {
+                setDirty(true);
+                setForm((f) => ({ ...f, persona: next }));
+              }}
+              // 说话式只出草稿：改写结果回到 form.persona，用户点保存才真正落库
+              onRewrite={(instruction) => client.rewritePersona({ instruction, persona: form.persona })}
+            />
+            {dirty && errors.persona ? <span className="settings__error">{errors.persona}</span> : null}
+          </div>
+
+          {/*
+            人格历史只在编辑时给：新建时还没保存过一版，摆一个空列表只会让人以为功能坏了。
+            默认收起：版本是"想回滚时才看"的东西，展开占三行会把人格输入框顶出首屏。
+          */}
+          {editing === null ? null : (
+            <details className="settings__field persona-history-box" data-testid="persona-history">
+              <summary className="settings__label">人格历史（最近 20 版）</summary>
+              {versionsError === null ? null : (
+                <div className="settings__status settings__status--bad" role="alert">
+                  {versionsError}
+                </div>
+              )}
+              {versions === null ? (
+                <p className="panel__empty">正在读取历史…</p>
+              ) : versions.length === 0 ? (
+                <p className="panel__empty">还没有可回滚的版本。改一次人格并保存，这里就会出现旧的那一版。</p>
+              ) : (
+                <ul className="persona-history">
+                  {versions.map((version) => {
+                    // 与表单里的人格一致就算"现在用的这一版"：回滚后表单会变成那一版，标记跟着挪
+                    const current = version.persona === form.persona;
+                    return (
+                      <li className="persona-version" data-testid="persona-version" key={version.id}>
+                        <span className="persona-version__time">{formatLastActive(version.createdAt, now)}</span>
+                        <span className="persona-version__text">{personaSummary(version.persona)}</span>
+                        {current ? <span className="persona-version__current">当前</span> : null}
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          onClick={() => void restore(version)}
+                          disabled={restoringId !== null}
+                          data-testid="persona-restore"
+                        >
+                          {restoringId === version.id ? "恢复中…" : "恢复"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </details>
+          )}
+        </section>
+
+        <section className="bot-form__section" aria-labelledby="bot-section-model">
+          <header className="bot-form__section-head">
+            <h3 className="bot-form__section-title" id="bot-section-model">模型</h3>
+            <span className="bot-form__section-hint">用哪个网关回答</span>
+          </header>
+          {/*
+            网关：多网关之后"这个同事用谁的钱"是它身份的一部分，和档位一样该在这儿选。
+            四态：没读到（说清 + 重试）/ 正在读 / 一个都没配（不摆下拉，选了也是假的）/ 有内容。
+            没有网关时不摆一个只有"跟随默认网关"的下拉：那会让用户以为已经选好了。
+          */}
+          {providersError !== null ? (
+            <div className="settings__field">
+              <span className="settings__label">网关</span>
+              <ErrorState
+                title="没能读到网关"
+                detail={providersError}
+                onRetry={() => void loadProviders()}
+                retrying={providersLoading}
+                testId="bot-providers-error"
+                retryTestId="bot-providers-retry"
+              />
+              <span className="settings__hint">不耽误新建：模型名可以手填，网关回头在「设置」里补。</span>
+            </div>
+          ) : providers === null ? (
+            <p className="settings__hint" data-testid="bot-providers-loading">
+              正在读取网关…
+            </p>
+          ) : providers.providers.length === 0 ? null : (
+            <label className="settings__field">
+              <span className="settings__label">网关</span>
+              <select
+                className="settings__input"
+                value={providerId ?? ""}
+                onChange={(event) => {
+                  setDirty(true);
+                  setProviderId(event.target.value === "" ? null : event.target.value);
+                }}
+                data-testid="bot-provider"
+              >
+                <option value="">跟随默认网关</option>
+                {providers.providers.map((provider) => (
+                  <option key={provider.id} value={provider.id}>
+                    {`${provider.name}（${provider.model}）${provider.isDefault ? " · 默认" : ""}`}
+                  </option>
+                ))}
+              </select>
+              <span className="settings__hint">
+                换网关就是换"谁付钱、谁算"。一个网关不够用时，到「模型设置」里再加一个。
+              </span>
+            </label>
+          )}
+
+          <ModelNameField
+            client={client}
+            providerId={modelProviderId}
+            label="模型名（可留空）"
+            placeholder="留空 = 用网关默认的那个；填了就只用这个模型"
+            value={modelOverride}
             onChange={(next) => {
               setDirty(true);
-              setForm((f) => ({ ...f, persona: next }));
+              setModelOverride(next);
             }}
-            // 说话式只出草稿：改写结果回到 form.persona，用户点保存才真正落库
-            onRewrite={(instruction) => client.rewritePersona({ instruction, persona: form.persona })}
+            disabled={busy}
+            maxLength={200}
+            testId="bot-model"
+            disabledHint={gatewayHint}
+            showCapability
           />
-          {dirty && errors.persona ? <span className="settings__error">{errors.persona}</span> : null}
-        </div>
+        </section>
 
-        {/*
-          人格历史只在编辑时给：新建时还没保存过一版，摆一个空列表只会让人以为功能坏了。
-          默认收起：版本是"想回滚时才看"的东西，展开占三行会把人格输入框顶出首屏。
-        */}
-        {editing === null ? null : (
-          <details className="settings__field persona-history-box" data-testid="persona-history">
-            <summary className="settings__label">人格历史（最近 20 版）</summary>
-            {versionsError === null ? null : (
-              <div className="settings__status settings__status--bad" role="alert">
-                {versionsError}
-              </div>
+        <section className="bot-form__section" aria-labelledby="bot-section-tier">
+          <header className="bot-form__section-head">
+            <h3 className="bot-form__section-title" id="bot-section-tier">档位</h3>
+            <span className="bot-form__section-hint">它能动什么</span>
+          </header>
+          <div className="settings__field">
+            <span className="settings__label" id="bot-tier-label">
+              权限档位
+            </span>
+            {/* 三选一而不是下拉：这一格是授权决定，三个选项摆开才看得见代价 */}
+            <div className="bot-tier" role="group" aria-labelledby="bot-tier-label" data-testid="bot-tier">
+              {BOT_TIER_OPTIONS.map((option) => {
+                const active = form.tier === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className={`bot-tier__option${active ? " bot-tier__option--active" : ""}`}
+                    aria-pressed={active}
+                    onClick={() => setForm((f) => ({ ...f, tier: option.value }))}
+                    data-testid={`bot-tier-${option.value}`}
+                  >
+                    <span className="bot-tier__label">{option.label}</span>
+                    <span className="bot-tier__hint">{option.hint}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {ceiling === null ? null : (
+              <>
+                {/* 上限写在选项正下方：用户刚读完三档的代价，正好接上"再多也没用"这一句 */}
+                <p className="bot-tier__ceiling" data-testid="bot-tier-ceiling">
+                  当前上限：{tierLabel(ceiling)}（由宿主的全局档位决定，可在 设置 → 权限 里调整）
+                </p>
+                {/* 警示那一句用 .note--danger：与权限区同一套方块几何，全站只有一种形状 */}
+                {overCeiling ? (
+                  <p className="note note--danger" role="status" data-testid="bot-tier-cap">
+                    选它不会生效：宿主上限是「{tierLabel(ceiling)}」。要真的放开，得先改宿主的全局档位。
+                  </p>
+                ) : null}
+              </>
             )}
-            {versions === null ? (
-              <p className="panel__empty">正在读取历史…</p>
-            ) : versions.length === 0 ? (
-              <p className="panel__empty">还没有可回滚的版本。改一次人格并保存，这里就会出现旧的那一版。</p>
-            ) : (
-              <ul className="persona-history">
-                {versions.map((version) => {
-                  // 与表单里的人格一致就算"现在用的这一版"：回滚后表单会变成那一版，标记跟着挪
-                  const current = version.persona === form.persona;
-                  return (
-                    <li className="persona-version" data-testid="persona-version" key={version.id}>
-                      <span className="persona-version__time">{formatLastActive(version.createdAt, now)}</span>
-                      <span className="persona-version__text">{personaSummary(version.persona)}</span>
-                      {current ? <span className="persona-version__current">当前</span> : null}
-                      <button
-                        type="button"
-                        className="btn btn--ghost btn--sm"
-                        onClick={() => void restore(version)}
-                        disabled={restoringId !== null}
-                        data-testid="persona-restore"
-                      >
-                        {restoringId === version.id ? "恢复中…" : "恢复"}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </details>
-        )}
+          </div>
+        </section>
 
         <div
           className={`settings__status settings__status--${status === null ? "idle" : status.tone}`}
