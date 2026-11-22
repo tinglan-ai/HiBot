@@ -867,6 +867,13 @@ export function SessionsPanel({
                       aria-current={active ? "true" : undefined}
                       onClick={() => onSelect(session)}
                     >
+                      <span className="session-row__avatar" aria-hidden="true">
+                        {session.participants.length > 1 ? (
+                          <span className="session-row__avatar-emoji">👥</span>
+                        ) : (
+                          <BotAvatar agent={agent} size={26} />
+                        )}
+                      </span>
                       <span className="session-row__title">{sessionTitle(session)}</span>
                       {session.participants.length > 1 ? (
                         <span

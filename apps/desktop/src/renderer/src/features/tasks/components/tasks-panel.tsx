@@ -20,6 +20,7 @@ import { countLabel, type CountState } from "../../../lib/count-label.js";
 import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { DelayedSkeleton, EmptyState, ErrorState } from "../../../components/feedback.js";
+import { ToolCommandIcon } from "../../../components/ui/icons.js";
 import {
   commandHead,
   groupTasks,
@@ -379,6 +380,9 @@ export function TasksPanel({
     return (
       <li className="job" data-testid="job-item" key={task.id}>
         <div className="job__row">
+          <span className="job__icon" aria-hidden="true">
+            <ToolCommandIcon />
+          </span>
           <span className={`job__dot job__dot--${task.status}`} aria-hidden="true" />
           <span className="job__status" data-testid="job-status">
             {stoppingNow ? "停止中…" : TASK_STATUS_LABEL[task.status]}

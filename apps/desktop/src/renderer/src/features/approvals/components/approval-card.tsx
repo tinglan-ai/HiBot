@@ -10,6 +10,27 @@ import { copyText } from "../../../lib/clipboard.js";
 export type ApprovalWithAuthor = ApprovalView & { agentName?: string | null | undefined };
 
 /**
+ * 审批卡卡头的盾牌图标。
+ *
+ * 内联 SVG 而不是图标库：项目不引依赖，且它和工具卡的图标同一档线宽（16px、1.3 stroke）。
+ * 盾牌表达"这是一道闸门"，感叹号表达"它在等你"，两者都不靠颜色单独承载。
+ */
+export function ApprovalGlyph(): React.JSX.Element {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path
+        d="M8 2.2 12.8 4v3.4c0 3-1.9 5.3-4.8 6.4-2.9-1.1-4.8-3.4-4.8-6.4V4z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path d="M8 5.8v2.8M8 10.9h.01" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
  * 审批卡。这是产品的"闸门"：没有它，工具就等于把用户的电脑交出去。
  * 三类不显示"总是允许"：递归删除、系统目录、密钥读取（grantScope 为 null）。
  *
@@ -42,8 +63,15 @@ export function ApprovalCard({
       data-testid={`${testIdPrefix}-card`}
     >
       <div className="approval__head">
-        <span className="approval__dot" aria-hidden="true" />
+        <span className="approval__dot" aria-hidden="true">
+          <ApprovalGlyph />
+        </span>
         需要你确认
+        {decidable ? (
+          <span className="approval__status">
+            {approval.status === "suspended" ? "已挂起" : "待处理"}
+          </span>
+        ) : null}
       </div>
       {approval.status === "suspended" ? (
         <span className="approval__suspended" data-testid={`${testIdPrefix}-suspended`}>

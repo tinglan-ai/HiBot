@@ -203,7 +203,18 @@ export function CommandPalette({ groups, onClose }: CommandPaletteProps): React.
           </div>
         )}
 
-        <div className="command__foot">↑↓ 选择 · Enter 执行 · Esc 关闭</div>
+        <div className="command__foot">
+          <span className="command__foot-item">
+            <kbd className="command__key">↑↓</kbd>选择
+          </span>
+          <span className="command__foot-item">
+            <kbd className="command__key">Enter</kbd>执行
+          </span>
+          <span className="command__foot-spacer" aria-hidden="true" />
+          <span className="command__foot-item">
+            <kbd className="command__key">Esc</kbd>关闭
+          </span>
+        </div>
       </div>
     </div>
   );
