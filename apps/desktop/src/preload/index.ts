@@ -257,7 +257,8 @@ export interface HibotUiPrefsPatch {
   closeToTray?: boolean;
   launchAtLogin?: boolean;
   rememberWindow?: boolean;
-  theme?: "light" | "dark";
+  /** 三态：system 由主进程在下次冷启动时按系统偏好解析 */
+  theme?: "light" | "dark" | "system";
 }
 
 export interface HibotBridge {
