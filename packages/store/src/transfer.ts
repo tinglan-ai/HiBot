@@ -47,6 +47,8 @@ export interface TransferSnapshot {
     id: string;
     agentId: string;
     title: string | null;
+    /** 群聊「未点名时谁回」：跟着会话走，导入后不能退回默认 all */
+    replyPolicy: "all" | "primary";
     createdAt: number;
     updatedAt: number;
     archivedAt: number | null;
@@ -58,6 +60,9 @@ export interface TransferSnapshot {
     role: "user" | "assistant" | "system";
     seq: number;
     authorAgentId: string | null;
+    /** 委派者：导出时按 id 查名字，包内用 byBotName 表达 */
+    delegatedByAgentId: string | null;
+    delegationReason: string | null;
     createdAt: number;
     completedAt: number | null;
     parts: Array<{
@@ -205,11 +210,14 @@ export function createTransferRepo(db: Db) {
         role: "user" | "assistant" | "system";
         seq: number;
         authorAgentId: string | null;
+        delegatedByAgentId: string | null;
+        delegationReason: string | null;
         createdAt: number;
         completedAt: number | null;
       }>(
         db,
         `SELECT id, session_id AS sessionId, role, seq, author_agent_id AS authorAgentId,
+                delegated_by_agent_id AS delegatedByAgentId, delegation_reason AS delegationReason,
                 created_at AS createdAt, completed_at AS completedAt
            FROM messages ORDER BY session_id ASC, seq ASC`,
       ).map((message) => ({
@@ -231,8 +239,8 @@ export function createTransferRepo(db: Db) {
         ),
         sessions: allRows<TransferSnapshot["sessions"][number]>(
           db,
-          `SELECT id, agent_id AS agentId, title, created_at AS createdAt, updated_at AS updatedAt,
-                  deleted_at AS archivedAt
+          `SELECT id, agent_id AS agentId, title, reply_policy AS replyPolicy,
+                  created_at AS createdAt, updated_at AS updatedAt, deleted_at AS archivedAt
              FROM sessions ORDER BY created_at ASC, rowid ASC`,
         ),
         participants,
@@ -352,7 +360,7 @@ export function createTransferRepo(db: Db) {
 
         const sessionExists = db.prepare("SELECT 1 AS ok FROM sessions WHERE id = ?");
         const insertSession = db.prepare(
-          "INSERT INTO sessions (id, agent_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+          "INSERT INTO sessions (id, agent_id, title, reply_policy, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
         );
         const insertParticipant = db.prepare(
           "INSERT OR IGNORE INTO session_participants (session_id, agent_id, joined_at) VALUES (?, ?, ?)",
@@ -373,7 +381,15 @@ export function createTransferRepo(db: Db) {
           // id 冲突（同一台机器导第二次、或两台机器导同一份）就换一个新 id：
           // 直接复用会把两段对话叠进同一个会话，序号还会撞 UNIQUE(session_id, seq)
           const targetId = sessionExists.get(session.id) === undefined ? session.id : newId();
-          insertSession.run(targetId, botId, session.title, session.createdAt, session.updatedAt);
+          // 老包没有 replyPolicy：按产品默认 all（与迁移后的老会话同一个口径）
+          insertSession.run(
+            targetId,
+            botId,
+            session.title,
+            session.replyPolicy ?? "all",
+            session.createdAt,
+            session.updatedAt,
+          );
           sessionIdMap.set(session.id, targetId);
 
           const joinedAt = session.createdAt;
@@ -386,8 +402,9 @@ export function createTransferRepo(db: Db) {
 
         const messageExists = db.prepare("SELECT 1 AS ok FROM messages WHERE id = ?");
         const insertMessage = db.prepare(
-          `INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, created_at, completed_at)
-           VALUES (?, ?, ?, ?, NULL, ?, ?, ?)`,
+          `INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id,
+                                 delegated_by_agent_id, delegation_reason, created_at, completed_at)
+           VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
         );
         const insertPart = db.prepare(
           `INSERT INTO message_parts (id, message_id, kind, ordinal, content, created_at)
@@ -409,12 +426,24 @@ export function createTransferRepo(db: Db) {
               : (botIdByName.get(message.authorBotName) ??
                 archivedByName.get(message.authorBotName)?.id ??
                 null);
+          // 委派者按名字换回本机 id；换不到（Bot 被硬删）就把整条委派信息记 null。
+          // 不能因为一个历史作者丢掉这条消息，也不能挂到一个猜出来的 id 上
+          const delegation = message.delegation ?? null;
+          const delegatedById =
+            delegation === null
+              ? null
+              : (botIdByName.get(delegation.byBotName) ??
+                archivedByName.get(delegation.byBotName)?.id ??
+                null);
+          const delegationReason = delegation === null || delegatedById === null ? null : delegation.reason;
           insertMessage.run(
             messageId,
             sessionId,
             message.role,
             message.seq,
             authorId,
+            delegatedById,
+            delegationReason,
             message.createdAt,
             message.completedAt,
           );

@@ -102,7 +102,7 @@ describe("两种范围各带什么", () => {
       },
     ],
     sessions: [
-      { id: "s1", agentId: "a1", title: "重构", createdAt: 30, updatedAt: 40, archivedAt: null },
+      { id: "s1", agentId: "a1", title: "重构", replyPolicy: "all" as const, createdAt: 30, updatedAt: 40, archivedAt: null },
     ],
     participants: [{ sessionId: "s1", agentId: "a1", joinedAt: 30 }],
     messages: [
@@ -112,6 +112,8 @@ describe("两种范围各带什么", () => {
         role: "user" as const,
         seq: 1,
         authorAgentId: null,
+        delegatedByAgentId: null,
+        delegationReason: null,
         createdAt: 50,
         completedAt: null,
         parts: [{ kind: "text" as const, ordinal: 1, content: "改一下", createdAt: 50 }],
