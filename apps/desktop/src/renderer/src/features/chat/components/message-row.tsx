@@ -308,7 +308,8 @@ export function MessageRow({
             {delegation.reason}
           </blockquote>
         ) : null}
-        {reasoning === null ? null : (
+        {/* 空串也算"没有思考"：宿主对用户消息会给出空串，不能因此冒出一枚 0 字的胶囊 */}
+        {reasoning === null || reasoning.trim() === "" ? null : (
           /*
            * 思考过程默认收起：它属于"我怎么想的"，不是"我说了什么"。
            * 展开状态交给 <details> 自己管（React 不会覆盖用户手动展开的节点），

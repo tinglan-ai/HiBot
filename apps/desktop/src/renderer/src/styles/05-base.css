@@ -195,6 +195,23 @@
   color: var(--color-text-primary);
 }
 
+/* 状态点与动作按钮之间一条极淡竖线：把"系统状态"和"能点的东西"分开 */
+.topbar__actions > .pill {
+  position: relative;
+  margin-right: 6px;
+}
+
+.topbar__actions > .pill::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -7px;
+  width: 1px;
+  height: 16px;
+  transform: translateY(-50%);
+  background: var(--color-border);
+}
+
 .topbar__jobs::before,
 .topbar__approvals::before,
 .topbar__actions > .btn:last-child::before {

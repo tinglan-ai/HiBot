@@ -8,6 +8,32 @@
   min-height: 0;
 }
 
+/*
+ * 上下两条渐隐：内容滚到边缘时不是被"切一刀"，而是淡出去。
+ * 它同时也是一个"上面还有"的提示——比顶部加一条硬阴影轻得多。
+ * pointer-events: none，不吃任何点击。
+ */
+.chat-wrap::before,
+.chat-wrap::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  height: 22px;
+  pointer-events: none;
+}
+
+.chat-wrap::before {
+  top: 0;
+  background: linear-gradient(var(--color-bg), transparent);
+}
+
+.chat-wrap::after {
+  bottom: 0;
+  background: linear-gradient(transparent, var(--color-bg));
+}
+
 .chat {
   flex: 1 1 auto;
   min-height: 0;

@@ -84,14 +84,15 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 8px;
+  padding: 6px 8px 8px;
   background: var(--color-surface-2);
+  scrollbar-gutter: stable;
 }
 
 .command__group + .command__group { margin-top: 4px; }
 
 .command__group-title {
-  padding: 10px 12px 4px;
+  padding: 8px 10px 3px;
   color: var(--color-text-tertiary);
   font-size: var(--text-2xs);
   font-weight: 600;
@@ -128,9 +129,30 @@
 .command__option--active {
   background: var(--color-surface);
   box-shadow:
-    inset 3px 0 0 var(--color-brand-solid),
+    inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 26%, transparent),
     var(--shadow-card);
   color: var(--color-text-primary);
+}
+
+/* 选中行左侧的品牌条单独画：内阴影 1px 描边负责"这一行浮起来"，竖条负责"就是它" */
+.command__option--active::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 3px;
+  height: 18px;
+  margin-left: -6px;
+  border-radius: 2px;
+  background: var(--color-brand-solid);
+}
+
+/* 非选中行也要占住那 3px，否则选中时文字会整体右移 9px */
+.command__option:not(.command__option--active)::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 3px;
+  height: 18px;
+  margin-left: -6px;
+  background: transparent;
 }
 
 .command__label {
