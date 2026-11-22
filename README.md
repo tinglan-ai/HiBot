@@ -409,7 +409,7 @@ providers:
 只需要 **Node 24+**（自带 corepack）与一个 Git。**不要全局装 pnpm**——仓库锁的是 corepack 那条路。
 
 ```bash
-git clone <这个仓库> HiBot && cd HiBot
+git clone https://github.com/tinglan-ai/HiBot.git && cd HiBot
 
 corepack enable                 # 一次性：让 corepack 接管 pnpm
 corepack pnpm install           # 装依赖（有网时去掉 --offline）
