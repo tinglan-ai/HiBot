@@ -129,8 +129,8 @@ export function parseDelegation(
  *
  * 纯函数，宿主与单测共用一份规则。candidates 是这一轮活着的参与者快照
  * （已归档/已退群的不在里面），所以“名单外不认”同时就是“不委派给不在群里的人”。
- * delegatedCount 由调用方读库（见 turnPlans.countDelegatedForUserMessage）：
- * 内存计数在重启后归零，挡不住上限。
+ * delegatedCount 由调用方读库（见 turnPlans.countDelegatedForAttempt）：
+ * 一次 runReplies 一个 attempt，内存计数在重启后归零，挡不住上限。
  */
 export function pickDelegation(input: {
   text: string;
