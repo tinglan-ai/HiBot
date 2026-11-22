@@ -25,11 +25,17 @@
 }
 
 /*
- * 分段控件：一个凹槽 + 三个等宽格。
- * 凹槽比卡片深一档，选中格浮回 --color-surface 并带一层轻投影；
- * 暗色下选中格改用 --color-raised，才不会比凹槽更暗。
+ * 分段控件：一条凹槽 + 一块浮在上面的滑块。
+ *
+ * 早先是"三块拼贴"——每格自己换底色，换选项时像三块方块各自点亮。
+ * 现在选中态是一块**会滑过去的**滑块（::before 绝对定位），格子里只有文字：
+ * 底色与阴影只属于一个物体，用户看到的是"选择移过去了"，不是"又一块亮起来了"。
+ *
+ * 滑块的位置由 :has() 从 aria-pressed 读出来，不新增 DOM、不碰 React 状态——
+ * 键盘与读屏看到的仍是原生 button + aria-pressed。
  */
 .appearance__segments {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 3px;
@@ -39,7 +45,44 @@
   background: color-mix(in srgb, var(--color-text-primary) 5%, var(--color-surface-2));
 }
 
+/* 滑块：宽度 = (槽宽 - 左右内边距 6px - 两道缝 6px) / 3。
+   left/width 的百分比基准是槽的内边距盒，所以 100% 就是 padding box 全宽。 */
+.appearance__segments::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  z-index: 0;
+  width: calc((100% - 12px) / 3);
+  height: calc(100% - 6px);
+  border-radius: calc(var(--radius-md) - 3px);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  transition: transform var(--dur-base) var(--ease-out-quint);
+}
+
+/* 第二、第三格：滑一个/两个"滑块宽 + 3px 缝"。translateX 的百分比是滑块自己的宽度 */
+.appearance__segments:has(> .appearance__segment:nth-child(2)[aria-pressed="true"])::before {
+  transform: translateX(calc(100% + 3px));
+}
+
+.appearance__segments:has(> .appearance__segment:nth-child(3)[aria-pressed="true"])::before {
+  transform: translateX(calc(200% + 6px));
+}
+
+/* 暗色下凹槽要压得更深、滑块提亮一档：两边只差几级明度时，
+   "选中"就退化成一块看不清的色差，滑块滑过去也看不出来 */
+[data-theme="dark"] .appearance__segments {
+  background: color-mix(in srgb, var(--n-1000) 62%, var(--color-surface-2));
+}
+
+[data-theme="dark"] .appearance__segments::before {
+  background: var(--color-raised);
+}
+
 .appearance__segment {
+  position: relative;
+  z-index: 1;
   height: 32px;
   padding: 0 var(--space-2);
   border: none;
@@ -51,34 +94,27 @@
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    background var(--dur-fast) var(--ease-out-quint),
-    color var(--dur-fast) var(--ease-out-quint),
-    box-shadow var(--dur-fast) var(--ease-out-quint);
+  transition: color var(--dur-fast) var(--ease-out-quint);
 }
 
+/* 未选中格悬停：只在格子上加一层极淡的暖色，滑块保持不动 */
 .appearance__segment:hover:not([aria-pressed="true"]):not(:disabled) {
   color: var(--color-text-primary);
-  background: color-mix(in srgb, var(--color-surface) 60%, transparent);
+  background: color-mix(in srgb, var(--color-surface) 45%, transparent);
 }
 
-/* 选中态：底色 + 字重 + 阴影，三样一起变；只靠颜色区分的分段控件在色弱下等于没有 */
+/* 选中：底色与阴影都在滑块上，这里只负责文字——字重 + 主文字色，
+   色盲用户靠字重与滑块位置也能读出当前值 */
 .appearance__segment[aria-pressed="true"] {
-  background: var(--color-surface);
   color: var(--color-text-primary);
   font-weight: 600;
-  box-shadow: var(--shadow-card);
-}
-
-[data-theme="dark"] .appearance__segment[aria-pressed="true"] {
-  background: var(--color-raised);
 }
 
 .appearance__segment:disabled { opacity: 0.5; cursor: default; }
 
 .appearance__segment:focus-visible {
   outline: 2px solid var(--color-focus-ring);
-  /* 负偏移：分段控件四格挤在一起，外扩的环会被相邻格盖住 */
+  /* 负偏移：三格挤在一起，外扩的环会被相邻格盖住 */
   outline-offset: -2px;
 }
 
@@ -97,8 +133,11 @@
 }
 
 .accent-swatch {
-  width: 26px;
-  height: 26px;
+  /* 28px：比视觉稿的 26 大一档，正好是"能点得准"和"不占两行"之间的那个数；
+     flex: 0 0 auto 让它不被容器压缩（窄窗下 8 个色块宁可换行） */
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: none;
   border-radius: var(--radius-full);
@@ -119,7 +158,9 @@
 
 .accent-swatch:hover {
   /* 只动 transform：改宽高会触发相邻色块重排 */
-  transform: scale(1.1);
+  transform: scale(1.12);
+  /* 悬停时内描边加深一档：浅色块放大后边缘不能糊进白底 */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--n-1000) 22%, transparent);
 }
 
 /*

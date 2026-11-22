@@ -12,6 +12,22 @@
   --section-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 2.2 12.7 4v3.4c0 3-1.9 5.1-4.7 6.4-2.8-1.3-4.7-3.4-4.7-6.4V4L8 2.2Z'/%3E%3Cpath d='m6.1 7.9 1.3 1.3 2.6-2.6'/%3E%3C/svg%3E");
 }
 
+/*
+ * 「关闭窗口时」：两格分段控件。
+ *
+ * 外观区那套分段控件是三列；这里只有两个选项，必须同比例缩成两列，
+ * 否则第三格留一块空洞、滑块也比格子窄一截——同一个控件在两个地方长得不一样，
+ * 用户会以为这里少了一个选项。
+ */
+.system__segments {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* 两格时滑块 = (槽宽 - 6px 内边距 - 3px 一道缝) / 2 */
+.system__segments::before {
+  width: calc((100% - 9px) / 2);
+}
+
 .system__group {
   display: flex;
   flex-direction: column;
@@ -47,6 +63,13 @@
 /* 状态行：和设置面板底部那条同心（--text-xs / 三级文字），成功用 ok 色，失败用 bad 色 */
 .system .settings__status {
   margin: var(--space-2) 0 0;
+}
+
+/* 没有状态可报时不留 20px 空行：面板会滚，"一段空白"会被读成"少了一段内容"。
+   role=status 保留（读屏仍靠它在状态出现时开口），只是不占位。 */
+.system .settings__status:empty {
+  min-height: 0;
+  margin-top: 0;
 }
 
 /* ---------- 权限档位：三张等宽选项卡 ---------- */

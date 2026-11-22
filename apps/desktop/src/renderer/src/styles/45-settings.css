@@ -2,7 +2,11 @@
    ------------------------------------------------------------
    主智能体在这一轮重写了外壳结构；这里只在其上细化材质与排版：
    面板仍是 20px 圆角 + --shadow-dialog，标题带品牌徽记，字段仍是 label + input，
-   分组交给 46/47/49 各自的 section 卡片。结构不变，改的都是观感。 */
+   分组交给 46/47/49 各自的 section 卡片。结构不变，改的都是观感。
+
+   本轮（UI 深度）把控件收成一套系统：开关 44×24、单选 18px 圆点、
+   输入 38px + 3px 聚焦外环、四段设置共用一张 section 卡片。
+   控件全部由 CSS 自绘，DOM 类名 / testid / 原生 input 语义一个不动。 */
 
 :root {
   --z-overlay: 40;
@@ -143,15 +147,24 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-500) 14%, transparent);
 }
 
-.settings__error { color: var(--color-bad-fg); font-size: var(--text-xs); }
+/* 错误紧贴字段下方 4px：字段是 6px 的 flex 间距，这里回拉 2px。
+   错误离字段远了会被当成"下一段的说明"，用户就不知道是哪一格错了。 */
+.settings__error {
+  margin-top: -2px;
+  color: var(--color-bad-fg);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
 
 .settings__hint { color: var(--color-text-secondary); font-size: var(--text-xs); line-height: 18px; }
 
-/* 复选行：浅底圆角块，悬停才浮出描边；不裸 checkbox 悬空 */
+/* ---------- 开关行 ---------- */
+/* 设置里最常点的是开关，所以它按桌面应用的排法：文字在左、开关贴右边缘。
+   左对齐的原生勾选框会让每一行的右半边空着，长段落说明又把控件挤成一小坨。 */
 .settings__field--check {
   flex-direction: row;
-  align-items: flex-start;
-  gap: 10px;
+  align-items: center;
+  gap: 12px;
   padding: 11px 13px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
@@ -172,50 +185,134 @@
 
 .settings__field--check > span {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
 
-.settings__checkbox {
+/* 开关是这一行的主角，排在文字后面（DOM 不动，只换视觉顺序） */
+.settings__field--check > .settings__checkbox {
+  order: 2;
+}
+
+/* 依赖上一级开关的行（免打扰依赖总开关）：主开关关掉时整行退一档，
+   否则一行"关不掉的开关"看起来像坏了 */
+.settings__field--check:has(.settings__checkbox:disabled) > span {
+  opacity: 0.62;
+}
+
+/* ---------- 开关：44×24 轨道 + 18px 圆点 ---------- */
+/*
+ * 自绘的理由：原生勾选框在 Windows 上是系统蓝、在别的壳里又是另一个蓝，
+ * 而它出现在每一段设置里。自绘后轨道、圆点、品牌色与分段控件、输入框是同一套材质，
+ * 亮暗两套只换 token，不改结构。
+ */
+input.settings__checkbox[type="checkbox"] {
+  --switch-off: color-mix(in srgb, var(--color-text-primary) 18%, var(--color-surface-2));
+  position: relative;
   flex: 0 0 auto;
+  width: 44px;
+  height: 24px;
+  margin: 0;
+  border: none;
+  border-radius: var(--radius-full);
+  background: var(--switch-off);
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: background var(--dur-base) var(--ease-out-quint);
+}
+
+/* 圆点：18px、内缩 3px；选中滑行 20px（44 - 3 - 3 - 18）正好贴到右边 */
+input.settings__checkbox[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--n-0);
+  box-shadow:
+    0 1px 2px rgb(31 20 15 / 24%),
+    0 0 0 0.5px rgb(31 20 15 / 8%);
+  transition: transform var(--dur-base) var(--ease-out-quint);
+}
+
+input.settings__checkbox[type="checkbox"]:hover:not(:disabled):not(:checked) {
+  --switch-off: color-mix(in srgb, var(--color-text-primary) 26%, var(--color-surface-2));
+}
+
+input.settings__checkbox[type="checkbox"]:checked {
+  background: var(--color-brand-solid);
+}
+
+input.settings__checkbox[type="checkbox"]:checked::after {
+  transform: translateX(20px);
+}
+
+input.settings__checkbox[type="checkbox"]:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+input.settings__checkbox[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+/* ---------- 单选：18px 圆点（预算超限行为那种两选一） ---------- */
+/* 复用同一个类名，但单选不能画成勾：勾是"多项里挑了几项"，圆点是"几项里选哪一项" */
+input.settings__checkbox[type="radio"] {
   display: grid;
+  flex: 0 0 auto;
   place-items: center;
   width: 18px;
   height: 18px;
-  margin: 1px 0 0;
+  margin: 0;
   border: 1.5px solid var(--color-border-strong);
-  border-radius: 5px;
+  border-radius: 50%;
   background: var(--color-surface);
   cursor: pointer;
   appearance: none;
   -webkit-appearance: none;
   transition:
-    background var(--dur-fast) var(--ease-out-quint),
-    border-color var(--dur-fast) var(--ease-out-quint);
+    border-color var(--dur-fast) var(--ease-out-quint),
+    background var(--dur-fast) var(--ease-out-quint);
 }
 
-.settings__checkbox::after {
+input.settings__checkbox[type="radio"]::after {
   content: "";
-  width: 9px;
-  height: 5px;
-  margin-top: -2px;
-  border-bottom: 2px solid #fff;
-  border-left: 2px solid #fff;
-  transform: rotate(-45deg) scale(0);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-brand-solid);
+  transform: scale(0);
   transition: transform var(--dur-fast) var(--ease-out-quint);
 }
 
-.settings__checkbox:checked {
-  border-color: var(--color-brand-solid);
-  background: var(--color-brand-solid);
+input.settings__checkbox[type="radio"]:hover:not(:disabled):not(:checked) {
+  border-color: color-mix(in srgb, var(--brand-500) 55%, var(--color-border-strong));
 }
 
-.settings__checkbox:checked::after { transform: rotate(-45deg) scale(1); }
+input.settings__checkbox[type="radio"]:checked {
+  border-color: var(--color-brand-solid);
+}
 
-[data-theme="dark"] .settings__checkbox { color-scheme: dark; }
+input.settings__checkbox[type="radio"]:checked::after {
+  transform: scale(1);
+}
 
-.settings__checkbox:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+input.settings__checkbox[type="radio"]:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+input.settings__checkbox[type="radio"]:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
 
 .settings__status {
   display: inline-flex;
@@ -245,7 +342,9 @@
    里面再放白卡只能靠阴影区分，层级会越叠越脏。 */
 .appearance,
 .system {
-  margin: 16px 0 0;
+  /* 24px 是分区间距（规范 §1.8）：卡片自带 1px 描边与 18px 内边距，
+     再叠一层大间距才能让四段读成四块，而不是一条被切断的长表单 */
+  margin: 24px 0 0;
   padding: 18px;
   border: 1px solid color-mix(in srgb, var(--color-border) 88%, transparent);
   border-radius: var(--radius-lg);
