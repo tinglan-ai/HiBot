@@ -593,6 +593,7 @@ export function SessionsPanel({
                 className="settings__input group-manage__add"
                 value={currentGroup.replyPolicy ?? "all"}
                 disabled={memberBusy}
+                aria-describedby="group-reply-policy-hint"
                 data-testid="group-reply-policy"
                 onChange={(event) =>
                   void changeReplyPolicy(event.target.value as "all" | "primary")
@@ -602,8 +603,14 @@ export function SessionsPanel({
                 <option value="primary">只有主 Bot 回</option>
               </select>
             </div>
-            <p className="group-manage__hint">
-              不点名时：大家都回，每位同事各跑一轮，更热闹也按人数花钱；只有主 Bot 回，一次就够。打 <code>@</code> 点名永远优先：点了谁就只有谁回，和这里选什么无关。
+            {/*
+              两句话分别回答两个问题：不点名时各选项什么意思、@ 点名和这里什么关系。
+              挤成一段时"大家都回"和"只有主 Bot 回"混在一起，用户分不清选哪个。
+            */}
+            <p className="group-manage__hint" id="group-reply-policy-hint">
+              不点名时：选『大家依次回』每位同事各跑一轮，更热闹也按人数花钱；选『只有主 Bot 回』一次就够。
+              <br />
+              <code>@</code> 点名永远优先：点了谁就只有谁回，和这里选什么无关。
             </p>
             {memberError === null ? null : (
               <div
