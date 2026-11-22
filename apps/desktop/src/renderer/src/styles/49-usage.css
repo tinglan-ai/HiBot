@@ -1,26 +1,20 @@
 /* 49-usage.css —— 设置里的「用量」区与任务详情里的花费行
-   本轮新增；空文件也要在 import 列表里占好位置，否则后加的文件会插错级联顺序。
+   ------------------------------------------------------------
+   用量区是 Preferences 里唯一的"数据页"：三张同高统计卡、两张紧凑表、一块预算表单。
+   材质与其余分区一致（浅底卡片 + 白底小块），数字统一 tabular-nums，亮暗两套只换明度。 */
 
-   颜色全部走语义 token：这一段在浅色/深色下都要读得出来，写死一个 #hex 会立刻坏一套主题。 */
+.system[data-testid="settings-usage"] .system__title {
+  --section-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M3 13V9M6.3 13V6M9.7 13V4M13 13V7.5'/%3E%3C/svg%3E");
+}
 
 /* ---------- 用量区 ---------- */
-/*
- * 三个口径（今天 / 近 7 天 / 全部）一行三格。
- *
- * 用 grid 的 minmax(0, 1fr) 而不是 flex：金额是位数不定的文字，
- * flex 下某一格会被撑宽、另两格跟着缩，三个数字的左边界就不齐了。
- */
+/* 三个口径（今天 / 近 7 天 / 全部）一行三格；grid 保证三张卡同高、左边界对齐 */
 .usage__stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  /*
-   * 三张卡必须同高：token 数在窄卡里换行时，只有这一格长高会让三张卡底边参差。
-   * 显式写 stretch（grid 的默认值），是为了让"同高"这条约束留在代码里，
-   * 以后谁改成 align-items: start 之前能看见它是有原因的。
-   */
   align-items: stretch;
-  gap: var(--space-2);
-  margin: 0 0 var(--space-3);
+  gap: 10px;
+  margin: 0 0 var(--space-4);
   padding: 0;
   list-style: none;
 }
@@ -28,58 +22,50 @@
 .usage__stat {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
-  /*
-   * 横向留白收一档（12px → 8px）：420px 面板三等分后每卡只有 114px，
-   * 减掉左右各 12px 的 padding 就只剩 88px，6 位数的「600,000 tokens」排不下。
-   * 这 8px 是让给 token 数的——它比卡片的呼吸感更值得保留。
-   */
-  padding: var(--space-2);
-  border: 1px solid var(--color-border);
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 82%, transparent);
   border-radius: var(--radius-md);
-  /* 凹进去的一块：与面板底色区分开，又不借用色阶当背景 */
-  background: var(--color-raised);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .usage__stat-label {
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--color-text-tertiary);
 }
 
+/* 这一页最该被读到的数字之一：不许省略号，最长也在「tokens」前换行 */
 .usage__stat-tokens {
-  /*
-   * 这是这一页最该被读到的数字之一，宁可卡片长高也不许省略号（视觉清单 #1）。
-   * 13px → 12px 加上收窄的横向 padding，420px 面板下 6 位数正好排成一行；
-   * 再长的数字在「tokens」前换行（唯一的断点在空格处，数字本身不会被拆开），
-   * 极端长度用 break-word 兜底，绝不 overflow 到邻卡上。
-   */
-  font-size: var(--text-xs);
-  font-weight: 600;
+  font-size: var(--text-sm);
+  font-weight: 650;
   color: var(--color-text-primary);
-  /* 三张卡的位数竖着对齐，扫一眼就能比大小（1 与 7 同宽，不会让数字左右跳） */
   font-variant-numeric: tabular-nums;
-  line-height: 1.4;
+  line-height: 1.35;
   overflow-wrap: break-word;
 }
 
 .usage__stat-cost {
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
+/* 表内小标题：三段之间的节拍器，别做成和正文一样重 */
 .usage__section-title {
-  margin: 0 0 var(--space-1);
+  margin: 0 0 var(--space-2);
   font-size: var(--text-xs);
   font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--color-text-secondary);
 }
 
 /*
  * 按 Bot 的表。
- *
- * 每行三列：名字吃掉剩余宽度，token 与花费右对齐且等宽 —— 上下两行的金额
- * 要能竖着扫一遍比大小，右对齐才比得出来。
+ * 每行三列：名字吃掉剩余宽度，token 与花费右对齐且等宽 —— 上下两行的金额要能竖着扫。
  */
 .usage__agents {
   display: flex;
@@ -87,6 +73,10 @@
   margin: 0;
   padding: 0;
   list-style: none;
+  border: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  overflow: hidden;
 }
 
 .usage__agent {
@@ -94,9 +84,12 @@
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: baseline;
   gap: var(--space-3);
-  padding: var(--space-1) 0;
-  border-bottom: 1px solid var(--color-border);
+  padding: 8px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  transition: background var(--dur-fast) var(--ease-out-quint);
 }
+
+.usage__agent:hover { background: var(--color-hover); }
 
 .usage__agent:last-child {
   border-bottom: none;
@@ -113,46 +106,45 @@
 .usage__agent-tokens {
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
-  /* 数字列等宽：金额位数不同时不至于每行都左右跳一下 */
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .usage__agent-cost {
   font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 /* 「按网关」接在「按 Bot」列表后面：不补一点上间距，两个区块的标题会贴在一起 */
 .usage__section-title--spaced {
-  margin-top: var(--space-3);
+  margin-top: var(--space-4);
 }
 
 /*
  * 按网关的表（网关 / 模型 / tokens / 金额 / 请求数）。
- *
- * 用真 <table> 而不是 flex 行：五列里三列是数字，读屏要靠表头说清"这列是金额"；
- * 也让表头与数据对齐，不用手算列宽。
+ * 用真 <table> 而不是 flex 行：五列里三列是数字，读屏要靠表头说清"这列是金额"。
  */
 .usage__providers {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: var(--text-xs);
+  border: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  overflow: hidden;
 }
 
 .usage__providers th,
 .usage__providers td {
-  padding: var(--space-1) 0;
+  padding: 8px 10px;
   text-align: left;
   vertical-align: baseline;
 }
 
-/*
- * 第 3 列往后都是数字：右对齐 + 等宽，上下两行的金额才能竖着比大小。
- * 窄面板里也不许折行——"$1.50"断成两行比看不全更糟。
- */
+/* 第 3 列往后都是数字：右对齐 + 等宽，上下两行的金额才能竖着比大小 */
 .usage__providers th:nth-child(n + 3),
 .usage__providers td:nth-child(n + 3) {
   text-align: right;
@@ -161,14 +153,20 @@
 }
 
 .usage__providers thead th {
+  font-size: var(--text-2xs);
   font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--color-text-tertiary);
   border-bottom: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-surface-2) 70%, var(--color-surface));
 }
 
 .usage__provider {
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
+  transition: background var(--dur-fast) var(--ease-out-quint);
 }
+
+.usage__provider:hover { background: var(--color-hover); }
 
 .usage__provider:last-child {
   border-bottom: none;
@@ -178,13 +176,11 @@
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--color-text-primary);
-  /* 网关名可以很长，允许断行——不然它会把右边三列挤成一条 */
   word-break: break-word;
 }
 
 .usage__provider-model {
   color: var(--color-text-tertiary);
-  /* 模型名常带日期后缀（gpt-4o-2024-08-06），任意位置可断行才不会撑宽整张表 */
   overflow-wrap: anywhere;
 }
 
@@ -194,12 +190,8 @@
   color: var(--color-text-secondary);
 }
 
-/*
- * 表下那句「带 * 的那一行…」：与表格拉开一档，别读成表里的又一行；
- * 下面也留一档，别贴住「每日上限」的标题。只调间距——配色由另一条支线统一。
- */
 .usage__provider-note {
-  margin: var(--space-4) 0 0;
+  margin: var(--space-3) 0 0;
 }
 
 /* 那句"是估算，不是账单"：和上面的数字拉开一点，读起来像一个脚注 */
@@ -208,26 +200,17 @@
 }
 
 /* ---------- 任务详情里的花费行 ---------- */
-/*
- * 一行小字，放在时间线下面、命令上面：它描述的是"这一轮花了多少"，
- * 属于时间线的补充，还够不上一个带标题的段落。
- */
 .usage__task {
   margin: 0 0 var(--space-2);
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
 }
+
 /* ---------- 预算：水量提示条 ---------- */
-/*
- * 80% 黄、100%/拦住红。
- *
- * 颜色之外还必须有字：色弱用户分不出这两种底，提示条的文字里写的是"到上限后会怎样"。
- * 也不靠 --n-* 当底色——那几档是绝对色，暗色主题下会变成浅底浅字。
- */
 .usage__banner {
   margin: 0 0 var(--space-3);
-  padding: var(--space-2) var(--space-3);
+  padding: 9px 12px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   font-size: var(--text-sm);
@@ -241,34 +224,47 @@
 }
 
 .usage__banner--danger {
-  /* 危险色没有专门的描边 token：用它自己的前景色降到 35% 当边，深浅两套主题都成立 */
   border-color: color-mix(in srgb, var(--color-bad-fg) 35%, transparent);
   background: var(--color-bad-bg);
   color: var(--color-bad-fg);
 }
 
 /* ---------- 预算编辑 ---------- */
-/*
- * 与上面的数字隔一条线：上面是"已经花了多少"，下面是"以后最多花多少"，
- * 不分开的话两组数字连在一起读，很容易把上限当成今天的用量。
- */
+/* 与上面的数字隔一条线：上面是"已经花了多少"，下面是"以后最多花多少" */
 .usage__budget {
   margin-top: var(--space-4);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-4);
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
 }
 
-/*
- * 两个超限选项竖排。
- *
- * 每条说明都是一整句（"不发模型请求…" / "不会半路停下…"），横排会把句子压成
- * 两三行窄柱，正是需要看清代价的时候最难读。
- */
+/* 预算的三行：label 在左、输入在右，像 Preferences 里的数字偏好行 */
+.usage__budget > .settings__field:not(.settings__field--check) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 168px;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+
+.usage__budget > .settings__field:not(.settings__field--check) .settings__input {
+  height: 34px;
+  border-color: color-mix(in srgb, var(--color-border) 82%, transparent);
+  background: var(--color-surface);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 两个超限选项竖排：每条说明都是一整句，横排会被压成窄柱 */
 .usage__budget-actions {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   margin-top: var(--space-2);
+}
+
+.usage__budget-actions .settings__field--check {
+  border-color: color-mix(in srgb, var(--color-border) 82%, transparent);
+  background: var(--color-surface);
 }
 
 .usage__budget-save {
@@ -288,4 +284,12 @@
 
 .usage__budget-note--bad {
   color: var(--color-bad-fg);
+}
+
+@media (max-width: 760px) {
+  .usage__stats { gap: var(--space-2); }
+  .usage__stat { padding: 10px; }
+  .usage__budget > .settings__field:not(.settings__field--check) {
+    grid-template-columns: minmax(0, 1fr) 140px;
+  }
 }
