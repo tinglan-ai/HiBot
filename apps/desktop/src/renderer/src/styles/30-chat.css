@@ -52,6 +52,8 @@
 
 .chat__jump {
   position: absolute;
+  /* 高于两条渐隐层（z-index: 1），否则按钮会被底部的淡出盖掉一截 */
+  z-index: 2;
   right: 24px;
   bottom: 16px;
   padding: 0 14px;

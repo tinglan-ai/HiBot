@@ -111,6 +111,17 @@ test("选主题色：--brand-600 与其实际去处（主按钮底色）都真�
       await win.locator("[data-testid=theme-mode-light]").click();
       await expect.poll(() => htmlTheme(win), { timeout: 5_000 }).toBe("light");
 
+      /*
+       * 先填一个合法网关：空表单时「保存」是禁用态，而禁用态走的是中性底
+       * （不是品牌色）——那时候量按钮底色，量的其实是禁用样式，不是主题色。
+       * 这条用例要验的是"实心主按钮跟着主题色走"，所以得让它是一个真的可点按钮。
+       */
+      await win.locator("[data-testid=settings-provider-name]").fill("配色验证");
+      await win.locator("[data-testid=settings-baseurl]").fill("http://127.0.0.1:9/v1");
+      await win.locator("[data-testid=settings-model]").fill("deepseek-v3.2");
+      await win.locator("[data-testid=settings-apikey]").fill("sk-test-0000");
+      await expect(win.locator("[data-testid=settings-save]")).toBeEnabled();
+
       // 默认是暖紫
       await expect.poll(() => cssVar(win, "--brand-600"), { timeout: 5_000 }).toBe("#6e56cf");
       const violetButton = await win
