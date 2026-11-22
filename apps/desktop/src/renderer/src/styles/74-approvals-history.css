@@ -10,12 +10,9 @@
   box-shadow: var(--shadow-card);
   transition:
     border-color var(--dur-fast) var(--ease-out-quint),
-    box-shadow var(--dur-fast) var(--ease-out-quint);
-}
-
-.history:hover {
-  border-color: color-mix(in srgb, var(--color-border-strong) 38%, var(--color-border));
-  box-shadow: var(--shadow-float);
+    box-shadow var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-fast) var(--ease-out-quint);
+  /* 悬停抬升见 40-cards.css「悬停抬升」一节 */
 }
 
 .history__head {
@@ -26,7 +23,9 @@
 }
 
 .history__time {
+  height: var(--card-pill-h);
   font-size: var(--text-2xs);
+  line-height: var(--card-pill-h);
   color: var(--color-text-tertiary);
   font-variant-numeric: tabular-nums;
 }
@@ -38,19 +37,23 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: var(--card-pill-h);
   margin-left: auto;
-  padding: 2px 8px 2px 4px;
+  padding: 0 8px 0 4px;
   border-radius: var(--radius-full);
   background: var(--color-surface-2);
   font-size: var(--text-2xs);
+  line-height: 1;
   color: var(--color-text-secondary);
 }
 
 .history__desc {
   margin-top: var(--space-2);
   color: var(--color-text-primary);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
+  font-weight: 600;
   line-height: 20px;
+  letter-spacing: -0.01em;
   word-break: break-all;
 }
 
@@ -62,24 +65,19 @@
 }
 
 .history__args {
-  margin-top: var(--space-2);
+  margin-top: 10px;
   font-size: var(--text-xs);
-}
-
-.history__args summary {
-  cursor: pointer;
-  color: var(--color-text-tertiary);
 }
 
 .history__args summary:hover { color: var(--color-text-secondary); }
 
 .history__args pre {
-  margin: var(--space-1) 0 0;
-  padding: 10px 12px;
+  margin: var(--space-2) 0 0;
+  padding: var(--card-inset-pad);
   max-height: 140px;
   overflow: auto;
-  border-radius: var(--radius-md);
-  background: var(--color-surface-2);
+  border-radius: var(--card-inset-radius);
+  background: var(--card-inset-bg);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 18px;
@@ -159,14 +157,18 @@
 }
 
 /*
- * .settings__input 是高 38px 的表单输入；这一行是页签下面的一条辅助控件，
- * 压到和 .btn--sm 同高（30px），否则它比上面的页签名还重。
+ * 这一行是页签下面的一条辅助控件，压到和 .btn--sm 同高（30px），
+ * 否则它比上面的页签名还重。
+ *
+ * 刻意**不带** .settings__input：那个类是给 38px 输入框的，它的 border/background
+ * 简写会和 05-base.css 里的全局 select 规则同权重打架（并把它右侧的折角箭头清掉，
+ * 下拉看起来像个普通按钮）。只留自己的类，外观全部继承全局 select。
+ * min-width 是必须的：<select> 的固有宽度只按选项文字算，留不出箭头的 32px。
  */
 .approvals-filters__select {
+  min-width: 88px;
   height: 30px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
+  border-radius: var(--radius-sm);
   font-size: var(--text-xs);
 }
 

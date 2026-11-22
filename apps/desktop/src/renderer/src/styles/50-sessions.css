@@ -7,6 +7,14 @@
 }
 
 /*
+ * 会话列表是"一组行"，不是"一摞卡片"：行间距收到 4px，靠行内的留白分隔，
+ * 十来个对话才会读成一张列表而不是十张卡。卡片之间那套 10px 留给审批与任务。
+ */
+.settings__panel--sessions .panel__list {
+  gap: 4px;
+}
+
+/*
  * 搜索独占一行，两个新建动作并排在下面：搜索是这一层的主入口，
  * 和「新建」挤在同一行会让输入框在窄面板里只剩半截。
  */
@@ -93,8 +101,10 @@
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: var(--radius-sm);
+  border-radius: 9px;
   background: var(--color-surface-2);
+  /* 1px 描边让头像在浅色行底上也有边界，不至于糊成一个方块 */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-border) 72%, transparent);
   overflow: hidden;
 }
 
@@ -108,7 +118,9 @@
   min-width: 0;
   overflow: hidden;
   color: var(--color-text-primary);
+  font-size: var(--text-base);
   font-weight: 500;
+  letter-spacing: -0.005em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -116,21 +128,36 @@
 .session-item--current .session-row__title { font-weight: 600; }
 
 .session-row__now {
+  display: inline-flex;
   flex: 0 0 auto;
+  align-items: center;
+  height: var(--card-pill-h);
   padding: 0 7px;
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--brand-500) 13%, transparent);
   color: var(--color-brand-solid);
   font-size: var(--text-2xs);
   font-weight: 600;
-  line-height: 18px;
+  line-height: 1;
+  white-space: nowrap;
 }
 
+/*
+ * 时间靠右对齐成一列：它顶在行尾、和三个操作按钮之间留 8px。
+ * min-width 让"刚刚 / 3 小时前 / 2 天前"这几种长度都占同宽的格子，
+ * 十来行的右缘因此是一条直线——这是列表和"每行各写各的"的分界。
+ */
 .session-row__meta {
   flex: 0 0 auto;
+  min-width: 56px;
+  margin-left: auto;
+  padding-left: var(--space-2);
   color: var(--color-text-tertiary);
   font-size: var(--text-2xs);
+  line-height: var(--card-pill-h);
   font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
 }
 
 /* 三个行内操作：常驻但压暗，hover 才提亮 */

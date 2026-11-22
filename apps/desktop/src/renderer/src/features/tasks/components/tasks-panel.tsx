@@ -388,18 +388,28 @@ export function TasksPanel({
             {stoppingNow ? "停止中…" : TASK_STATUS_LABEL[task.status]}
           </span>
           <span className="job__kind">后台任务</span>
-          <code className="job__command" title={task.command}>
-            {commandHead(task.command)}
-          </code>
           <span className="job__bot">{task.agentName ?? "HiBot"}</span>
           <span className="job__time">
             {task.status === "running" ? "已跑 " : "耗时 "}
             <span data-testid="task-duration">{taskDuration(task, now)}</span>
           </span>
         </div>
-        <div className="job__meta">
-          {task.outputBytes} 字节输出
-          {task.exitCode === null ? "" : `　退出码 ${task.exitCode}`}
+        {/*
+          命令降为预览块：它是"这条任务在跑什么"的证据，不是标题。
+          单独一行 + 顶部细提示行（命令 / 输出字节与退出码），
+          标题位留给「后台任务」，卡片头因此只剩身份与状态。
+        */}
+        <div className="job__preview">
+          <div className="job__preview-head">
+            <span className="job__preview-label">命令</span>
+            <span className="job__meta">
+              {task.outputBytes} 字节输出
+              {task.exitCode === null ? "" : `　退出码 ${task.exitCode}`}
+            </span>
+          </div>
+          <code className="job__command" title={task.command}>
+            {commandHead(task.command)}
+          </code>
         </div>
         <div className="job__actions">
           <button
@@ -411,9 +421,14 @@ export function TasksPanel({
             {expanded ? "收起详情" : "查看详情"}
           </button>
           {task.status === "running" ? (
+            /*
+              停止是列表里的常见动作：一屏五条在跑就是五个实色主按钮，
+              和「一个屏幕只有一个实色主操作」直接冲突。改成描边 + 危险色文字，
+              按下去仍一眼是"停止"，但整屏不再有五个紫块抢注意力。
+            */
             <button
               type="button"
-              className={`btn btn--sm${isStopping ? " job__stop--busy" : ""}`}
+              className={`btn btn--ghost btn--danger btn--sm${isStopping ? " job__stop--busy" : ""}`}
               onClick={() => stopTask(task.id)}
               disabled={isStopping}
               aria-busy={isStopping}

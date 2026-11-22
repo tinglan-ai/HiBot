@@ -91,12 +91,9 @@
   box-shadow: var(--shadow-card);
   transition:
     border-color var(--dur-fast) var(--ease-out-quint),
-    box-shadow var(--dur-fast) var(--ease-out-quint);
-}
-
-.settings__panel--approvals .pending:hover {
-  border-color: color-mix(in srgb, var(--color-border-strong) 42%, var(--color-border));
-  box-shadow: var(--shadow-float);
+    box-shadow var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-fast) var(--ease-out-quint);
+  /* 悬停抬升见 40-cards.css「悬停抬升」一节：四类卡片同一档，别在这里再写一遍 */
 }
 
 .grant {
@@ -121,13 +118,18 @@
   gap: var(--space-2);
 }
 
+/* 工具名是和状态胶囊同一档的标签：定高 20px，一行里其它元素不会跟着它上下跳 */
 .grant__tool {
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  height: var(--card-pill-h);
+  padding: 0 8px;
   border-radius: var(--radius-sm);
   background: var(--color-surface-2);
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   font-weight: 600;
+  line-height: 1;
   color: var(--color-text-primary);
 }
 
@@ -165,18 +167,13 @@
 }
 
 /* ---------- 合并卡（连着的同类审批） ---------- */
+/* 合并卡里的路径清单也是一个预览块：折叠行由 40-cards.css 统一提供 */
 .approval-stack__items {
   margin-top: var(--space-3);
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
+  padding: var(--card-inset-pad);
+  border-radius: var(--card-inset-radius);
   background: var(--color-surface-2);
   font-size: var(--text-xs);
-}
-
-.approval-stack__items summary {
-  cursor: pointer;
-  color: var(--color-text-secondary);
-  font-weight: 600;
 }
 
 .approval-stack__items summary:hover { color: var(--color-text-primary); }

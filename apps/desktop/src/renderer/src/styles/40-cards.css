@@ -16,6 +16,18 @@
    * 色阶不随主题翻转，暗色下会变成近白底配近白字，文字直接消失。
    */
   --card-inset-bg: var(--color-raised, color-mix(in srgb, var(--color-text-primary) 6%, var(--color-surface)));
+
+  /*
+   * 卡片系统共用尺寸（工具卡 / 审批卡 / 任务卡 / 会话行 / 历史卡）。
+   *
+   * 以前这四个文件各写各的：胶囊有的 18 有的 22、预览块内边距有 10 有 12，
+   * 摆在一起就像四个不同的人画的。现在口径只在这里定一次，其余文件引用变量。
+   */
+  --card-pill-h: 20px;
+  --card-inset-radius: var(--radius-md);
+  --card-inset-pad: 10px 12px;
+  /* 卡头分隔线与预览块内细线的通用淡度：比主分隔线轻一档，卡片内部不是分区 */
+  --card-hairline: color-mix(in srgb, var(--color-border) 78%, transparent);
 }
 
 [data-theme="dark"] {
@@ -37,13 +49,29 @@
   margin: var(--space-2) 0;
   box-shadow: var(--shadow-card);
   font-size: var(--text-xs);
+  transition:
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-fast) var(--ease-out-quint);
 }
 
+/*
+ * 卡头是栅格不是 flex：图标（固定列）/ 标题（可伸缩）/ 状态胶囊（右对齐）三列定死，
+ * 一屏几十张卡时它们的左缘、右缘各自成一条竖线——这是"面板"和"段落"的区别。
+ */
 .tool__head {
-  display: flex;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-2);
+  column-gap: var(--space-2);
+  min-height: 26px;
   min-width: 0;
+}
+
+/* 只有带正文（参数/结果）的卡才画卡头分隔线：单行卡多一条线只会显脏 */
+.tool__head:not(:last-child) {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--card-hairline);
 }
 
 /* 图标放进 26px 的浅底方块：它给"这是什么动作"一个视觉锚点 */
@@ -82,15 +110,19 @@
 /* 状态胶囊：四态四色。文字始终在——颜色不是唯一的信息载体 */
 .tool__status {
   position: relative;
+  display: inline-flex;
   flex: 0 0 auto;
+  align-items: center;
+  height: var(--card-pill-h);
+  padding: 0 8px;
   overflow: hidden;
-  padding: 2px 8px;
   border-radius: var(--radius-full);
   background: var(--color-surface-2);
   color: var(--color-text-secondary);
   font-size: var(--text-2xs);
   font-weight: 600;
-  line-height: 16px;
+  line-height: 1;
+  letter-spacing: 0.01em;
   white-space: nowrap;
 }
 
@@ -126,14 +158,8 @@
 }
 
 .tool__args {
-  margin-top: var(--space-2);
+  margin-top: 10px;
   color: var(--color-text-secondary);
-}
-
-.tool__args summary {
-  cursor: pointer;
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
 }
 
 .tool__args summary:hover { color: var(--color-text-secondary); }
@@ -148,11 +174,11 @@
 }
 
 .tool__args pre {
-  margin: var(--space-1) 0 0;
-  padding: 10px 12px;
+  margin: var(--space-2) 0 0;
+  padding: var(--card-inset-pad);
   max-height: 160px;
   overflow: auto;
-  border-radius: var(--radius-md);
+  border-radius: var(--card-inset-radius);
   background: var(--card-inset-bg);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -161,20 +187,97 @@
   word-break: break-all;
 }
 
-/* 输出块：浅底预览块；它是结果不是细节，所以带一条复制入口 */
+/* ---------- 折叠行（四处 <details> 共用一套展开手势） ---------- */
+/*
+ * 原生的 summary 三角在不同平台长得不一样，而且只有 4px——一屏几十张卡时
+ * 根本看不出"这里能展开"。改成 6px 的折角箭头，展开时旋转成向下，
+ * 让"可展开"这件事在所有卡片里是同一种手势。
+ */
+.tool__args summary,
+.approval__args summary,
+.approval-stack__items summary,
+.history__args summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  list-style: none;
+  cursor: pointer;
+}
+
+.tool__args summary::-webkit-details-marker,
+.approval__args summary::-webkit-details-marker,
+.approval-stack__items summary::-webkit-details-marker,
+.history__args summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool__args summary::before,
+.approval__args summary::before,
+.approval-stack__items summary::before,
+.history__args summary::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  margin-top: 1px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--dur-fast) var(--ease-out-quint);
+}
+
+.tool__args[open] > summary::before,
+.approval__args[open] > summary::before,
+.approval-stack__items[open] > summary::before,
+.history__args[open] > summary::before {
+  margin-top: -1px;
+  transform: rotate(45deg);
+}
+
+/* 输出块：预览块的样板——顶部一条细提示行，下面是等宽正文，右上角可复制 */
 .tool__output {
-  margin-top: var(--space-2);
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
+  margin-top: 10px;
+  padding: var(--card-inset-pad);
+  border-radius: var(--card-inset-radius);
   background: var(--card-inset-bg);
 }
 
 .tool__output-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
   gap: var(--space-2);
-  margin-bottom: var(--space-1);
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--card-hairline);
+}
+
+/*
+ * 「结果」是这一行唯一的说明：没有它，用户得先读完整段才知道这是工具返回的东西。
+ * 用伪元素而不是加节点——预览块的语义已经由卡头承担，这里只是给它一个标签位。
+ */
+.tool__output-head::before {
+  content: "结果";
+  margin-right: auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+/*
+ * 预览块里的按钮压到 26px：它是"对这段文本做什么"的工具条，
+ * 和正文同一档体量；30px 的 .btn--sm 放在这里会盖过下面的代码。
+ */
+.tool__output-head .btn--sm {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-2xs);
 }
 
 .tool__copy-status {
@@ -202,6 +305,23 @@
  */
 .tool__summary--fold {
   max-height: none;
+}
+
+/* ---------- 悬停抬升（工具卡 / 任务卡 / 待办行 / 历史卡） ---------- */
+/*
+ * 抬 1px + 换一档阴影：鼠标划过时卡片"浮起来"一点，但不改尺寸、不动布局，
+ * 所以不会出现"鼠标一进去卡片自己抖一下"。审批卡不参与——它是等你拍板的闸门，
+ * 会动的闸门只会让人以为它可以点。
+ */
+@media (hover: hover) and (pointer: fine) {
+  .tool:hover,
+  .job:hover,
+  .settings__panel--approvals .pending:hover,
+  .history:hover {
+    transform: translateY(-1px);
+    border-color: color-mix(in srgb, var(--color-border-strong) 34%, var(--color-border));
+    box-shadow: var(--shadow-float);
+  }
 }
 
 /* ---------- 会话内审批卡 ---------- */
@@ -261,8 +381,23 @@
   color: var(--color-bad-fg);
 }
 
+/*
+ * 已挂起：和高风险用同一种结构语言（左侧 3px 实线），只换颜色。
+ * 三档因此读成"无条 / 红条 / 琥珀条"——不是三套互不相干的装饰。
+ */
 .approval--suspended {
-  border-color: var(--color-warn-line);
+  border-left-width: 3px;
+  border-left-style: solid;
+  border-left-color: var(--color-warn-fg);
+}
+
+/*
+ * 既高风险又已挂起：左边那条留红。
+ * "这个操作危险"比"这一轮停住了"更该先被看见，而挂起已经由描边胶囊和
+ * 下面那条琥珀横幅说明白了——两种状态各占一个载体，不互相盖掉。
+ */
+.approval--high.approval--suspended {
+  border-left-color: var(--color-bad-fg);
 }
 
 .approval--suspended .approval__dot {
@@ -270,17 +405,22 @@
   color: var(--color-warn-fg);
 }
 
-/* 卡头：图标 + 标题 + 状态胶囊 */
+/*
+ * 卡头：图标 + 眉标 + 状态胶囊（和工具卡同一套栅格，只是图标列 28px）。
+ * 「需要你确认」是眉标不是标题——真正的标题是下面那句"要对你做什么"。
+ */
 .approval__head {
-  display: flex;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-2);
+  column-gap: var(--space-2);
   padding-bottom: 10px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 78%, transparent);
-  font-size: var(--text-sm);
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--card-hairline);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
   font-weight: 600;
-  color: var(--color-text-primary);
+  letter-spacing: 0.06em;
 }
 
 .approval__dot {
@@ -299,30 +439,43 @@
 
 /* 待处理状态胶囊：低饱和琥珀，只在卡头占一小块 */
 .approval__status {
-  margin-left: auto;
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  height: var(--card-pill-h);
+  padding: 0 8px;
   border-radius: var(--radius-full);
   background: var(--color-warn-bg);
   color: var(--color-warn-fg);
   font-size: var(--text-2xs);
   font-weight: 600;
-  line-height: 16px;
+  line-height: 1;
   white-space: nowrap;
 }
 
-/*
- * 发起人：比标题轻、比理由重——它是"认人"的一行。
- */
-.approval__author {
-  margin-top: 2px;
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+/* 已挂起是描边胶囊：实心 = 此刻就要你决定，空心 = 停在原地等你回来 */
+.approval--suspended .approval__status {
+  border: 1px solid var(--color-warn-line);
+  background: transparent;
 }
 
+/*
+ * 发起人：紧贴在标题上方的元信息——它要能被读到，但不该排进标题那一层。
+ */
+.approval__author {
+  margin-top: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  line-height: 16px;
+}
+
+/* 卡片标题：要对你做什么。比眉标高两级，主次一眼分得开 */
 .approval__desc {
+  margin-top: 2px;
   color: var(--color-text-primary);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
+  font-weight: 600;
   line-height: 20px;
+  letter-spacing: -0.01em;
   word-break: break-all;
 }
 
@@ -333,16 +486,17 @@
   line-height: 18px;
 }
 
-/* 挂起标记：低饱和琥珀胶囊，不是告警 */
+/* 挂起说明是一整句话，不是一个标签：给成一条琥珀浅底横幅才读得顺 */
 .approval__suspended {
-  display: inline-block;
-  margin-top: var(--space-2);
-  padding: 2px 8px;
-  border-radius: var(--radius-full);
+  display: block;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: var(--card-inset-radius);
   background: var(--color-warn-bg);
   color: var(--color-warn-fg);
-  font-size: var(--text-2xs);
-  font-weight: 600;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 18px;
 }
 
 /*
@@ -355,8 +509,8 @@
   align-items: baseline;
   gap: var(--space-2);
   margin-top: var(--space-3);
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
+  padding: var(--card-inset-pad);
+  border-radius: var(--card-inset-radius);
   background: var(--color-surface-2);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
@@ -439,23 +593,17 @@
 }
 
 .approval__args {
-  margin-top: var(--space-2);
-  font-size: var(--text-xs);
-}
-
-.approval__args summary {
-  cursor: pointer;
-  color: var(--color-text-tertiary);
+  margin-top: 10px;
   font-size: var(--text-xs);
 }
 
 .approval__args summary:hover { color: var(--color-text-secondary); }
 
 .approval__args pre {
-  margin: var(--space-1) 0 0;
-  padding: 10px 12px;
+  margin: var(--space-2) 0 0;
+  padding: var(--card-inset-pad);
   background: var(--card-inset-bg);
-  border-radius: var(--radius-md);
+  border-radius: var(--card-inset-radius);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 18px;
@@ -472,7 +620,7 @@
   gap: var(--space-2);
   margin-top: var(--space-3);
   padding-top: var(--space-3);
-  border-top: 1px solid color-mix(in srgb, var(--color-border) 78%, transparent);
+  border-top: 1px solid var(--card-hairline);
   justify-content: flex-end;
 }
 

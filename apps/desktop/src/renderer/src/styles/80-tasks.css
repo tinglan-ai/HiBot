@@ -15,36 +15,34 @@
   list-style: none;
 }
 
-/* 任务卡：卡头（图标 / 状态点 / 状态胶囊 / Bot / 耗时）+ 命令预览块 + 动作行 */
+/* 任务卡：卡头（图标 / 标题 / Bot / 状态胶囊 / 耗时）+ 命令预览块 + 动作行 */
 .job {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   padding: 14px 16px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--shadow-card);
+  /* 悬停抬升与换阴影统一写在 40-cards.css 的「悬停抬升」一节 */
   transition:
     border-color var(--dur-fast) var(--ease-out-quint),
-    box-shadow var(--dur-fast) var(--ease-out-quint);
-}
-
-.job:hover {
-  border-color: color-mix(in srgb, var(--color-border-strong) 38%, var(--color-border));
-  box-shadow: var(--shadow-float);
+    box-shadow var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-fast) var(--ease-out-quint);
 }
 
 /*
- * 卡头两行：第一行是身份与状态，第二行命令整宽铺成预览块。
- * 命令可能上千字，必须有自己的整行，否则它会在五列里挤成"Hi… 耗时 3…"。
+ * 卡头是六列栅格：图标 / 标题 / Bot / 状态点 / 状态胶囊 / 耗时。
+ *
+ * 状态与耗时都靠右：一屏十几条任务时，耗时会连成一根竖直的时间轴，
+ * 而不是跟着标题长短飘的尾巴；标题占满中间那一列，长任务名有地方放。
+ * 命令不再挤进这一行——它是预览块（见 .job__preview）。
  */
 .job__row {
   display: grid;
-  grid-template-columns: 28px 8px auto minmax(0, 1fr) auto auto;
-  grid-template-areas:
-    "icon dot status title bot time"
-    "command command command command command command";
+  grid-template-columns: 28px minmax(0, 1fr) auto 7px auto auto;
+  grid-template-areas: "icon title bot dot status time";
   align-items: center;
   gap: 8px 10px;
   font-size: var(--text-xs);
@@ -69,8 +67,11 @@
 /* 状态点按终态上色；旁边的状态字（胶囊）保证颜色不是唯一信息载体 */
 .job__dot {
   grid-area: dot;
+  justify-self: end;
   width: 7px;
   height: 7px;
+  /* 负边距把点拉到胶囊旁边 4px：点和字读成一个状态单元，而不是两列 */
+  margin-right: -6px;
   border-radius: var(--radius-full);
   background: var(--color-text-tertiary);
 }
@@ -95,19 +96,20 @@
   50% { opacity: 0.3; }
 }
 
-/* 状态胶囊：低饱和底 + 状态字，四态四色 */
+/* 状态胶囊：低饱和底 + 状态字，四态四色（尺寸统一在 40-cards.css 的变量里） */
 .job__status {
   grid-area: status;
   justify-self: start;
   display: inline-flex;
   align-items: center;
-  height: 20px;
+  height: var(--card-pill-h);
   padding: 0 8px;
   border-radius: var(--radius-full);
   background: var(--color-surface-2);
   color: var(--color-text-secondary);
   font-size: var(--text-2xs);
   font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -121,14 +123,35 @@
 .job__dot--killed + .job__status,
 .job__dot--interrupted + .job__status { background: var(--color-warn-bg); color: var(--color-warn-fg); }
 
-/* 命令预览块：浅底、圆角、等宽字体；一行省略，完整内容放 title */
-.job__command {
-  grid-area: command;
+/* ---------- 命令预览块 ---------- */
+/* 顶部细提示行 + 等宽正文：和其它三类卡片的预览块同一套尺寸 */
+.job__preview {
   min-width: 0;
-  padding: 10px 12px;
+}
+
+.job__preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-bottom: 6px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+}
+
+.job__preview-label {
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+/* 命令预览块：浅底、圆角、等宽字体；一行省略，完整内容放 title，详情里还有全文 */
+.job__command {
+  display: block;
+  min-width: 0;
+  padding: var(--card-inset-pad);
   overflow: hidden;
-  border-radius: var(--radius-md);
-  background: var(--color-surface-2);
+  border-radius: var(--card-inset-radius);
+  background: var(--card-inset-bg);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 18px;
@@ -137,35 +160,46 @@
   text-overflow: ellipsis;
 }
 
+/* 卡片标题：有了它，卡片头就只剩"我是谁、跑到哪了" */
 .job__kind {
   grid-area: title;
   min-width: 0;
   overflow: hidden;
   color: var(--color-text-primary);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   font-weight: 650;
+  letter-spacing: -0.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .job__bot {
   grid-area: bot;
+  justify-self: end;
+  min-width: 0;
+  max-width: 16ch;
+  overflow: hidden;
   color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .job__time {
   grid-area: time;
+  justify-self: end;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
+/* 预览块那行的右半边：字节与退出码是读命令时的注解 */
 .job__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  font-size: var(--text-2xs);
+  margin-left: auto;
   color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
@@ -174,7 +208,7 @@
   justify-content: flex-end;
   gap: var(--space-2);
   padding-top: 10px;
-  border-top: 1px solid color-mix(in srgb, var(--color-border) 72%, transparent);
+  border-top: 1px solid var(--card-hairline);
 }
 
 /*
@@ -495,13 +529,18 @@
 }
 
 .session-row__group {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  height: var(--card-pill-h);
   margin-left: 6px;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: var(--radius-full);
   background: var(--color-surface-2);
   color: var(--color-text-tertiary);
   font-size: var(--text-2xs);
-  line-height: 18px;
+  font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
 }
 
