@@ -369,7 +369,7 @@ export function ApprovalsPanel({
                   <label className="approvals-filters__field">
                     <span className="approvals-filters__label">Bot</span>
                     <select
-                      className="settings__input approvals-filters__select"
+                      className="approvals-filters__select"
                       value={botFilter}
                       onChange={(event) => setBotFilter(event.target.value)}
                       data-testid="approvals-filter-bot"
@@ -385,7 +385,7 @@ export function ApprovalsPanel({
                   <label className="approvals-filters__field">
                     <span className="approvals-filters__label">结论</span>
                     <select
-                      className="settings__input approvals-filters__select"
+                      className="approvals-filters__select"
                       value={decisionFilter}
                       onChange={(event) => setDecisionFilter(event.target.value as DecisionFilter)}
                       data-testid="approvals-filter-decision"
@@ -399,7 +399,7 @@ export function ApprovalsPanel({
                   <label className="approvals-filters__field">
                     <span className="approvals-filters__label">时间</span>
                     <select
-                      className="settings__input approvals-filters__select"
+                      className="approvals-filters__select"
                       value={timeFilter}
                       onChange={(event) => setTimeFilter(event.target.value as TimeFilter)}
                       data-testid="approvals-filter-time"
