@@ -17,6 +17,11 @@ export interface TurnPlanRow {
   id: string;
   sessionId: string;
   userMessageId: string;
+  /**
+   * 这次回复尝试的标识：一次 runReplies 调用一个。
+   * 重试/重新生成会换新的 attempt，委派上限只数当前 attempt，旧 attempt 不拦路。
+   */
+  attemptId: string | null;
   responderIds: string[];
   completedIds: string[];
   status: TurnPlanStatus;
@@ -39,6 +44,7 @@ interface RawTurnPlan {
   id: string;
   session_id: string;
   user_message_id: string;
+  attempt_id: string | null;
   responder_ids: string;
   completed_ids: string;
   status: TurnPlanStatus;
@@ -74,6 +80,7 @@ const toRow = (r: RawTurnPlan): TurnPlanRow => ({
   id: r.id,
   sessionId: r.session_id,
   userMessageId: r.user_message_id,
+  attemptId: r.attempt_id ?? null,
   responderIds: parseIds(r.responder_ids, r.id, "responder_ids"),
   completedIds: parseIds(r.completed_ids, r.id, "completed_ids"),
   status: r.status,
@@ -90,6 +97,8 @@ export function createTurnPlansRepo(db: Db) {
     create(input: {
       sessionId: string;
       userMessageId: string;
+      /** 这次回复尝试的标识：一次 runReplies 调用一个；不传 = 旧数据（NULL） */
+      attemptId?: string | null;
       responderIds: readonly string[];
       /** 委派深度：0 = 用户直接唤醒的；>0 = 同事委派出来的回合 */
       delegationDepth?: number;
@@ -101,14 +110,15 @@ export function createTurnPlansRepo(db: Db) {
       const id = newId();
       db.prepare(
         `INSERT INTO turn_plans
-           (id, session_id, user_message_id, responder_ids, completed_ids, status,
+           (id, session_id, user_message_id, attempt_id, responder_ids, completed_ids, status,
             delegation_depth, delegated_by_agent_id, delegation_reason, delegation_source_seq,
             created_at, updated_at)
-         VALUES (?, ?, ?, ?, '[]', 'running', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, '[]', 'running', ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         input.sessionId,
         input.userMessageId,
+        input.attemptId ?? null,
         JSON.stringify(input.responderIds),
         input.delegationDepth ?? 0,
         input.delegatedByAgentId ?? null,
@@ -126,16 +136,30 @@ export function createTurnPlansRepo(db: Db) {
     },
 
     /**
-     * 这一轮用户消息已经落库的委派回合计。
+     * 同一条用户消息跨 attempt 的委派合计（诊断用）。
      *
-     * 单轮最多 2 次 Bot→Bot 委派，计数必须读库而不是读内存：进程在委派中途重启，
-     * 内存里的计数器归零，重启后还能再委派 2 次，上限就形同虚设。
+     * 上限不能按它判：重试换了新 attempt，旧 attempt 的计划不该再占新 attempt 的额度。
      */
     countDelegatedForUserMessage(userMessageId: string): number {
       const row = getRow<{ n: number }>(
         db,
         "SELECT COUNT(*) AS n FROM turn_plans WHERE user_message_id = ? AND delegation_depth > 0",
         userMessageId,
+      );
+      return row?.n ?? 0;
+    },
+
+    /**
+     * 当前 attempt 已经落库的委派回合计——单轮最多 2 次 Bot→Bot 委派就是数它。
+     *
+     * 计数必须读库而不是读内存：进程在委派中途重启，内存里的计数器归零，
+     * 重启后还能再委派 2 次，上限就形同虚设。
+     */
+    countDelegatedForAttempt(attemptId: string): number {
+      const row = getRow<{ n: number }>(
+        db,
+        "SELECT COUNT(*) AS n FROM turn_plans WHERE attempt_id = ? AND delegation_depth > 0",
+        attemptId,
       );
       return row?.n ?? 0;
     },
