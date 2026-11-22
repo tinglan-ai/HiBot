@@ -179,12 +179,39 @@
 
 .settings__checkbox {
   flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  accent-color: var(--color-brand-solid);
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  border: 1.5px solid var(--color-border-strong);
+  border-radius: 5px;
+  background: var(--color-surface);
   cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  transition:
+    background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint);
 }
+
+.settings__checkbox::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  margin-top: -2px;
+  border-bottom: 2px solid #fff;
+  border-left: 2px solid #fff;
+  transform: rotate(-45deg) scale(0);
+  transition: transform var(--dur-fast) var(--ease-out-quint);
+}
+
+.settings__checkbox:checked {
+  border-color: var(--color-brand-solid);
+  background: var(--color-brand-solid);
+}
+
+.settings__checkbox:checked::after { transform: rotate(-45deg) scale(1); }
 
 [data-theme="dark"] .settings__checkbox { color-scheme: dark; }
 
