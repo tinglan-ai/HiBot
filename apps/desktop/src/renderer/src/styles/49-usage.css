@@ -237,19 +237,22 @@
   border-top: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
 }
 
-/* 预算的三行：label 在左、输入在右，像 Preferences 里的数字偏好行 */
+/* 预算的三行：label 在左、输入在右，像 Preferences 里的数字偏好行。
+   高度不再单独压到 34px：全站输入框统一 38px，三个字段同一基线才不会一高一低 */
 .usage__budget > .settings__field:not(.settings__field--check) {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 168px;
+  grid-template-columns: minmax(0, 1fr) 176px;
   align-items: center;
   gap: var(--space-3);
   margin-bottom: var(--space-2);
 }
 
+/* 数字列的边框常显（不是 45 里那种"聚焦才浮出来"的凹槽）：
+   这一列全是金额与配额，需要被读成一张可编辑的表，而不是一句正文 */
 .usage__budget > .settings__field:not(.settings__field--check) .settings__input {
-  height: 34px;
   border-color: color-mix(in srgb, var(--color-border) 82%, transparent);
   background: var(--color-surface);
+  padding-right: 10px;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -274,6 +277,29 @@
   margin-top: var(--space-3);
 }
 
+/*
+ * 保存预算用"品牌浅底"而不是实色：面板底部那颗「保存」才是这一屏唯一的实色主按钮
+ * （规范 §1.4）。两颗同色实心按钮并排出现时，用户得先读字才知道哪个是哪个。
+ */
+.usage__budget-save .btn {
+  background: color-mix(in srgb, var(--brand-500) 12%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--brand-500) 26%, transparent);
+  color: var(--color-brand-solid);
+  box-shadow: none;
+}
+
+.usage__budget-save .btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--brand-500) 18%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--brand-500) 38%, transparent);
+  color: var(--color-brand-solid);
+  box-shadow: none;
+}
+
+[data-theme="dark"] .usage__budget-save .btn,
+[data-theme="dark"] .usage__budget-save .btn:hover:not(:disabled) {
+  color: var(--brand-400);
+}
+
 .usage__budget-note {
   font-size: var(--text-xs);
 }
@@ -290,6 +316,6 @@
   .usage__stats { gap: var(--space-2); }
   .usage__stat { padding: 10px; }
   .usage__budget > .settings__field:not(.settings__field--check) {
-    grid-template-columns: minmax(0, 1fr) 140px;
+    grid-template-columns: minmax(0, 1fr) 150px;
   }
 }
