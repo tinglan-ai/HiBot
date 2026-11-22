@@ -91,8 +91,12 @@ async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-search-"))) 
         await waitTurnsDone(home);
         await expect(win.locator("[data-testid=composer]")).toBeEnabled({ timeout: 20_000 });
         await win.locator("[data-testid=composer]").fill(text);
-        // fill 之后的值也要确认：只等 enabled 不够，值没落地时回车等于发了句空话
+        // fill 之后的值也要确认：只等 enabled 不够，值没落地时回车等于发了句空话。
+        // 但 textarea 的 DOM value 不等于 React 的 draft state：受控输入要等"发送"按钮
+        // 从 disabled 变 enabled（它就是按 draft.trim() 判的），回车才会真的走 send()。
+        // 整跑 40+ 分钟后机器变慢时，这里曾出现过 DOM 值已到、draft 还空的一拍。
         await expect(win.locator("[data-testid=composer]")).toHaveValue(text);
+        await expect(win.locator("[data-testid=send]")).toBeEnabled({ timeout: 20_000 });
         await win.locator("[data-testid=composer]").press("Enter");
         /*
          * 先确认这番话**真的发出去了**（用户气泡），再等回声。
