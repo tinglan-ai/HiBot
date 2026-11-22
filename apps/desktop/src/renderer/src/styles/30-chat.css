@@ -110,6 +110,19 @@
   text-align: center;
 }
 
+/* 空态里那个 Bot：头像 + 一句自我介绍，比一枚抽象光斑更像"在跟谁说话" */
+.empty__bot {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 16px;
+}
+
+/* 已经有 Bot 头像时不再叠一枚抽象光斑：两个"第一眼锚点"会互相抵消 */
+.empty:has(.empty__bot) > .feedback--empty::before {
+  content: none;
+}
+
+/* 没有 Bot 时的兜底光斑 */
 .empty > .feedback--empty::before {
   content: "✦";
   display: grid;

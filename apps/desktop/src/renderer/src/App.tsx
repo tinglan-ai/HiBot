@@ -2526,9 +2526,25 @@ export function App(): React.JSX.Element {
                     />
                   ) : (
                     <>
+                      {/*
+                        空态第一眼应该回答"我在跟谁说话"：
+                        有头像是谁、有人格是干什么的。都没有时才退回一句通用说明。
+                        人格可能很长，只取第一行前 60 字——它在这里是"自我介绍"，不是正文。
+                      */}
+                      {currentAgent === null ? null : (
+                        <div className="empty__bot">
+                          <BotAvatar agent={currentAgent} size={56} />
+                        </div>
+                      )}
                       <EmptyState
                         title={`跟「${currentAgent?.name ?? "HiBot"}」说点什么`}
-                        hint="我可以读写文件、执行命令，动你电脑上的东西前会先问你。"
+                        hint={
+                          currentAgent === null
+                            ? undefined
+                            : currentAgent.persona.trim() === ""
+                              ? "通用助手：能读写文件、执行命令，动你电脑上的东西前会先问你。"
+                              : briefError(currentAgent.persona.trim().split("\n")[0] ?? "", 60)
+                        }
                         testId="chat-empty"
                         titleClassName="empty__title"
                       />
