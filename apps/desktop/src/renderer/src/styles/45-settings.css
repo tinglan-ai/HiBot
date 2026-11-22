@@ -1,45 +1,13 @@
-/* 45-settings.css —— 设置弹层（网关列表 + 字段）
-   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
-   改顺序等于改动级联优先级，别随意调。 */
+/* 45-settings.css —— 弹层外壳与设置容器（v2：20px 圆角、24px 内边距、分组材料） */
 
-/* ---------- 设置弹层 ---------- */
 :root {
-  /* 层级取设计系统 §2.8 的档位，组件里不写裸 z-index */
   --z-overlay: 40;
   --z-dialog: 50;
-  /* 遮罩 40%（设计系统 §4 Dialog）：从 --n-1000 调透明度，不另挑一个颜色 */
-  --color-scrim: color-mix(in srgb, var(--n-1000) 40%, transparent);
-  --shadow-panel: 0 16px 40px -12px color-mix(in srgb, var(--n-1000) 20%, transparent);
+  --color-scrim: color-mix(in srgb, #130e0c 42%, transparent);
 }
 
-/*
- * 暗色下弹层要"浮"得更用力。
- *
- * 40% 的近黑压在近黑底色上几乎看不出深浅，弹层和后面的对话糊成一片；
- * 提到 62% 才分得出前后。投影同理：暗底上的黑投影本就不显，加深一档让边缘立住
- * （浅色主题的这两条值不动，浅底上 40% 已经够，再重就脏了）。
- */
 [data-theme="dark"] {
-  --color-scrim: color-mix(in srgb, var(--n-1000) 62%, transparent);
-  --shadow-panel: 0 18px 44px -12px color-mix(in srgb, var(--n-1000) 76%, transparent);
-}
-
-.topbar__actions {
-  display: flex;
-  /* 不参与压缩：左边涨出一个长会话标题时，这里三个按钮不能被挤成半个 */
-  flex: 0 0 auto;
-  align-items: center;
-  gap: var(--space-2);
-  /* 顶栏整条是拖拽区，按钮得自己开口，否则点下去只会拖窗口 */
-  -webkit-app-region: no-drag;
-}
-
-/* 顶栏只有 44px 高，标准 40px 按钮塞进去会顶格 */
-.btn--sm {
-  height: 28px;
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
+  --color-scrim: color-mix(in srgb, #130e0c 68%, transparent);
 }
 
 .settings {
@@ -49,9 +17,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  /* 四周留边：窄窗口下输入框不会被顶到屏幕外 */
-  padding: var(--space-6);
+  padding: 32px;
   background: var(--color-scrim);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
   animation: settings-fade var(--dur-base) var(--ease-out-quint);
 }
 
@@ -59,138 +28,106 @@
   position: relative;
   z-index: var(--z-dialog);
   width: 100%;
-  max-width: 420px;
+  max-width: 560px;
   max-height: 100%;
   overflow-y: auto;
-  padding: var(--space-5);
+  padding: 24px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border-radius: 20px;
   background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--shadow-dialog);
   animation: settings-rise var(--dur-base) var(--ease-out-quint);
 }
 
-/*
- * 懒加载面板的占位（Suspense fallback）。
- *
- * 尺寸刻意与真实面板一致：420px 宽、同样的内边距与圆角。面板真正挂上来时
- * 遮罩和面板的几何位置不变，只有内容从「打开中…」换成表单——布局不跳一下，
- * 用户不会觉得"点开之后界面抖了"。
- *
- * 不播 settings-fade / settings-rise：真正的面板挂上来时会再播一次，
- * 连着播两遍看起来像闪了一下。占位只负责"我已经收到你的点击了"。
- */
-.settings--loading {
-  animation: none;
-}
+.settings--loading { animation: none; }
 
 .settings__panel--loading {
   animation: none;
-  /* 与 .settings__panel 的 max-width 一致，且给一个最小高度，避免先出现一条细线再撑开 */
-  max-width: 420px;
-  min-height: 120px;
+  max-width: 560px;
+  min-height: 140px;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-@keyframes settings-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
+@keyframes settings-fade { from { opacity: 0; } to { opacity: 1; } }
 
 @keyframes settings-rise {
-  from { opacity: 0; transform: translateY(8px) scale(0.96); }
+  from { opacity: 0; transform: translateY(10px) scale(0.975); }
   to { opacity: 1; transform: none; }
 }
 
 .settings__title {
-  margin: 0 0 var(--space-1);
-  font-size: var(--text-md);
-  font-weight: 600;
+  margin: 0 0 4px;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
 }
 
 .settings__intro {
-  margin: 0 0 var(--space-4);
-  font-size: var(--text-xs);
-  line-height: 18px;
+  margin: 0 0 20px;
   color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 19px;
 }
 
-/* 输入框、按钮全在正常流里：面板再长也是自己滚，不会盖住自己的字段 */
 .settings__field {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  margin-bottom: var(--space-3);
+  gap: 5px;
+  margin-bottom: 14px;
 }
 
 .settings__label {
-  font-size: var(--text-xs);
   color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
 }
 
-/* 模型名输入与「获取模型列表」并排：按钮是给这个输入框服务的，离远了看不出关系 */
-.settings__field-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
+.settings__field-row { display: flex; align-items: center; gap: 8px; }
+.settings__field-row .settings__input { flex: 1; min-width: 0; }
 
-.settings__field-row .settings__input {
-  flex: 1;
-  min-width: 0;
-}
-
+/* 输入框：凹进去的暖色底，聚焦才浮出白底和品牌环 */
 .settings__input {
-  height: 36px;
-  padding: 0 var(--space-3);
-  border: 1px solid var(--color-border-strong);
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+  background: var(--color-surface-2);
   color: var(--color-text-primary);
   font: inherit;
+  font-size: var(--text-sm);
   outline: none;
-  transition: border-color var(--dur-fast) var(--ease-out-quint),
+  transition:
+    background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
     box-shadow var(--dur-fast) var(--ease-out-quint);
 }
 
-.settings__input::placeholder {
-  color: var(--color-text-tertiary);
-}
+.settings__input::placeholder { color: var(--color-text-tertiary); }
+
+.settings__input:hover:not(:focus) { border-color: var(--color-border); }
 
 .settings__input:focus-visible {
-  border-color: var(--brand-500);
-  /* 与输入区同一圈焦点环；用 brand-500 调出来，不写死 rgb */
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-500) 18%, transparent);
+  border-color: color-mix(in srgb, var(--brand-500) 55%, transparent);
+  background: var(--color-surface);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-500) 14%, transparent);
 }
 
-.settings__error {
-  font-size: var(--text-xs);
-  color: var(--color-bad-fg);
-}
+.settings__error { color: var(--color-bad-fg); font-size: var(--text-xs); }
 
-.settings__hint {
-  font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
-}
+.settings__hint { color: var(--color-text-tertiary); font-size: var(--text-xs); line-height: 18px; }
 
-/*
- * 勾选框一类的字段：方块在左、说明在右。
- * .settings__field 是纵向 flex，这里改成横向，否则勾选框会单独占一行。
- */
 .settings__field--check {
   flex-direction: row;
   align-items: flex-start;
-  gap: var(--space-2);
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
 }
 
-/*
- * 勾选行右侧那一段：标签在上、说明在下。
- *
- * 两个 span 都是行内元素，不给这一层设列布局，它们会挤成一行——
- * 「减少动效」和它那句说明就并排糊在一起（外观设置里肉眼可见）。
- */
 .settings__field--check > span {
   display: flex;
   flex-direction: column;
@@ -207,40 +144,15 @@
   cursor: pointer;
 }
 
-/*
- * 原生勾选框在暗色主题下默认是一块亮白：浏览器不给它跟随 color-scheme 之外的配色，
- * 用 accent-color 定色之后再把边框收一下，暗色下不会刺眼。
- */
-[data-theme="dark"] .settings__checkbox {
-  color-scheme: dark;
-}
+[data-theme="dark"] .settings__checkbox { color-scheme: dark; }
 
-.settings__checkbox:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 2px;
-}
+.settings__checkbox:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 
-.settings__status {
-  /* 常驻一行高度：出提示时面板不跳 */
-  min-height: 20px;
-  font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
-}
-
+.settings__status { min-height: 20px; color: var(--color-text-tertiary); font-size: var(--text-xs); }
 .settings__status--ok { color: var(--color-ok-fg); }
 .settings__status--bad { color: var(--color-bad-fg); }
 
-/*
- * "内容 + 一颗关闭按钮"的面板，动作条不做 sticky。
- *
- * sticky 的语义是贴在**滚动视口**底边：内容会从它下面滚过去。对"保存"这种
- * 改完必须找得到的按钮是对的（Bot 表单就是），但对只有一个「关闭」的面板是白亏——
- * 它把滚动区最后一行的下半截盖住，看起来像内容被截断（任务面板的「已完成」、
- * 改键面板最后一条说明都中过），而 Esc 本来就能关。
- *
- * 用白名单而不是 :has() 之类的推断：这里的分歧是**产品意图**（这颗按钮该不该一直看得见），
- * 不是容器结构。谁新做一个面板，要么按默认（sticky），要么想清楚后加进这张表。
- */
+/* 无滚动容器的面板：动作条不 sticky（原语义保留） */
 .settings__panel--jobs > .settings__actions,
 .settings__panel--keymap > .settings__actions,
 .settings__panel--sessions > .settings__actions,
@@ -253,22 +165,17 @@
 
 .settings__actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-  /*
-   * 按钮固定在面板底部：Bot 设置比一屏高（名字/头像/档位/人格/历史），
-   * 保存按钮跟着内容滚到底意味着"改完找不到保存"。
-   * 负 margin + 等量 padding 让它盖住面板底边，滚动内容不会从下面透出来。
-   */
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
   position: sticky;
   bottom: 0;
   z-index: 1;
-  padding-bottom: var(--space-5);
-  margin-bottom: calc(-1 * var(--space-5));
+  padding-bottom: 0;
   background: var(--color-surface);
-  /* 动作条里的状态行吃掉剩余宽度：按钮永远靠右，长提示自己换行 */
-  align-items: center;
 }
 
 .settings__actions .settings__status {
@@ -277,3 +184,17 @@
   text-align: left;
 }
 
+/* 设置里的分组标题（外观 / 通知 / 权限 / 系统 / 用量）统一 */
+.appearance__title,
+.notify__title,
+.permission__title,
+.system__title,
+.usage__title {
+  margin: 26px 0 12px;
+  padding-top: 20px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  font-family: var(--font-display);
+  font-size: var(--text-md);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}

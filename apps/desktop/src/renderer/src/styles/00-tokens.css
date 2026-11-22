@@ -1,87 +1,79 @@
-/* 00-tokens.css —— 设计 token：颜色/间距/圆角/字号/动效曲线（浅色 + 暗色两套语义映射）
-   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
-   改顺序等于改动级联优先级，别随意调。 */
-
-/* ============================================================
-   HiBot design tokens + 基础样式
-   依据：docs-internal/20-前端/01-设计系统与视觉语言（ADR-0006 暖色系）
+/* 00-tokens.css —— HiBot design tokens v2
+   视觉方向：现代桌面 AI 工作台（Linear/Raycast/Arc 的空间感 + 暖色亲和调性）。
+   兼容层：保留 v1 的全部变量名，新增 --font-* / --shadow-* / surface 层级。
    ============================================================ */
+
 :root {
   /*
    * 中性色 11 档 · 暖灰 H=50。
-   *
-   * 这 11 档是**绝对色**，不随主题翻转：组件里直接拿 --n-200 当背景，暗色下就是
-   * 近白底配近白字。要"浅一档的底"必须走语义 token（--color-surface / --color-hover /
-   * --color-bg），色阶只用来定义语义 token 自己。
+   * 这是绝对色，不随主题翻转：组件里一律走下面的语义 token。
    */
   --n-0: #ffffff;    --n-100: #faf7f5;  --n-200: #f2eeeb;
   --n-300: #e7e1de;  --n-400: #d7cfcb;  --n-500: #b8afaa;
   --n-600: #948a85;  --n-700: #706762;  --n-800: #4e4642;
   --n-900: #302a26;  --n-1000: #130e0c;
 
-  /* 强调色 · 暖紫 H=310 */
-  --brand-400: #c188ea; --brand-500: #ac61dd;
-  --brand-600: #9543c6; --brand-700: #7b2da8;
+  /* 强调色 · 紫罗兰 H=295（v2：比 v1 的粉紫更冷静、更商业） */
+  --brand-400: #a78bfa; --brand-500: #8b7ae8;
+  --brand-600: #6e56cf; --brand-700: #5b45b5;
+
+  /* 字体：Windows 用 Segoe UI Variable（现代可变字体）+ Noto Sans SC（本机可变中文字体）。
+     不再写不存在的 "Inter Variable"——v1 从未加载过 Inter，一直落回雅黑。 */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC",
+    "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Noto Sans SC",
+    "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 
   /* 语义映射 */
   --color-bg: var(--n-100);
   --color-surface: var(--n-0);
-  --color-border: var(--n-300);
+  --color-surface-2: #f5f1ed;
+  --color-sidebar: #f7f3ef;
+  --color-topbar: color-mix(in srgb, var(--n-0) 84%, transparent);
+  --color-border: #ece5df;
   --color-border-strong: var(--n-600);
-  --color-text-primary: var(--n-800);
-  --color-text-secondary: var(--n-700);
-  /*
-   * 三级文字（提示、时间、元信息）。
-   *
-   * 原来是 --n-600，在白底上只有 3.37:1、在页面底色上 3.16:1——它承载的是
-   * 12px 的说明文字，WCAG AA 要求 4.5:1，这条一直在读屏/弱视用户那里是"灰得看不见"。
-   * 提到 --n-700 后是 5.52:1；与二级文字同色但字号更小、层级仍分得开。
-   */
-  --color-text-tertiary: var(--n-700);
+  --color-text-primary: #241f1c;
+  --color-text-secondary: #655c56;
+  --color-text-tertiary: #8d827b;
   --color-brand-solid: var(--brand-600);
-  /*
-   * 焦点环色。
-   *
-   * 不直接写 --brand-400：它在白底上只有 2.63:1，低于 WCAG 1.4.11 对
-   * "焦点指示器"要求的 3:1——环画出来了，但在浅色面板上几乎看不见，
-   * 键盘用户仍然找不到焦点在哪。浅色主题用 brand-600（5.39:1），
-   * 暗色主题反过来用 brand-400（6.67:1），两种主题都稳稳过线。
-   */
   --color-focus-ring: var(--brand-600);
-  /*
-   * 比 --color-surface 浅/深一档的"抬起层"：徽章底、卡片内嵌块、未选中的胶囊。
-   *
-   * 存在的理由是别让人再去写 var(--n-200)：色阶是绝对色，暗色下 n-200 是近白，
-   * 配 --color-text-primary（暗色下也是近白）就是白底白字。语义名逼着改的人
-   * 到这里来加暗色值，而不是在组件里拍一个色阶。
-   */
   --color-raised: var(--n-200);
-  /*
-   * 代码块 / 键帽 / 参数预览的底色。
-   *
-   * 它比所在面板再深一档，才有"凹进去"的形状感；暗色下反过来要比面板更深，
-   * 所以不能只写 var(--n-200)（暗色里它是近白）。浅色给 n-200、暗色给 #2a2320。
-   */
-  --code-bg: var(--n-200);
+  --color-hover: #f1ebe6;
+  --color-active: #e9e1db;
+  --color-user-bubble: var(--brand-600);
+  --color-user-bubble-text: #ffffff;
+  --code-bg: #f4f0ed;
   --color-ok-bg: #e6f5ec;
   --color-ok-fg: #1d7a45;
   --color-bad-bg: #fdeaea;
   --color-bad-fg: #b02a2a;
 
-  /* 圆角 6 档 */
-  --radius-sm: 6px; --radius-md: 8px; --radius-lg: 12px;
-  --radius-xl: 16px; --radius-2xl: 20px; --radius-full: 9999px;
+  /* 形态：v2 整体比 v1 再大一档，卡片才有"产品感" */
+  --radius-sm: 8px; --radius-md: 10px; --radius-lg: 14px;
+  --radius-xl: 18px; --radius-2xl: 24px; --radius-full: 9999px;
 
   /* 间距 */
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
-  --space-5: 20px; --space-6: 24px; --space-8: 32px;
+  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px;
+  --space-16: 64px;
 
   /* 字号 */
+  --text-2xs: 11px;
   --text-xs: 12px; --text-sm: 13px; --text-base: 14px;
   --text-md: 16px; --text-lg: 20px; --text-xl: 24px; --text-2xl: 32px;
+  --text-3xl: 40px;
+
+  /* 阴影：v2 的关键——v1 多数面板没有可感知的阴影，界面像线框图 */
+  --shadow-card: 0 1px 2px rgb(31 20 15 / 4%), 0 4px 12px -4px rgb(31 20 15 / 6%);
+  --shadow-float: 0 2px 6px rgb(31 20 15 / 5%), 0 12px 32px -12px rgb(31 20 15 / 14%);
+  --shadow-dialog: 0 24px 80px -24px rgb(31 20 15 / 28%), 0 4px 16px -8px rgb(31 20 15 / 8%);
+  --shadow-panel: var(--shadow-float);
+  --shadow-md: var(--shadow-card);
 
   /* 动效 */
   --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out-cubic: cubic-bezier(0.65, 0, 0.35, 1);
   --dur-fast: 120ms; --dur-base: 200ms; --dur-slow: 320ms;
 
   color-scheme: light;
@@ -90,87 +82,78 @@
 [data-theme="dark"] {
   --color-bg: var(--n-1000);
   --color-surface: #1e1815;
-  --color-border: var(--n-800);
-  /*
-   * 暗色下描边要压一档。
-   *
-   * n-600 在 #1e1815 上是 5.21:1——当成 1px 输入框描边就是一道亮线，暗色界面会显得吵；
-   * n-700 是 3.18:1，刚好过 WCAG 1.4.11 对界面组件边界的 3:1，也安静。浅色主题不动。
-   */
+  --color-surface-2: #181310;
+  --color-sidebar: #171210;
+  --color-topbar: color-mix(in srgb, #1e1815 82%, transparent);
+  --color-border: #372f2a;
   --color-border-strong: var(--n-700);
-  --color-text-primary: var(--n-200);
-  --color-text-secondary: var(--n-300);
-  --color-text-tertiary: var(--n-400);
-  --color-brand-solid: var(--brand-500);
-  /* 暗色下亮色环才看得清：brand-400 在 #1e1815 上是 6.67:1 */
+  --color-text-primary: #f4efeb;
+  --color-text-secondary: #c4bab3;
+  --color-text-tertiary: #938881;
+  --color-brand-solid: #7c6ce0;
   --color-focus-ring: var(--brand-400);
   --color-raised: #2a2320;
+  --color-hover: #2b241f;
+  --color-active: #352c26;
+  --color-user-bubble: #6e56cf;
+  --color-user-bubble-text: #ffffff;
   --code-bg: #2a2320;
   --color-ok-bg: #16301f;
   --color-ok-fg: #5fce8d;
   --color-bad-bg: #341919;
   --color-bad-fg: #ff8b8b;
+
+  --shadow-card: inset 0 0 0 1px rgb(255 255 255 / 5%), 0 4px 12px -4px rgb(0 0 0 / 45%);
+  --shadow-float: inset 0 0 0 1px rgb(255 255 255 / 7%), 0 12px 32px -12px rgb(0 0 0 / 65%);
+  --shadow-dialog: inset 0 0 0 1px rgb(255 255 255 / 9%), 0 24px 80px -24px rgb(0 0 0 / 75%);
+  --shadow-panel: var(--shadow-float);
+  --shadow-md: var(--shadow-card);
   color-scheme: dark;
 }
 
 /* ============================================================
    8 个主题色（M2-HIB-102）
-   ============================================================
-   只覆盖 --brand-400/500/600/700 四档。全站品牌色都走这四个变量
-   （实心按钮、选中态、焦点环、徽标、链接、气泡边、头像环），
-   所以换主题色是改 4 个变量，而不是满地改颜色。
+   只覆盖 --brand-400/500/600/700 四档；默认 violet 换成 v2 的紫罗兰。
+   ============================================================ */
 
-   每个色都按同一组对比度锚点求解，切换时界面"分量"不变
-   （有的色刺眼、有的色发灰，比整片变色更难受）：
-     --brand-600 在页面底色 #faf7f5 上 ≥ 4.5:1  —— 品牌色文字；也是实心按钮底，白字放上去 ≈5.4:1
-     --brand-400 在暗色面板 #1e1815 上 ≥ 4.5:1  —— 暗色下的品牌字/焦点环
-     --brand-500 在白底上 ≥ 3:1                 —— 输入框聚焦描边、选中态浅染（非文字）
-   下面每个色注明实测值：600/浅底、400/暗底、500/浅底。
-
-   两条选择器一起写：data-accent 打在 <html> 上（全局生效），
-   data-accent-swatch 打在设置面板的色块上——色块必须自带颜色，
-   否则当前主题色一来，八个色块会全变成同一个色。 */
-
-/* 暖紫：就是 :root 里的默认值，这里重复一份给色块用（色块不继承"默认"） */
 [data-accent="violet"], [data-accent-swatch="violet"] {
-  --brand-400: #c188ea; --brand-500: #ac61dd;
-  --brand-600: #9543c6; --brand-700: #7b2da8;   /* 5.05 / 6.67 / 3.57 */
+  --brand-400: #a78bfa; --brand-500: #8b7ae8;
+  --brand-600: #6e56cf; --brand-700: #5b45b5;
 }
 
 [data-accent="blue"], [data-accent-swatch="blue"] {
   --brand-400: #6fa2e8; --brand-500: #4082e0;
-  --brand-600: #2167ca; --brand-700: #1a52a0;   /* 5.10 / 6.69 / 3.59 */
+  --brand-600: #2167ca; --brand-700: #1a52a0;
 }
 
 [data-accent="teal"], [data-accent-swatch="teal"] {
   --brand-400: #24b0bf; --brand-500: #1e8f9b;
-  --brand-600: #187580; --brand-700: #135d65;   /* 5.05 / 6.72 / 3.61 */
+  --brand-600: #187580; --brand-700: #135d65;
 }
 
 [data-accent="green"], [data-accent-swatch="green"] {
   --brand-400: #3fb479; --brand-500: #349364;
-  --brand-600: #2a7751; --brand-700: #215f40;   /* 5.11 / 6.70 / 3.58 */
+  --brand-600: #2a7751; --brand-700: #215f40;
 }
 
 [data-accent="amber"], [data-accent-swatch="amber"] {
   --brand-400: #e18e12; --brand-500: #b7730f;
-  --brand-600: #945e0c; --brand-700: #754a0a;   /* 5.09 / 6.75 / 3.60 */
+  --brand-600: #945e0c; --brand-700: #754a0a;
 }
 
 [data-accent="orange"], [data-accent-swatch="orange"] {
   --brand-400: #eb854a; --brand-500: #d65e18;
-  --brand-600: #ae4c13; --brand-700: #8a3c0f;   /* 5.12 / 6.67 / 3.60 */
+  --brand-600: #ae4c13; --brand-700: #8a3c0f;
 }
 
 [data-accent="rose"], [data-accent-swatch="rose"] {
   --brand-400: #e7829d; --brand-500: #dd4e75;
-  --brand-600: #c82651; --brand-700: #9f1e41;   /* 5.11 / 6.75 / 3.63 */
+  --brand-600: #c82651; --brand-700: #9f1e41;
 }
 
-/* 石墨：几乎无色，给"不想看到彩色"的人。色阶偏暖灰，和中性色是同一族 */
 [data-accent="graphite"], [data-accent-swatch="graphite"] {
   --brand-400: #a59f93; --brand-500: #898173;
-  --brand-600: #70695e; --brand-700: #59534a;   /* 5.09 / 6.67 / 3.61 */
+  --brand-600: #70695e; --brand-700: #59534a;
 }
 
 * { box-sizing: border-box; }
@@ -178,12 +161,18 @@
 html, body, #root { height: 100%; margin: 0; }
 
 body {
-  font-family: "Inter Variable", "PingFang SC", "Microsoft YaHei UI",
-    "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
-  font-size: var(--text-sm);
-  line-height: 20px;
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 22px;
   color: var(--color-text-primary);
   background: var(--color-bg);
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  font-feature-settings: "kern" 1, "liga" 1;
 }
 
+/* 细滚动条：现代桌面应用的默认观感 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-text-tertiary) 45%, transparent) transparent;
+}

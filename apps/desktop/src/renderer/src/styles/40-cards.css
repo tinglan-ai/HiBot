@@ -416,24 +416,21 @@
 }
 
 /*
- * 次要按钮的悬停填充。中性色阶（--n-*）不随主题翻转，暗色下直接拿 --n-200 会得到
- * 近白底配近白字，所以单开一个语义 token 让两种主题各给各的。
- */
-:root { --color-hover: var(--n-200); }
-[data-theme="dark"] { --color-hover: var(--n-800); }
-
-/*
- * 次要按钮。.btn 的基础样式是 border: none，所以这里必须把 border 整个写出来——
- * 只改 border-color 不会产生边框，按钮会看起来像一段纯文字（这条已经踩过一次）。
+ * 次要按钮：白底 + 1px 描边 + 极轻的投影。
+ * .btn 的基础样式是 border: 1px solid transparent，所以这里只换颜色不会掉边框。
  */
 .btn--ghost {
-  background: transparent;
-  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  border-color: var(--color-border);
   color: var(--color-text-secondary);
+  box-shadow: 0 1px 2px rgb(20 12 8 / 4%);
 }
 
 .btn--ghost:hover:not(:disabled) {
   background: var(--color-hover);
+  border-color: var(--color-border-strong);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-card);
 }
 
 /*

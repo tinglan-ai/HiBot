@@ -1,149 +1,160 @@
-/* 35-composer.css —— 输入区：输入框、@ 联想、按钮
-   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
-   改顺序等于改动级联优先级，别随意调。 */
+/* 35-composer.css —— 按钮基类与浮动输入卡片（v2） */
 
-/* ---------- 输入 ---------- */
-.composer {
-  flex: 0 0 auto;
-  /* 联想列表要相对输入区定位：贴在这块的上沿，不跟着页面滚动 */
-  position: relative;
-  display: flex;
-  gap: var(--space-2);
-  align-items: flex-end;
-  max-width: 760px;
-  width: 100%;
-  margin: 0 auto;
-  padding: var(--space-4) var(--space-6) var(--space-5);
-  border-top: 1px solid var(--color-border);
-  background: var(--color-bg);
-}
-
-/**
- * @ 联想列表。
- *
- * 绝对定位贴在输入框正上方（bottom: 100%）：它不能把输入框往下推——
- * 一推，用户正在打的那行字就在眼前跳一下，比不联想更烦人。
- */
-.mentions {
-  position: absolute;
-  bottom: calc(100% - var(--space-4) + 4px);
-  left: var(--space-6);
-  z-index: 20;
-  min-width: 180px;
-  max-height: 240px;
-  overflow-y: auto;
-  margin: 0;
-  padding: var(--space-1);
-  list-style: none;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
-}
-
-.mentions__item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-
-/* 键盘选中与鼠标悬停用同一套底色：两种操作方式看到的"将要选谁"必须一致 */
-.mentions__item--active,
-.mentions__item:hover {
-  background: var(--color-hover);
-}
-
-.mentions__emoji {
-  width: 20px;
-  text-align: center;
-}
-
-.mentions__name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer__input {
-  flex: 1;
-  min-height: 40px;
-  max-height: 200px;
-  padding: 9px var(--space-3);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  color: var(--color-text-primary);
-  font: inherit;
-  resize: none;
-  outline: none;
-  transition: border-color var(--dur-fast) var(--ease-out-quint);
-}
-
-/*
- * 输入框聚焦：一圈贴着边框的环。
- *
- * 原来那层 3px 的 box-shadow 光晕糊在边框外面，看起来像"这个框在发光"，
- * 而键盘用户需要的是"焦点在这里"的清晰边界；改用 outline 还能省掉一次阴影重绘。
- * 颜色走 --color-focus-ring：两种主题下都过 WCAG 3:1。
- */
-.composer__input:focus-visible {
-  border-color: var(--color-focus-ring);
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 1px;
-}
-
+/* ---------- 按钮基类（全站唯一来源） ---------- */
 .btn {
-  height: 40px;
-  padding: 0 var(--space-5);
-  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--color-brand-solid);
   color: #fff;
   font: inherit;
-  font-weight: 500;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-out-quint);
+  box-shadow: 0 1px 2px rgb(20 12 8 / 10%);
+  transition:
+    background var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-fast) var(--ease-out-quint);
 }
 
-.btn:hover:not(:disabled) { background: var(--brand-700); }
-.btn:disabled { opacity: 0.5; cursor: default; }
+.btn:hover:not(:disabled) {
+  background: var(--brand-700);
+  box-shadow: 0 2px 6px rgb(20 12 8 / 14%);
+}
+
+.btn:active:not(:disabled) { transform: scale(0.985); }
+.btn:disabled { opacity: 0.45; cursor: default; }
 
 .btn:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
 }
 
-/* 发送是输入区唯一的主动作：品牌色实心 + 稍重的字重，在一排描边控件里一眼认得出 */
+.btn--sm { height: 30px; padding: 0 10px; border-radius: var(--radius-sm); font-size: var(--text-xs); }
+
+/* ---------- 输入区：浮在对话底部的白色卡片 ---------- */
+.composer {
+  flex: 0 0 auto;
+  position: relative;
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  width: calc(100% - 64px);
+  max-width: 884px;
+  margin: 0 auto 18px;
+  padding: 9px 10px 9px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 20px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-float);
+  transition:
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
+}
+
+.composer:focus-within {
+  border-color: color-mix(in srgb, var(--brand-500) 55%, var(--color-border));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--brand-500) 12%, transparent),
+    var(--shadow-float);
+}
+
+/* @ 联想 */
+.mentions {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 12px;
+  z-index: 20;
+  min-width: 200px;
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-dialog);
+}
+
+.mentions__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.mentions__item--active,
+.mentions__item:hover { background: var(--color-hover); }
+
+.mentions__emoji { width: 20px; text-align: center; }
+
+.mentions__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.composer__input {
+  flex: 1;
+  min-height: 44px;
+  max-height: 200px;
+  padding: 10px 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  font-size: 14.5px;
+  line-height: 24px;
+  resize: none;
+  outline: none;
+  box-shadow: none;
+}
+
+.composer__input::placeholder { color: var(--color-text-tertiary); }
+
+.composer__input:focus-visible { outline: none; }
+
+/* 发送：输入区唯一的实色动作 */
 .composer .btn {
-  min-width: 76px;
+  flex: 0 0 auto;
+  min-width: 64px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 12px;
   font-weight: 600;
 }
 
-/* 停止是"打断正在跑的一回合"：用告警色描边把两者分开，又不至于像删除那么重 */
+.composer .btn:disabled {
+  background: var(--color-raised);
+  color: var(--color-text-tertiary);
+  box-shadow: none;
+  opacity: 1;
+}
+
+/* 停止：描边警示色 */
 .composer .btn--ghost {
-  border-color: var(--color-warn-line);
+  border-color: color-mix(in srgb, var(--color-warn-fg) 45%, transparent);
+  background: var(--color-surface);
   color: var(--color-warn-fg);
+  box-shadow: none;
 }
 
 .composer .btn--ghost:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-warn-fg) 12%, transparent);
+  background: var(--color-warn-bg);
+  border-color: var(--color-warn-line);
 }
 
-/*
- * 减少动效的两个来源，取"或"（HIB-129）：
- * 1. 系统偏好 prefers-reduced-motion——用户整台机器上都不想看动画；
- * 2. 应用内开关 <html data-motion="reduced">——只在 HiBot 里关，比如正在录屏。
- *
- * 两条规则各写一遍而不是合并：媒体查询在 CSS 里，属性由 JS 打上，
- * 合并只能靠 JS 读 matchMedia 再决定，那样"取消勾选但系统开着"会被算错。
- */
+/* 减少动效 */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    /* 不能用 0.01ms：光标/审批圆点是 infinite 动画，缩到 0.01ms 等于变成高频闪烁。
-       减少动效的语义是"不要动"，不是"动得更快"。 */
     animation: none !important;
     transition-duration: 0.01ms !important;
   }
@@ -155,4 +166,3 @@
   animation: none !important;
   transition-duration: 0.01ms !important;
 }
-

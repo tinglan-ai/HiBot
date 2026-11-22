@@ -22,7 +22,7 @@
 /* 空态用极淡底：它在正常流里占位，不能像错误那样抢注意力 */
 .feedback--empty {
   background: transparent;
-  border: 1px dashed var(--color-border);
+  border: none;
 }
 
 .feedback--error {

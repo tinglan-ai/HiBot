@@ -1,53 +1,35 @@
-/* 10-layout.css —— 两栏骨架：左栏 Bot 列表 + 右侧对话区
-   由原 styles.css 按段落原序拆出；顺序在 styles.css 的 @import 列表里固定，
-   改顺序等于改动级联优先级，别随意调。 */
+/* 10-layout.css —— 两栏骨架（v2：264px 侧栏 + 浮起的对话区） */
 
-/* ---------- 两栏骨架：左栏 Bot 列表 + 右侧对话 ---------- */
 .workspace {
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
 }
 
-/*
- * 左栏用 --color-surface 接顶栏的底色，和对话区的 --color-bg 差一档明度，
- * 边界不靠一条重线而是靠这点色差，跟已有的顶栏/消息气泡是同一套语言。
- *
- * 220 → 232px：一行的内容是"22px 头像 + 名字 + 12px 的时间"，220 里名字只能留 60 多像素，
- * 三个字的名字就被截了。放宽 12px 正好够名字和"3 分钟前"并排。
- * overflow 只能是 overflow：这一列本身不滚，滚动交给里面的 .bot-list，否则会出现两条滚动条。
- */
+/* 侧栏：比主区浅一档，靠材质而不是分割线划分区域 */
 .sidebar {
   display: flex;
-  flex: 0 0 232px;
+  flex: 0 0 264px;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 6px;
   min-height: 0;
-  padding: var(--space-3) var(--space-2) var(--space-2);
+  padding: 16px 12px 12px;
   overflow: hidden;
-  border-right: 1px solid var(--color-border);
-  background: var(--color-surface);
+  border-right: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
+  background: var(--color-sidebar);
 }
 
-/*
- * 分段标题：小号、大写间距、右端留白。
- * 它不该跟列表项抢读，所以只做"这一列放的是什么"的分组标签。
- */
 .sidebar__title {
   display: flex;
   align-items: center;
-  padding: 0 var(--space-2);
+  height: 26px;
+  padding: 0 10px;
   color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: var(--text-2xs);
+  font-weight: 650;
+  letter-spacing: 0.02em;
 }
 
-/*
- * 细而浅的滚动条：默认的 15px 宽灰色块出现在 232px 的列里，比列表本身还显眼。
- * scrollbar-gutter: stable 常驻槽位，列表从"不需要滚"变成"需要滚"时整列不横跳。
- */
 .bot-list {
   display: flex;
   flex: 1 1 auto;
@@ -58,38 +40,32 @@
   padding: 0;
   overflow-y: auto;
   list-style: none;
-  scrollbar-width: thin;
-  scrollbar-color: var(--color-border-strong) transparent;
   scrollbar-gutter: stable;
 }
 
-/*
- * 一行一个 Bot：22px 头像 + 名字 + 最后活跃。
- * 名字吃掉剩余宽度并省略号收尾，时间永远完整——"3 分钟前"被截成"3 分"比名字被截更没用。
- *
- * 40px 高是"能安心点"的下限：32px 的行在 232px 的列里像菜单项，40px 才像一块可以落脚的地方。
- */
+/* 一行一个 Bot：44px，像一个可以落脚的地方 */
 .bot-item {
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 10px;
   width: 100%;
-  height: 40px;
-  padding: 0 var(--space-2);
-  border: none;
+  height: 44px;
+  padding: 0 10px;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text-secondary);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-out-quint);
+  transition:
+    background var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint);
 }
 
-/* hover 比当前项更淡：两层底色都是品牌色，只差浓度，挪一眼不会把"选中"看错 */
 .bot-item:hover:not(.bot-item--active) {
-  background: color-mix(in srgb, var(--brand-500) 4%, transparent);
+  background: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
 }
 
 .bot-item:focus-visible {
@@ -103,7 +79,7 @@
   overflow: hidden;
   color: var(--color-text-primary);
   font-size: var(--text-base);
-  font-weight: 600;
+  font-weight: 550;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -111,62 +87,48 @@
 .bot-item__meta {
   flex: 0 0 auto;
   color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   text-align: right;
-  /* 归档按钮浮在这一格上：悬停时把时间让出去，两段文字不叠在一起 */
   transition: opacity var(--dur-fast) var(--ease-out-quint);
 }
 
 .bot-row:hover .bot-item__meta { opacity: 0; }
 
-/*
- * 选中态 = 左沿 3px 品牌色竖条 + 8% 品牌底色。
- *
- * 原来是 14% 底 + 同色描边，一屏看下来整列都是重点，反而没有重点；
- * 竖条是"我在这"的强信号，底色只负责把这块区域圈出来，剩下交给名字的字重。
- * 竖条用伪元素而不是 border-left：border 会挤掉行内可用宽度，且圆角处会露出直角。
- */
+/* 选中态：浮起的白色卡片，而不是一条彩色底 */
 .bot-item--active {
-  background: color-mix(in srgb, var(--brand-500) 8%, transparent);
+  border-color: color-mix(in srgb, var(--color-border) 80%, transparent);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .bot-item--active::before {
   content: "";
   position: absolute;
-  top: 8px;
-  bottom: 8px;
-  left: 0;
+  top: 12px;
+  bottom: 12px;
+  left: -1px;
   width: 3px;
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  border-radius: 0 3px 3px 0;
   background: var(--color-brand-solid);
 }
 
 .bot-item--active .bot-item__name {
-  color: var(--color-brand-solid);
+  color: var(--color-text-primary);
+  font-weight: 650;
 }
 
-/* 行容器自己定位，归档按钮才能浮在右端而不是占掉一行宽度 */
-.bot-row {
-  position: relative;
-}
+.bot-row { position: relative; }
 
-/*
- * 归档按钮只在悬停 / 键盘焦点进来时出现，固定在右端 24px。
- *
- * 常驻会让人以为"归档"是这一行的主操作，而它其实是低频且不可撤销的那一个；
- * 但也不能设 pointer-events: none——藏起来的按钮仍要能被 Tab 到，
- * 鼠标进来时整行早已 hover，所以不存在"看不见却点得到"的窗口。
- */
 .bot-row__archive {
   position: absolute;
   top: 50%;
-  right: 2px;
+  right: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   transform: translateY(-50%);
   border: none;
   border-radius: var(--radius-sm);
@@ -174,14 +136,13 @@
   color: var(--color-text-secondary);
   opacity: 0;
   cursor: pointer;
-  transition: opacity var(--dur-fast) var(--ease-out-quint),
+  transition:
+    opacity var(--dur-fast) var(--ease-out-quint),
     background var(--dur-fast) var(--ease-out-quint);
 }
 
 .bot-row:hover .bot-row__archive,
-.bot-row:focus-within .bot-row__archive {
-  opacity: 1;
-}
+.bot-row:focus-within .bot-row__archive { opacity: 1; }
 
 .bot-row__archive:hover {
   background: var(--color-hover);
@@ -194,44 +155,52 @@
   opacity: 1;
 }
 
-/*
- * 页脚与列表分段：一条细线把"新建/归档"和"同事列表"分开，
- * 否则列表滚到底时两个按钮像列表的最后两项。
- */
 .sidebar__footer {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--color-border);
+  gap: 2px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
 }
 
-/*
- * 「+ 新建 Bot」是左栏唯一的主动作：品牌色实心。
- * 它是 .btn--ghost 的底色被这里翻掉，所以选择器要压过那个单类的定义。
- */
+/* 新建 Bot：白底描边，和选中卡片同一材质，不是一块紫色大按钮 */
 .sidebar .sidebar__new {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   width: 100%;
-  height: 34px;
+  height: 38px;
   padding: 0 var(--space-3);
-  border: none;
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-brand-solid);
-  color: #fff;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: 550;
+  box-shadow: var(--shadow-card);
 }
 
 .sidebar .sidebar__new:hover:not(:disabled) {
-  background: var(--brand-700);
+  background: var(--color-hover);
+  border-color: var(--color-border-strong);
 }
 
-/* 归档入口是文字按钮：它进的是"收起来的东西"，不该和新建抢同一档重量 */
 .sidebar .sidebar__archived {
+  justify-content: center;
   width: 100%;
+  height: 30px;
   padding: 0 var(--space-2);
   border-color: transparent;
+  background: transparent;
   color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  box-shadow: none;
+}
+
+.sidebar .sidebar__archived:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
 }
 
 .main {
@@ -240,4 +209,14 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  position: relative;
+  background:
+    radial-gradient(1100px 520px at 72% -12%, color-mix(in srgb, var(--brand-500) 7%, transparent), transparent 62%),
+    var(--color-bg);
+}
+
+[data-theme="dark"] .main {
+  background:
+    radial-gradient(1100px 520px at 72% -12%, color-mix(in srgb, var(--brand-500) 10%, transparent), transparent 62%),
+    var(--color-bg);
 }
