@@ -215,13 +215,74 @@
 
 .msg--user .msg__text a { color: #fff; text-decoration: underline; }
 
+/* ---------- 思考过程（默认收起） ---------- */
 .msg__reasoning {
   max-width: 100%;
-  padding-left: 12px;
-  border-left: 2px solid color-mix(in srgb, var(--color-border) 90%, transparent);
+  margin: 2px 0 6px;
+  border-radius: var(--radius-md);
+}
+
+.msg__reasoning-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px 3px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
   color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition:
+    background var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
+    color var(--dur-fast) var(--ease-out-quint);
+}
+
+/* 去掉 <summary> 自带的三角：自绘一个更小的 chevron，位置才可控 */
+.msg__reasoning-summary::-webkit-details-marker { display: none; }
+
+.msg__reasoning-summary:hover {
+  border-color: var(--color-border);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+}
+
+.msg__reasoning-summary:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
+
+/* 展开指示：右向 chevron，展开后转 90°。它是"能点开"最直接的符号 */
+.msg__reasoning-icon {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5 10.5 8 6 12.5'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5 10.5 8 6 12.5'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+  transition: transform var(--dur-fast) var(--ease-out-quint);
+}
+
+.msg__reasoning[open] .msg__reasoning-icon { transform: rotate(90deg); }
+
+.msg__reasoning-size {
+  color: color-mix(in srgb, var(--color-text-tertiary) 78%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 展开后的正文：浅底 + 左侧细线，与正文明确分开 */
+.msg__reasoning-body {
+  margin-top: 6px;
+  padding: 10px 12px 10px 14px;
+  border-left: 2px solid color-mix(in srgb, var(--brand-500) 26%, var(--color-border));
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
   font-size: var(--text-xs);
-  line-height: 20px;
+  line-height: 1.75;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

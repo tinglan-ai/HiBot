@@ -308,7 +308,21 @@ export function MessageRow({
             {delegation.reason}
           </blockquote>
         ) : null}
-        {reasoning ? <div className="msg__reasoning">{reasoning}</div> : null}
+        {reasoning === null ? null : (
+          /*
+           * 思考过程默认收起：它属于"我怎么想的"，不是"我说了什么"。
+           * 展开状态交给 <details> 自己管（React 不会覆盖用户手动展开的节点），
+           * 一行摘要也顺便说明"这里有多少字"，用户知道点开值不值。
+           */
+          <details className="msg__reasoning" data-testid="msg-reasoning">
+            <summary className="msg__reasoning-summary">
+              <span className="msg__reasoning-icon" aria-hidden="true" />
+              思考过程
+              <span className="msg__reasoning-size">{reasoning.length} 字</span>
+            </summary>
+            <div className="msg__reasoning-body">{reasoning}</div>
+          </details>
+        )}
 
         {body}
 
