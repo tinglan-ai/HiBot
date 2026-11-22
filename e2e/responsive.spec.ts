@@ -184,9 +184,9 @@ test("宽窗 1280×820：抽屉按钮不存在，左栏常驻；从窄窗拉回�
     await expect(win.locator("[data-testid=sidebar-toggle]")).toBeHidden();
     await expect(win.locator(".workspace__scrim")).toHaveCount(0);
     const base = await sidebarBox(win);
-    expect(base.x).toBe(0);
-    // 常驻形态是左栏自己的 232（见 10-layout.css），不是抽屉的 264：宽窗没被窄窗规则污染
-    expect(base.width).toBeCloseTo(232, 0);
+    // 浮在工作区的 10px 内边距里；常驻宽度 264（见 10-layout.css）
+    expect(base.x).toBe(10);
+    expect(base.width).toBeCloseTo(264, 0);
 
     // 先缩窄、把抽屉打开，再拉宽：宽窗不该被"残留的抽屉状态"弄坏
     await resizeTo(win, 820, 700);
@@ -204,8 +204,8 @@ test("宽窗 1280×820：抽屉按钮不存在，左栏常驻；从窄窗拉回�
      */
     await expect(win.locator(".workspace__scrim")).toHaveCount(0);
     const restored = await sidebarBox(win);
-    expect(restored.x).toBe(0);
-    expect(restored.width).toBeCloseTo(232, 0);
+    expect(restored.x).toBe(10);
+    expect(restored.width).toBeCloseTo(264, 0);
     await expect(win.locator("[data-testid=bot-item]").first()).toBeVisible();
   } finally {
     await session.close();

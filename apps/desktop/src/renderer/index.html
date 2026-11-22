@@ -68,8 +68,8 @@
         display: flex;
         flex: 0 0 auto;
         align-items: center;
-        height: 52px;
-        padding: 0 16px;
+        height: 56px;
+        padding: 0 18px;
         border-bottom: 1px solid rgb(127 118 112 / 18%);
       }
       /* 顶栏的字标：真实界面第一帧里也有这四个字母，这里只是提前画出来，不是假内容 */
@@ -79,17 +79,18 @@
         /* --n-800 / --n-200：这里还没有 token。实测浅色 8.64:1、暗色 16.61:1，都过正文 4.5:1 */
         color: #4e4642;
       }
-      .boot-skeleton__body { display: flex; flex: 1 1 auto; min-height: 0; }
+      .boot-skeleton__body { display: flex; flex: 1 1 auto; gap: 10px; min-height: 0; padding: 10px; }
       .boot-skeleton__sidebar {
-        flex: 0 0 232px;
-        padding: 12px 8px;
-        border-right: 1px solid rgb(127 118 112 / 18%);
+        flex: 0 0 264px;
+        padding: 16px 12px;
+        border: 1px solid rgb(127 118 112 / 14%);
+        border-radius: 16px;
       }
-      /* 4 条 40px 的行 = 真实列表项高度，摘骨架时左栏不跳 */
+      /* 4 条 44px 的行 = 真实列表项高度，摘骨架时左栏不跳 */
       .boot-skeleton__row {
-        height: 40px;
-        margin: 0 8px 2px;
-        border-radius: 8px;
+        height: 44px;
+        margin: 0 10px 2px;
+        border-radius: 10px;
         /* 亮色实色 #e7e1de（--n-300）对 #faf7f5 1.21:1：看得见，又不比内容抢眼 */
         background: #e7e1de;
       }
@@ -99,10 +100,12 @@
         flex-direction: column;
         gap: 16px;
         min-width: 0;
-        padding: 24px;
+        padding: 28px 32px;
+        border: 1px solid rgb(127 118 112 / 14%);
+        border-radius: 16px;
       }
       .boot-skeleton__block {
-        border-radius: 12px;
+        border-radius: 14px;
         /* 与行同色：骨架只是占位，不该比侧栏列表更重 */
         background: #e7e1de;
       }
