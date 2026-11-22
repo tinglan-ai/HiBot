@@ -56,6 +56,61 @@ describe("群聊回合计划", () => {
     db.close();
   });
 
+  it("委派字段往返：深度、来源、原因、来源 seq 都能读回来", () => {
+    const { db, session, message, turnPlans } = setup();
+    const plan = turnPlans.create({
+      sessionId: session.id,
+      userMessageId: message.id,
+      responderIds: ["zhou"],
+      delegationDepth: 1,
+      delegatedByAgentId: "default",
+      delegationReason: "@小周 帮我审一下",
+      delegationSourceSeq: 7,
+    });
+    expect(plan.delegationDepth).toBe(1);
+    expect(plan.delegatedByAgentId).toBe("default");
+    expect(plan.delegationReason).toBe("@小周 帮我审一下");
+    expect(plan.delegationSourceSeq).toBe(7);
+    // 普通回合的默认值：0 / null，不要让恢复把每一轮都当成委派
+    const normal = turnPlans.create({ sessionId: session.id, userMessageId: message.id, responderIds: ["default"] });
+    expect(normal.delegationDepth).toBe(0);
+    expect(normal.delegatedByAgentId).toBeNull();
+    expect(normal.delegationSourceSeq).toBeNull();
+    db.close();
+  });
+
+  it("委派计数只数 delegation_depth > 0，并按用户消息隔离", () => {
+    const { db, session, message, turnPlans } = setup();
+    const other = createMessagesRepo(db).append({ sessionId: session.id, role: "user" }).message;
+    expect(turnPlans.countDelegatedForUserMessage(message.id)).toBe(0);
+
+    // 初始回复（depth 0）不算委派：单轮 2 次的上限只数 Bot→Bot 的交接
+    turnPlans.create({ sessionId: session.id, userMessageId: message.id, responderIds: ["default"] });
+    turnPlans.create({
+      sessionId: session.id,
+      userMessageId: message.id,
+      responderIds: ["zhou"],
+      delegationDepth: 1,
+    });
+    turnPlans.create({
+      sessionId: session.id,
+      userMessageId: message.id,
+      responderIds: ["li"],
+      delegationDepth: 2,
+    });
+    // 另一条用户消息的委派不该混进来
+    turnPlans.create({
+      sessionId: session.id,
+      userMessageId: other.id,
+      responderIds: ["li"],
+      delegationDepth: 1,
+    });
+
+    expect(turnPlans.countDelegatedForUserMessage(message.id)).toBe(2);
+    expect(turnPlans.countDelegatedForUserMessage(other.id)).toBe(1);
+    db.close();
+  });
+
   it("按 id 取消息带着 text 片段：恢复要读回用户原话", () => {
     const { db, session, message } = setup();
     const messages = createMessagesRepo(db);

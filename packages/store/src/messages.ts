@@ -13,6 +13,10 @@ export interface MessageRow {
   clientMessageId: string | null;
   /** assistant 消息的作者（群聊里区分是哪只 Bot 说的）；用户/系统消息为 null */
   authorAgentId: string | null;
+  /** 这条回复是被哪位同事委派出来的；null = 不是委派（用户直接唤醒的） */
+  delegatedByAgentId: string | null;
+  /** 委派时的那句交办原文（发起委派那条回复的第一行） */
+  delegationReason: string | null;
   createdAt: number;
   /**
    * 这条回复跑完（含正常结束、出错收尾、被用户停止）的时间。
@@ -44,6 +48,8 @@ interface RawMessage {
   seq: number;
   client_message_id: string | null;
   author_agent_id: string | null;
+  delegated_by_agent_id: string | null;
+  delegation_reason: string | null;
   created_at: number;
   completed_at: number | null;
 }
@@ -96,6 +102,8 @@ const toMessage = (r: RawMessage): MessageRow => ({
   seq: r.seq,
   clientMessageId: r.client_message_id,
   authorAgentId: r.author_agent_id ?? null,
+  delegatedByAgentId: r.delegated_by_agent_id ?? null,
+  delegationReason: r.delegation_reason ?? null,
   createdAt: r.created_at,
   completedAt: r.completed_at ?? null,
 });
@@ -238,6 +246,10 @@ export function createMessagesRepo(db: Db) {
       clientMessageId?: string | null;
       /** 群聊里的作者；用户消息不传 */
       authorAgentId?: string | null;
+      /** 只给委派出来的回复：发起委派的同事；普通回复不传 */
+      delegatedByAgentId?: string | null;
+      /** 委派时的那句交办原文；普通回复不传 */
+      delegationReason?: string | null;
     }): { message: MessageRow; created: boolean } {
       if (input.clientMessageId) {
         const existing = getRow<RawMessage>(
@@ -253,18 +265,30 @@ export function createMessagesRepo(db: Db) {
       const id = newId();
       const clientMessageId = input.clientMessageId ?? null;
       const authorAgentId = input.authorAgentId ?? null;
+      const delegatedByAgentId = input.delegatedByAgentId ?? null;
+      const delegationReason = input.delegationReason ?? null;
 
       db.exec("BEGIN");
       try {
         // 会话没有消息时 MAX(seq) 是 NULL，COALESCE 兜成 0 → 第一条 seq=1
         const inserted = db
           .prepare(
-            `INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, created_at)
-             SELECT ?, ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?
+            `INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, delegated_by_agent_id, delegation_reason, created_at)
+             SELECT ?, ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?
                FROM messages WHERE session_id = ?
              RETURNING seq`,
           )
-          .get(id, input.sessionId, input.role, clientMessageId, authorAgentId, now, input.sessionId) as
+          .get(
+            id,
+            input.sessionId,
+            input.role,
+            clientMessageId,
+            authorAgentId,
+            delegatedByAgentId,
+            delegationReason,
+            now,
+            input.sessionId,
+          ) as
           | { seq: number }
           | undefined;
         // 写成功却拿不到 seq 是不可能的；真发生了说明语句被改坏，不能拿一个编出来的 seq 继续
@@ -281,6 +305,8 @@ export function createMessagesRepo(db: Db) {
             seq: inserted.seq,
             clientMessageId,
             authorAgentId,
+            delegatedByAgentId,
+            delegationReason,
             createdAt: now,
             completedAt: null,
           },
@@ -348,6 +374,22 @@ export function createMessagesRepo(db: Db) {
     ): Array<MessageRow & { parts: PartRow[] }> {
       const page = selectPage(sessionId, limit, beforeSeq, true);
       return hydrate(page.rows.slice(0, page.limit).toReversed());
+    },
+
+    /**
+     * 会话当前的最大 seq（一条消息都没有时是 0）。
+     *
+     * 群聊的委派波次用它当上下文上界：每一波开始前取一次，被委派者才看得到
+     * 交办它的那条回复，又看不到同波其他人正在写的半截输出。
+     * 不要让宿主自己拼 SQL——"哪条消息算这一波的边界"只该有一个定义。
+     */
+    latestSeq(sessionId: string): number {
+      const row = getRow<{ seq: number | null }>(
+        db,
+        "SELECT MAX(seq) AS seq FROM messages WHERE session_id = ?",
+        sessionId,
+      );
+      return row?.seq ?? 0;
     },
 
     /**

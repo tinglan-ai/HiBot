@@ -63,7 +63,7 @@ import {
   runAssistantTurn,
   type RunTurnDeps,
 } from "./turn.js";
-import { parseMentions } from "./mentions.js";
+import { DELEGATION_HINT, parseMentions, pickDelegation } from "./mentions.js";
 import { describeApproval } from "./approval-info.js";
 import { appendSystemMessage } from "./notices.js";
 import { rewritePersona } from "./persona-rewrite.js";
@@ -790,8 +790,9 @@ export function buildApp(options: BuildAppOptions): Hono {
    * 三个调用方共用同一份：发消息、内联重试、重启后补跑。群聊参与者提示、打字指示、
    * "停止"拦截、并行上限，以及"成功/报错/中断都要灭灯"这些行为不能各写一份慢慢漂开。
    *
-   * 单聊串行（只有一只 Bot，没有并行必要）；群聊走并发池，最多 GROUP_REPLY_CONCURRENCY
-   * 只同时开口。群聊还要落一份回合计划：进程在回复中途被杀时，重启靠它知道还剩谁没回。
+   * 单聊串行（只有一只 Bot，没有并行必要）；群聊按"波次"跑：第一波是用户唤醒的
+   * 参与者，全部完成后才解析每个人回复第一行的 @，为被委派的同事再开一波。
+   * 这样被委派者看得到交办它的那条回复，又看不到同一波其他人的半截输出。
    */
   async function runReplies(input: {
     sessionId: string;
@@ -801,6 +802,14 @@ export function buildApp(options: BuildAppOptions): Hono {
     signal: AbortSignal;
     /** 重新生成：上下文只截到被重试的那条用户消息，别把失败留下的半截回复喂回去 */
     historyUpToSeq?: number;
+    /**
+     * 用户这一轮是否真的 @ 了点名。
+     *
+     * undefined = 旧调用方：按"计划数少于参与者数"推断（行为兼容）。
+     * 显式 false 时绝不生成点名说明：群回复策略可能让主 Bot 单独回话，
+     * 那不是用户点名，系统提示里谎称点名会让模型误判"用户只要我"。
+     */
+    mentioned?: boolean;
     /**
      * 触发这一轮的用户消息 id：群聊要用它落回合计划，重启恢复时据此读回原文。
      *
@@ -813,33 +822,49 @@ export function buildApp(options: BuildAppOptions): Hono {
     const { sessionId, userText, responders, plans, signal } = input;
     const participantsForHistory = responders.map((a) => ({ id: a.id, name: a.name }));
     // 被点名时告诉模型"这轮只点了谁"：它看得见群里其他人，才可能说"让 X 来答"
-    const mentionNote =
-      plans.length < responders.length
-        ? `这一轮用户点名了：${plans.map((p) => p.agent.name).join("、")}，只有被点名的人回话。`
-        : "";
-    const isGroup = responders.length > 1;
-    const groupNote = isGroup
-      ? `\n\n【群聊】这是一个群聊，参与者：${participantsForHistory.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。${mentionNote}`
+    const mentioned = input.mentioned ?? (plans.length < responders.length);
+    const mentionNote = mentioned
+      ? `这一轮用户点名了：${plans.map((p) => p.agent.name).join("、")}，只有被点名的人回话。`
       : "";
+    const isGroup = responders.length > 1;
+    /**
+     * 群聊提示。
+     *
+     * mentionNote 只给第一波：委派回合里"用户点名了谁"与这只 Bot 无关，
+     * 把第一波的信息塞给它只会让它以为自己被点名。
+     */
+    const groupNote = (note: string): string =>
+      isGroup
+        ? `\n\n【群聊】这是一个群聊，参与者：${participantsForHistory.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。${DELEGATION_HINT}${note}`
+        : "";
 
-    /** 跑一只 Bot 的本轮回复。单聊、群聊、重启恢复共用同一份入参拼装。 */
-    const runReply = async (plan: {
-      agent: AgentRow;
-      provider: LlmProvider;
-      model: string;
-    }): Promise<string> => {
+    /** 跑一只 Bot 的本轮回复。单聊、群聊、委派波共用同一份入参拼装。 */
+    const runReply = async (
+      plan: { agent: AgentRow; provider: LlmProvider; model: string },
+      replyInput: {
+        /** 这一回合"用户说的话"：委派回合用委派者那条回复的正文（工具意图判断要用它） */
+        userText: string;
+        /** 这一波开始前可取到的历史；不传 = 不限（单聊） */
+        historyUpToSeq?: number;
+        /** 委派回合的来源；普通回复不传 */
+        delegation?: { byAgentId: string; byName: string; reason: string };
+        /** 群聊点名说明（只给第一波） */
+        mentionNote?: string;
+      },
+    ): Promise<{ assistantMessageId: string; text: string; seq: number }> => {
       const { agent, provider, model: modelName } = plan;
       const { assistantMessageId, failed } = await runAssistantTurn(turnDeps(effectiveTier(globalTier, agent)), {
         sessionId,
         authorAgentId: agent.id,
         authorName: agent.name,
         ...(isGroup ? { groupParticipants: participantsForHistory } : {}),
-        userText,
+        userText: replyInput.userText,
         provider,
         // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
         model: modelName,
-        systemPrompt: `${composeSystemPrompt(agent, options.systemPrompt)}${groupNote}`,
-        ...(input.historyUpToSeq !== undefined ? { historyUpToSeq: input.historyUpToSeq } : {}),
+        systemPrompt: `${composeSystemPrompt(agent, options.systemPrompt)}${groupNote(replyInput.mentionNote ?? "")}`,
+        ...(replyInput.historyUpToSeq !== undefined ? { historyUpToSeq: replyInput.historyUpToSeq } : {}),
+        ...(replyInput.delegation === undefined ? {} : { delegation: replyInput.delegation }),
         signal,
       });
       /**
@@ -850,19 +875,27 @@ export function buildApp(options: BuildAppOptions): Hono {
        * 而失败的那只其实没答，界面只有一条红字，位置还对不上是谁。
        */
       if (failed) throw new Error(`「${agent.name}」这一轮没有拿到回复（网关报错）`);
-      return assistantMessageId;
+      // 委派解析要读这条回复的正文与 seq：正文用来找下一棒的 @，
+      // seq 用来给被委派者划上下文边界。库里存的就是最终文本。
+      const stored = messages.get(assistantMessageId);
+      return {
+        assistantMessageId,
+        text: stored?.parts.filter((part) => part.kind === "text").map((part) => part.content).join("") ?? "",
+        seq: stored?.seq ?? 0,
+      };
     };
 
     const assistantMessageIds: string[] = [];
     if (!isGroup) {
-      // 单聊保持串行语义：只有一只 Bot，行为与以前完全一致
+      // 单聊保持串行语义：只有一只 Bot，行为与以前完全一致；也不解析委派（没有同事可交）
       for (const plan of plans) {
         // 用户点了停止：已经在跑的那一轮会正常收尾，后面的不再开口
         if (signal.aborted) break;
         // 先亮"正在输入"再落 assistant 消息：顺序反过来的话，界面上会先冒出一个空气泡
         bus.emit({ type: "agent.typing", sessionId, agentId: plan.agent.id, active: true });
         try {
-          assistantMessageIds.push(await runReply(plan));
+          const reply = await runReply(plan, { userText });
+          assistantMessageIds.push(reply.assistantMessageId);
         } finally {
           // 成功、报错、用户停止都要灭灯：漏掉这条，那只 Bot 会永远显示在打字
           bus.emit({ type: "agent.typing", sessionId, agentId: plan.agent.id, active: false });
@@ -871,8 +904,30 @@ export function buildApp(options: BuildAppOptions): Hono {
       return assistantMessageIds;
     }
 
+    /** 一只回复的产物：正文与 seq 是下一波委派的依据 */
+    interface WaveReply {
+      plan: { agent: AgentRow; provider: LlmProvider; model: string };
+      assistantMessageId: string;
+      text: string;
+      seq: number;
+      depth: number;
+    }
+    /** 一波里的一个参与者 */
+    interface WaveEntry {
+      plan: { agent: AgentRow; provider: LlmProvider; model: string };
+      /** 这一回合"用户说的话"：第一波是用户原文，委派波是委派者的回复正文 */
+      userText: string;
+      /** 这一波开始前可取到的历史：同波的人互相看不到半截输出 */
+      historyUpToSeq: number;
+      /** 委派回合的来源；第一波没有 */
+      delegation?: { byAgentId: string; byName: string; reason: string };
+      depth: number;
+      /** 这只 Bot 的回合计划 id：第一波共享一份，委派波每人一条 */
+      planId: string | null;
+    }
+
     /**
-     * 群聊：最多 GROUP_REPLY_CONCURRENCY 只同时开口。
+     * 第一波：用户这一轮直接唤醒的参与者。
      *
      * 先落回合计划再开跑：进程在回复中途被杀时，重启靠它知道还剩谁没回。
      * 完成一只记一只，全部跑完才 done；有失败或被跳过就 failed——
@@ -886,14 +941,20 @@ export function buildApp(options: BuildAppOptions): Hono {
             userMessageId: input.userMessageId,
             responderIds: plans.map((p) => p.agent.id),
           });
-    const failures = await runInPool(
+    const firstWaveReplies: WaveReply[] = [];
+    const firstWaveFailures = await runInPool(
       plans,
       GROUP_REPLY_CONCURRENCY,
       signal,
       (plan) => bus.emit({ type: "agent.typing", sessionId, agentId: plan.agent.id, active: true }),
       async (plan) => {
-        const assistantMessageId = await runReply(plan);
-        assistantMessageIds.push(assistantMessageId);
+        const reply = await runReply(plan, {
+          userText,
+          ...(input.historyUpToSeq !== undefined ? { historyUpToSeq: input.historyUpToSeq } : {}),
+          ...(mentionNote === "" ? {} : { mentionNote }),
+        });
+        firstWaveReplies.push({ ...reply, plan, depth: 0 });
+        assistantMessageIds.push(reply.assistantMessageId);
         // 完成一只记一只：重启恢复只补没记上的人
         if (planRow !== null) turnPlans.markCompleted(planRow.id, plan.agent.id);
       },
@@ -901,13 +962,13 @@ export function buildApp(options: BuildAppOptions): Hono {
     );
     if (planRow !== null) {
       const after = turnPlans.get(planRow.id);
-      if (failures.length > 0) {
+      if (firstWaveFailures.length > 0) {
         turnPlans.markFailed(planRow.id);
         logger.error("群聊有参与者回复失败", {
           sessionId,
           planId: planRow.id,
           replies: assistantMessageIds.length,
-          detail: failures.map((e) => (e instanceof Error ? e.message : String(e))).slice(0, 3),
+          detail: firstWaveFailures.map((e) => (e instanceof Error ? e.message : String(e))).slice(0, 3),
         });
       } else if (after?.status === "running") {
         // 用户停止：没轮到的参与者不再补跑（用户明确不听了），落 failed 而不是永远 running
@@ -921,7 +982,128 @@ export function buildApp(options: BuildAppOptions): Hono {
       }
     }
     // 一只失败也要让 HTTP 知道：部分成功不是成功，不能回 200 让用户以为都答完了
-    if (failures.length > 0) throw failures[0];
+    if (firstWaveFailures.length > 0) throw firstWaveFailures[0];
+
+    /**
+     * 后续波次：只由委派产生。
+     *
+     * spoken 从第一波的所有人开始，每排一个委派就把目标加进去：
+     * 同一个人在同一轮里只答一次，链式委派才有尽头。
+     * 每次决策都从库里数委派数：内存计数在重启后归零，挡不住单轮 2 次的上限。
+     */
+    const spoken = new Set(plans.map((plan) => plan.agent.id));
+    let previous = firstWaveReplies;
+    let waveNo = 1;
+    while (previous.length > 0 && !signal.aborted) {
+      if (input.userMessageId === undefined) break;
+      waveNo += 1;
+      // 这一波开始前的会话最大 seq：委派者那条回复已经落库，同波的人还没开始写
+      const waveHistoryUpToSeq = messages.latestSeq(sessionId);
+      const wave: WaveEntry[] = [];
+      for (const reply of previous) {
+        const target = pickDelegation({
+          text: reply.text,
+          authorAgentId: reply.plan.agent.id,
+          candidates: responders,
+          spoken,
+          delegatedCount: turnPlans.countDelegatedForUserMessage(input.userMessageId),
+        });
+        if (target === null) continue;
+        // 用库里的当前状态再确认一次：这一轮跑的过程中同事可能已经被归档/移出群
+        const targetAgent = agents.get(target.id);
+        if (targetAgent === null) {
+          logger.info("委派目标已经不在群里，跳过这次交接", { sessionId, agentId: target.id });
+          continue;
+        }
+        const resolved = resolveReplyPlans([targetAgent], responders.length);
+        if ("detail" in resolved) {
+          // 不给用户回 409：这一轮已经在跑，委派目标没配模型只能记下来，不能把整轮炸掉
+          logger.warn("委派目标没有可用模型，跳过这次交接", {
+            sessionId,
+            agentId: target.id,
+            agentName: targetAgent.name,
+            detail: resolved.detail,
+          });
+          continue;
+        }
+        const targetPlan = resolved.plans[0];
+        if (targetPlan === undefined) continue;
+        const delegatedRow = turnPlans.create({
+          sessionId,
+          userMessageId: input.userMessageId,
+          responderIds: [target.id],
+          delegationDepth: reply.depth + 1,
+          delegatedByAgentId: reply.plan.agent.id,
+          delegationReason: target.reason,
+          delegationSourceSeq: reply.seq,
+        });
+        spoken.add(target.id);
+        wave.push({
+          plan: targetPlan,
+          userText: reply.text,
+          historyUpToSeq: waveHistoryUpToSeq,
+          delegation: {
+            byAgentId: reply.plan.agent.id,
+            byName: reply.plan.agent.name,
+            reason: target.reason,
+          },
+          depth: reply.depth + 1,
+          planId: delegatedRow.id,
+        });
+      }
+      if (wave.length === 0) break;
+
+      const waveReplies: WaveReply[] = [];
+      const failures = await runInPool(
+        wave,
+        GROUP_REPLY_CONCURRENCY,
+        signal,
+        (entry) => bus.emit({ type: "agent.typing", sessionId, agentId: entry.plan.agent.id, active: true }),
+        async (entry) => {
+          try {
+            const reply = await runReply(entry.plan, {
+              userText: entry.userText,
+              historyUpToSeq: entry.historyUpToSeq,
+              ...(entry.delegation === undefined ? {} : { delegation: entry.delegation }),
+            });
+            waveReplies.push({ ...reply, plan: entry.plan, depth: entry.depth });
+            assistantMessageIds.push(reply.assistantMessageId);
+            if (entry.planId !== null) turnPlans.markCompleted(entry.planId, entry.plan.agent.id);
+          } catch (error) {
+            // 记清"第几波、哪只"：只写一个 planId 的话，用户问起来还得自己去库里反查
+            logger.error("群聊委派回合失败", {
+              sessionId,
+              wave: waveNo,
+              agentId: entry.plan.agent.id,
+              agentName: entry.plan.agent.name,
+              detail: error instanceof Error ? error.message : String(error),
+            });
+            throw error;
+          }
+        },
+        (entry) => bus.emit({ type: "agent.typing", sessionId, agentId: entry.plan.agent.id, active: false }),
+      );
+      if (failures.length > 0) {
+        // 委派回合失败也是失败：不能留下"计划还在 running、下次重启偷偷再答一遍"的半场
+        for (const entry of wave) {
+          if (entry.planId !== null) turnPlans.markFailed(entry.planId);
+        }
+        throw failures[0];
+      }
+      if (signal.aborted) {
+        for (const entry of wave) {
+          if (entry.planId !== null) turnPlans.markFailed(entry.planId);
+        }
+        logger.info("群聊委派回合被中断，剩余委派不再补跑", {
+          sessionId,
+          wave: waveNo,
+          completed: waveReplies.length,
+          planned: wave.length,
+        });
+        break;
+      }
+      previous = waveReplies;
+    }
     return assistantMessageIds;
   }
 
@@ -1617,7 +1799,20 @@ export function buildApp(options: BuildAppOptions): Hono {
     });
     return c.json(
       SessionMessagesResponse.parse({
-        messages: page.messages,
+        // 库里只存了"谁委派的"（id + 原因），DTO 要的是带名字的对象：
+        // 名字按**现在**的名字解析，Bot 改过名之后历史卡片也应该跟着显示新名字。
+        // 已经归档的用 getAny 也查得到，查不到才退回一个中性称呼。
+        messages: page.messages.map((message) => ({
+          ...message,
+          delegation:
+            message.delegatedByAgentId === null
+              ? null
+              : {
+                  byAgentId: message.delegatedByAgentId,
+                  byName: agents.getAny(message.delegatedByAgentId)?.name ?? "某位同事",
+                  reason: message.delegationReason ?? "",
+                },
+        })),
         hasMore: page.hasMore,
         oldestSeq: page.messages[0]?.seq ?? null,
       }),

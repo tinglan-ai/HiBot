@@ -11,6 +11,7 @@ import type {
   SessionsRepo,
   TurnPlansRepo,
 } from "./ports.js";
+import { DELEGATION_HINT } from "./mentions.js";
 import { readDecision } from "./turn.js";
 import type { ApprovalDecision, resumeTurn, runAssistantTurn, RunTurnDeps } from "./turn.js";
 
@@ -630,6 +631,39 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
       return;
     }
 
+    /**
+     * 委派回合的来源。byName 用 getAny：发起委派的 Bot 可能已经被归档，
+     * 但"当初是它交办的"仍然要写对，历史卡片不能变成无名氏。
+     */
+    const delegation =
+      plan.delegationDepth > 0 && plan.delegatedByAgentId !== null
+        ? {
+            byAgentId: plan.delegatedByAgentId,
+            byName: agents.getAny(plan.delegatedByAgentId)?.name ?? "某位同事",
+            reason: plan.delegationReason ?? "",
+          }
+        : undefined;
+    /**
+     * 委派回合的上下文截到委派者那条回复（含）：被委派者要能看到交办它的那句话，
+     * 又看不到同波其他人的半截输出。老数据没有这一列时退回用户消息。
+     */
+    const historyUpToSeq = plan.delegationSourceSeq ?? userMessage.seq;
+    /**
+     * 委派回合的"用户原话"是委派者的回复正文：工具意图判断要按这次交代的活来，
+     * 拿原始提问去猜可能完全不是同一件事。委派者只调了工具没有正文时退回原话。
+     */
+    const sourceMessage =
+      delegation === undefined || plan.delegationSourceSeq === null
+        ? null
+        : (messages.listBySession(plan.sessionId, 1, plan.delegationSourceSeq).at(-1) ?? null);
+    const replyUserText =
+      sourceMessage === null
+        ? userText
+        : sourceMessage.parts
+            .filter((p) => p.kind === "text")
+            .map((p) => p.content)
+            .join("") || userText;
+
     const remainingIds = plan.responderIds.filter((id) => !plan.completedIds.includes(id));
     if (remainingIds.length === 0) {
       // 完成名单已齐、状态还是 running：上一位完成者在写状态前被杀。补成 done，不重跑任何人。
@@ -690,7 +724,7 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
       .map((id) => agents.getAny(id))
       .filter((a): a is AgentRow => a !== null)
       .map((a) => ({ id: a.id, name: a.name }));
-    const groupNote = `\n\n【群聊】这是一个群聊，参与者：${groupParticipants.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。`;
+    const groupNote = `\n\n【群聊】这是一个群聊，参与者：${groupParticipants.map((p) => p.name).join("、")}。你只代表自己说话，不要替别人回答，也不要替别人做决定；其他同事的发言在历史里以「名字：」开头。${DELEGATION_HINT}`;
 
     // 不叫 tasks：那个名字在 buildApp 作用域里已经是任务中心台账了，遮蔽它迟早看错
     const pendingReplies: Array<{ agent: AgentRow; resolved: { provider: LlmProvider; model: string } }> = [];
@@ -733,13 +767,15 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
             authorAgentId: task.agent.id,
             authorName: task.agent.name,
             groupParticipants,
-            userText,
+            userText: replyUserText,
             provider: task.resolved.provider,
             model: task.resolved.model,
             systemPrompt: `${deps.systemPromptFor(task.agent)}${groupNote}`,
             signal: controller.signal,
-            // 恢复也只能看到本轮用户消息之前的历史：崩溃时留下的半截回复同样不能进上下文
-            historyUpToSeq: userMessage.seq,
+            // 恢复也只能看到本波开始前的历史：崩溃时留下的半截回复同样不能进上下文。
+            // 委派回合的上界是委派者那条回复（见上面的 historyUpToSeq）。
+            historyUpToSeq,
+            ...(delegation === undefined ? {} : { delegation }),
           });
           turnPlans.markCompleted(plan.id, task.agent.id);
         },

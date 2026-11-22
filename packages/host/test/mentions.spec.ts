@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { parseMentions, type MentionCandidate } from "../src/mentions.js";
+import {
+  MAX_DELEGATIONS_PER_TURN,
+  parseDelegation,
+  parseMentions,
+  pickDelegation,
+  type MentionCandidate,
+} from "../src/mentions.js";
 
 /** 一个三人群：主 Bot「HiBot」、「小周」、「小李」 */
 const group: MentionCandidate[] = [
@@ -60,5 +66,92 @@ describe("点名：@ 谁，谁先开口", () => {
   it("句子中间和句尾都能点名", () => {
     expect(parseMentions("麻烦@小周 看一下", group)).toEqual(["zhou"]);
     expect(parseMentions("麻烦看一下@小周", group)).toEqual(["zhou"]);
+  });
+});
+
+describe("委派：只认回复第一行开头的 @", () => {
+  it("半角 @：认出目标，reason 是这一行原文", () => {
+    expect(parseDelegation("@小周 帮我审一下这份稿子", group)).toEqual({
+      id: "zhou",
+      name: "小周",
+      reason: "@小周 帮我审一下这份稿子",
+    });
+  });
+
+  it("全角 ＠ 也算委派", () => {
+    expect(parseDelegation("＠小李 你看下", group)?.id).toBe("li");
+  });
+
+  it("第一行前面有空行和缩进仍然认", () => {
+    expect(parseDelegation("\n  \n   @小周 你看", group)).toEqual({
+      id: "zhou",
+      name: "小周",
+      reason: "@小周 你看",
+    });
+  });
+
+  it("第二行的 @ 不认：正文中间提到名字不该再花一轮钱", () => {
+    expect(parseDelegation("先说一句\n@小周 你看", group)).toBeNull();
+  });
+
+  it("第一行中间/行首不是 @ 都不认", () => {
+    expect(parseDelegation("我觉得可以 @小周 你看", group)).toBeNull();
+    expect(parseDelegation("你好，@小周", group)).toBeNull();
+  });
+
+  it("长名字优先：@小周周 不会被当成 @小周", () => {
+    const withLonger = [...group, { id: "zhouzhou", name: "小周周" }];
+    expect(parseDelegation("@小周周 你看", withLonger)?.id).toBe("zhouzhou");
+    // 与 parseMentions 同一份匹配：名单里只有「小周」时，@小周周 叫到小周
+    expect(parseDelegation("@小周周 你看", group)?.id).toBe("zhou");
+  });
+
+  it("名单外的人不认", () => {
+    expect(parseDelegation("@小王 你看", group)).toBeNull();
+    expect(parseDelegation("@ 你看", group)).toBeNull();
+  });
+
+  it("空文本、纯空白、@ 在句尾都返回 null", () => {
+    expect(parseDelegation("", group)).toBeNull();
+    expect(parseDelegation("  \n\t\n", group)).toBeNull();
+    expect(parseDelegation("@", group)).toBeNull();
+  });
+
+  it("reason 最多 160 个码点，且不切半个 emoji", () => {
+    const hit = parseDelegation("@小周 " + "😀".repeat(200), group);
+    expect(hit).not.toBeNull();
+    expect([...(hit?.reason ?? "")]).toHaveLength(160);
+    // 截断落在完整的码点上：末尾还是完整的 emoji，不是半个代理对
+    expect(hit?.reason.endsWith("😀")).toBe(true);
+    // 孤立代理会让 encodeURIComponent 抛错：这里顺带守住"没有切出半个字符"
+    expect(() => encodeURIComponent(hit?.reason ?? "")).not.toThrow();
+  });
+});
+
+describe("委派：谁来接手", () => {
+  const base = {
+    text: "@小周 你看",
+    authorAgentId: "default",
+    candidates: group,
+    spoken: new Set<string>(["default"]),
+    delegatedCount: 0,
+  };
+
+  it("普通情况下交给被 @ 的同事", () => {
+    expect(pickDelegation(base)?.id).toBe("zhou");
+  });
+
+  it("不交给自己", () => {
+    // HiBot 在第一行 @ 自己：这不是交接，是自言自语
+    expect(pickDelegation({ ...base, text: "@HiBot 我自己来" })).toBeNull();
+  });
+
+  it("不交给本轮已经说过话的人", () => {
+    expect(pickDelegation({ ...base, spoken: new Set(["default", "zhou"]) })).toBeNull();
+  });
+
+  it("单轮最多 2 次：到上限后谁都不交", () => {
+    expect(pickDelegation({ ...base, delegatedCount: MAX_DELEGATIONS_PER_TURN - 1 })?.id).toBe("zhou");
+    expect(pickDelegation({ ...base, delegatedCount: MAX_DELEGATIONS_PER_TURN })).toBeNull();
   });
 });
