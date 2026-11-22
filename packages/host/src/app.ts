@@ -14,7 +14,7 @@ import {
   ModelCapabilities,
   type PermissionSettings,
   ProviderModels,
-  RenameSessionInput,
+  UpdateSessionInput,
   RewritePersonaInput,
   RewritePersonaResult,
   RollbackPersonaInput,
@@ -460,6 +460,40 @@ export function toTaskDto(row: TaskRunRow, agentName: string | null, liveOutputB
 }
 
 /**
+ * 这一轮由谁来回答。发消息与重新生成共用这一份，免得两处各写一遍慢慢漂开。
+ * 纯策略函数，不碰闭包：两个入口传入同一个会话与候选名单，结果必须一致。
+ *
+ * 顺序不能反：@ 点名最优先——用户明确点了谁，群策略不能压过去，点了谁就只有谁回。
+ * 没点名时才看群策略：primary 只留主 Bot；all（默认）与升级前一样全员依次回。
+ * mentioned 单独返回：策略过滤不是点名，不能拿"回话人数变少"反推出"用户点了名"，
+ * 否则系统提示会告诉模型"用户点了你"，它会答出"你叫我了？"这种怪话。
+ */
+function chooseResponders(
+  session: SessionRow,
+  responders: AgentRow[],
+  text: string,
+): { responders: AgentRow[]; mentioned: boolean } {
+  const mentionedIds = parseMentions(
+    text,
+    responders.map((a) => ({ id: a.id, name: a.name })),
+  );
+  if (mentionedIds.length > 0) {
+    return {
+      responders: responders.filter((a) => mentionedIds.includes(a.id)),
+      mentioned: true,
+    };
+  }
+  // 单聊只有一只，all / primary 结果相同；按群聊判才符合"每群一项设置"的语义
+  if (session.replyPolicy === "primary" && responders.length > 1) {
+    return {
+      responders: responders.filter((a) => a.id === session.agentId),
+      mentioned: false,
+    };
+  }
+  return { responders, mentioned: false };
+}
+
+/**
  * 只构造 Hono 应用，不监听。
  * 拆出来的理由：单元测试可以直接 `app.request(...)`，不需要真的开端口。
  */
@@ -799,6 +833,13 @@ export function buildApp(options: BuildAppOptions): Hono {
     responders: AgentRow[];
     plans: ReadonlyArray<{ agent: AgentRow; provider: LlmProvider; model: string }>;
     signal: AbortSignal;
+    /**
+     * 这一轮用户是否真的 @ 了人。
+     *
+     * 不能用 plans.length < responders.length 推断：群策略 primary 也会让回复人数变少，
+     * 那不是点名。弄混了系统提示就会告诉模型"用户点你了"，它会答出莫名其妙的客套话。
+     */
+    mentioned?: boolean;
     /** 重新生成：上下文只截到被重试的那条用户消息，别把失败留下的半截回复喂回去 */
     historyUpToSeq?: number;
     /**
@@ -814,7 +855,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     const participantsForHistory = responders.map((a) => ({ id: a.id, name: a.name }));
     // 被点名时告诉模型"这轮只点了谁"：它看得见群里其他人，才可能说"让 X 来答"
     const mentionNote =
-      plans.length < responders.length
+      input.mentioned === true
         ? `这一轮用户点名了：${plans.map((p) => p.agent.name).join("、")}，只有被点名的人回话。`
         : "";
     const isGroup = responders.length > 1;
@@ -1511,31 +1552,36 @@ export function buildApp(options: BuildAppOptions): Hono {
   });
 
   /**
-   * 改标题。
+   * 改会话：标题、群聊回复策略，可只改一项也可一起改。
    *
-   * 直接改 title、不动 updated_at（语义同 store 的 rename）：改个名不等于刚聊过，
-   * 否则把三个月前的旧对话改个名就会顶到列表最前面。
+   * 两项都只写自己那一列、都不动 updated_at（语义同 store 的 rename/setReplyPolicy）：
+   * 改名或改设置不等于刚聊过，不能把旧对话顶到列表最前面。
    */
   app.patch(`${API_PREFIX}/sessions/:id`, async (c) => {
     const id = c.req.param("id");
-    const parsed = RenameSessionInput.safeParse(await c.req.json().catch(() => ({})));
+    const parsed = UpdateSessionInput.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
       return c.json(
         makeProblem("VALIDATION_FAILED", {
-          detail: "标题要 1-100 个字。",
+          detail: "至少要改一项：标题 1-100 个字，回复策略只能是 all 或 primary。",
           context: { issues: parsed.error.issues },
         }),
         400,
       );
     }
 
-    const session = findLiveSession(id);
-    if (!session) {
+    if (!findLiveSession(id)) {
       return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在，它可能已经被删了。" }), 404);
     }
-    sessions.rename(id, parsed.data.title);
-    // rename 只写 title 一列，其余字段用刚读到的那份就是改完之后的状态
-    return c.json({ session: { ...toSessionDto(session), title: parsed.data.title } });
+    if (parsed.data.title !== undefined) sessions.rename(id, parsed.data.title);
+    if (parsed.data.replyPolicy !== undefined) sessions.setReplyPolicy(id, parsed.data.replyPolicy);
+
+    // 两列都可能刚改过，必须重读：拿改前那份拼 DTO 会返回旧标题/旧策略
+    const updated = sessions.get(id);
+    if (updated === null) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在，它可能已经被删了。" }), 404);
+    }
+    return c.json({ session: toSessionDto(updated) });
   });
 
   /**
@@ -1738,19 +1784,15 @@ export function buildApp(options: BuildAppOptions): Hono {
     if (responders.length === 0) return c.json(noRespondersProblem(), 409);
 
     /**
-     * @ 点名：群聊里被点到的人回话，其他人不抢答。
+     * 这一轮谁回：@ 点名优先，没点名按群策略（chooseResponders 里说清楚了）。
      *
-     * 没点中任何人就全员回——"@" 打错一个名字时全员沉默，比全员回答更让人困惑。
-     * 解析规则（全角/半角、长名优先）在 mentions.ts，纯函数可单测，不靠模型猜。
+     * "@" 打错一个名字时全员沉默，比全员回答更让人困惑——所以没点中任何人时按策略回，
+     * 不按"看起来像点名"猜。解析规则（全角/半角、长名优先）在 mentions.ts，纯函数可单测。
      */
-    const mentionedIds = parseMentions(
-      parsed.data.text,
-      responders.map((a) => ({ id: a.id, name: a.name })),
-    );
-    const active =
-      mentionedIds.length > 0
-        ? responders.filter((a) => mentionedIds.includes(a.id))
-        : responders;
+    const chosen = chooseResponders(session, responders, parsed.data.text);
+    const active = chosen.responders;
+    // 策略是 primary 但主 Bot 已被归档时，选择结果会是空：不能装作"已经回复过了"
+    if (active.length === 0) return c.json(noRespondersProblem(), 409);
 
     // 先全部解析成功再落用户消息：否则中途发现第二只 Bot 的网关没配，第一只已经回了半场，
     // 用户看到的是"群里只有一个人在"——那是假象，不是产品行为。
@@ -1764,7 +1806,6 @@ export function buildApp(options: BuildAppOptions): Hono {
       sessionId,
       models: plans.map((p) => p.model),
       responders: plans.length,
-      mentioned: mentionedIds.length > 0,
     });
 
     // 同一会话同时只允许一个回合：两条并行回合会交错写同一份消息流，
@@ -1804,6 +1845,7 @@ export function buildApp(options: BuildAppOptions): Hono {
         responders,
         plans,
         signal: controller.signal,
+        mentioned: chosen.mentioned,
         // 群聊并发：历史只到本轮用户消息为止，绝不读同事正在写的半截回复
         ...(responders.length > 1 ? { historyUpToSeq: userMessage.seq } : {}),
         // 群聊要落回合计划：进程中途被杀时，重启靠它知道还剩谁没回
@@ -1987,7 +2029,8 @@ export function buildApp(options: BuildAppOptions): Hono {
    */
   app.post(`${API_PREFIX}/sessions/:id/messages/:messageId/retry`, async (c) => {
     const sessionId = c.req.param("id");
-    if (!findLiveSession(sessionId)) {
+    const session = findLiveSession(sessionId);
+    if (!session) {
       return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
     }
     const messageId = c.req.param("messageId");
@@ -1999,27 +2042,33 @@ export function buildApp(options: BuildAppOptions): Hono {
     if (message.role !== "user") {
       return c.json(makeProblem("VALIDATION_FAILED", { detail: "只有用户消息可以重新生成。" }), 400);
     }
-    /**
-     * 判据是"该回的人是不是都回完了"，不是"有没有人回过"。
-     *
-     * 群聊里一条用户消息要唤醒多只 Bot：一只答完、两只失败时，用布尔判会得到
-     * "已经有回复了"，用户就只能看着半场回复，没有任何入口让剩下的人重来。
-     * 单聊的 responders 只有一只，两种判据等价。
-     */
-    const respondersForCheck = liveResponders(sessionId);
-    const completedReplies = messages.countCompletedAssistantAfter(sessionId, message.seq);
-    if (respondersForCheck.length > 0 && completedReplies >= respondersForCheck.length) {
-      return c.json(
-        makeProblem("CONFLICT", { detail: "这条消息已经有回复了，不用重新生成。" }),
-        409,
-      );
-    }
     const userText = message.parts
       .filter((part) => part.kind === "text")
       .map((part) => part.content)
       .join("");
     if (userText.trim() === "") {
       return c.json(makeProblem("VALIDATION_FAILED", { detail: "这条消息没有可重试的文本。" }), 400);
+    }
+
+    /**
+     * 判据是"该回的人是不是都回完了"，不是"有没有人回过"。
+     *
+     * 群聊里一条用户消息要唤醒多只 Bot：一只答完、两只失败时，用布尔判会得到
+     * "已经有回复了"，用户就只能看着半场回复，没有任何入口让剩下的人重来。
+     * 单聊的 responders 只有一只，两种判据等价。
+     *
+     * "该回的人"必须按回复策略与点名算：primary 的群只该有主 Bot 一条回复，
+     * 拿全员人数比会永远差一个，重试按钮一直亮着，点下去再让主 Bot 答一遍。
+     */
+    const responders = liveResponders(sessionId);
+    if (responders.length === 0) return c.json(noRespondersProblem(), 409);
+    const choice = chooseResponders(session, responders, userText);
+    const completedReplies = messages.countCompletedAssistantAfter(sessionId, message.seq);
+    if (choice.responders.length > 0 && completedReplies >= choice.responders.length) {
+      return c.json(
+        makeProblem("CONFLICT", { detail: "这条消息已经有回复了，不用重新生成。" }),
+        409,
+      );
     }
     // 挂起的回合还占着这条会话：现在再跑一遍会和断点续跑抢同一份消息流
     if (journal.listBySession(sessionId).length > 0) {
@@ -2039,18 +2088,9 @@ export function buildApp(options: BuildAppOptions): Hono {
       );
     }
 
-    const responders = liveResponders(sessionId);
-    if (responders.length === 0) return c.json(noRespondersProblem(), 409);
-    // 重放原来的点名语义：原话里 @ 了谁，这次还是只让谁回
-    const mentionedIds = parseMentions(
-      userText,
-      responders.map((a) => ({ id: a.id, name: a.name })),
-    );
-    const active =
-      mentionedIds.length > 0
-        ? responders.filter((a) => mentionedIds.includes(a.id))
-        : responders;
-    const planned = resolveReplyPlans(active, responders.length);
+    // 重放原来的点名与群策略：原话里 @ 了谁，这次还是只让谁回
+    if (choice.responders.length === 0) return c.json(noRespondersProblem(), 409);
+    const planned = resolveReplyPlans(choice.responders, responders.length);
     if ("detail" in planned) {
       return c.json(makeProblem("MODEL_NOT_CONFIGURED", { detail: planned.detail }), 409);
     }
@@ -2067,6 +2107,7 @@ export function buildApp(options: BuildAppOptions): Hono {
         responders,
         plans: planned.plans,
         signal: controller.signal,
+        mentioned: choice.mentioned,
         historyUpToSeq: message.seq,
         // 重试也要落回合计划：跑到一半进程被杀时，重启靠它补上没轮到的参与者。
         // 用户消息就是被重试的这条，恢复时按它的 id 读回原文，不需要再落一遍。

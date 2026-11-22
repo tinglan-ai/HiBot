@@ -448,6 +448,26 @@ export function SessionsPanel({
       setMemberBusy(false);
     }
   }
+
+  /**
+   * 改「未点名时谁回」。
+   *
+   * 受控下拉不先本地改值：PATCH 没成功却显示新策略，用户以为改好了，下一句仍按旧策略
+   * 花钱。等宿主返回最新会话再替换列表里那一行（applyMemberChange 同时校正顶栏）。
+   */
+  async function changeReplyPolicy(policy: "all" | "primary"): Promise<void> {
+    if (currentGroup === null || (currentGroup.replyPolicy ?? "all") === policy) return;
+    setMemberBusy(true);
+    setMemberError(null);
+    try {
+      applyMemberChange(await client.setSessionReplyPolicy(currentGroup.id, policy));
+    } catch (err) {
+      setMemberError(errorText(err));
+    } finally {
+      setMemberBusy(false);
+    }
+  }
+
   /** 确认条要写出删的是哪个对话的标题；列表还没拉到时退回一句通用文案 */
   const deletingSession = sessions?.find((s) => s.id === confirmDeleteId) ?? null;
 
@@ -560,8 +580,30 @@ export function SessionsPanel({
                 </select>
               )}
             </div>
+            {/*
+              策略单独一行：它管的是"没人被点"时的默认行为，和成员名单不是一回事。
+              和加人/退群共用 memberBusy，请求在飞时不让连点出两个相反的设置。
+            */}
+            <div className="group-manage__row" style={{ marginTop: "var(--space-2)" }}>
+              <label className="group-manage__label" htmlFor="group-reply-policy">
+                未点名时
+              </label>
+              <select
+                id="group-reply-policy"
+                className="settings__input group-manage__add"
+                value={currentGroup.replyPolicy ?? "all"}
+                disabled={memberBusy}
+                data-testid="group-reply-policy"
+                onChange={(event) =>
+                  void changeReplyPolicy(event.target.value as "all" | "primary")
+                }
+              >
+                <option value="all">大家依次回</option>
+                <option value="primary">只有主 Bot 回</option>
+              </select>
+            </div>
             <p className="group-manage__hint">
-              发消息时打 <code>@</code> 就有名字可选，选谁只叫某一位；不点名就是大家依次回。
+              不点名时：大家都回，每位同事各跑一轮，更热闹也按人数花钱；只有主 Bot 回，一次就够。打 <code>@</code> 点名永远优先：点了谁就只有谁回，和这里选什么无关。
             </p>
             {memberError === null ? null : (
               <div

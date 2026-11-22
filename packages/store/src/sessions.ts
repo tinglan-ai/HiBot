@@ -5,6 +5,13 @@ export interface SessionRow {
   id: string;
   agentId: string;
   title: string | null;
+  /**
+   * 群里"没点名时谁来回答"。
+   *
+   * all = 全员依次回（默认，与升级前行为一致）；primary = 只有主 Bot 回。
+   * @ 点名永远优先，与本策略无关。
+   */
+  replyPolicy: "all" | "primary";
   createdAt: number;
   updatedAt: number;
   /** 软删时间；null = 还活着。删了也照样返回，调用方要能区分"删了"和"没有" */
@@ -15,6 +22,7 @@ interface RawSession {
   id: string;
   agent_id: string;
   title: string | null;
+  reply_policy: "all" | "primary" | null;
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
@@ -24,6 +32,8 @@ const toSession = (r: RawSession): SessionRow => ({
   id: r.id,
   agentId: r.agent_id,
   title: r.title,
+  // 迁移前的老行（以及导入来的旧数据）没有这一列的值：按产品默认当 all
+  replyPolicy: r.reply_policy ?? "all",
   createdAt: r.created_at,
   updatedAt: r.updated_at,
   deletedAt: r.deleted_at,
@@ -44,6 +54,8 @@ export function createSessionsRepo(db: Db) {
         id: newId(),
         agentId: input.agentId,
         title: input.title ?? null,
+        // 新会话一律从默认策略开始；INSERT 不带这一列，由库默认值兜底
+        replyPolicy: "all",
         createdAt: now,
         updatedAt: now,
         deletedAt: null,
@@ -187,6 +199,16 @@ export function createSessionsRepo(db: Db) {
      */
     rename(id: string, title: string): void {
       runStatement(db, "UPDATE sessions SET title = ? WHERE id = ?", title, id);
+    },
+
+    /**
+     * 改群聊的「未点名时谁回」。只写 reply_policy 一列，**不动 updated_at**。
+     *
+     * 与 rename 同一个道理：改设置不是"刚聊过"。顺手 touch 会把一个上周的群
+     * 顶到对话列表最前面，用户找的是最近聊过的，不是最近调过设置的。
+     */
+    setReplyPolicy(id: string, policy: "all" | "primary"): void {
+      runStatement(db, "UPDATE sessions SET reply_policy = ? WHERE id = ?", policy, id);
     },
 
     /**

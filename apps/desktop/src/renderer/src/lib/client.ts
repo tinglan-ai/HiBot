@@ -74,6 +74,11 @@ export interface HibotClient {
   getSession(sessionId: string): Promise<SessionSummary>;
   /** 重命名会话。标题会 trim；空标题宿主会拒 */
   renameSession(sessionId: string, title: string): Promise<SessionSummary>;
+  /** 改群聊「未点名时谁回」。只动策略这一列，不刷新会话的更新时间与排序 */
+  setSessionReplyPolicy(
+    sessionId: string,
+    replyPolicy: "all" | "primary",
+  ): Promise<SessionSummary>;
   /**
    * 删除会话（软删）。聊天记录从所有列表里消失，但审计证据保留——
    * 审计是追加式的，删会话不该把"它当时想干什么"一起抹掉。
@@ -576,6 +581,14 @@ export function createClient(origin: string, token: string): HibotClient {
       const body = await json<{ session: SessionSummary }>(
         `/v1/sessions/${encodeURIComponent(sessionId)}`,
         { method: "PATCH", body: JSON.stringify({ title }) },
+      );
+      return body.session;
+    },
+
+    async setSessionReplyPolicy(sessionId, replyPolicy) {
+      const body = await json<{ session: SessionSummary }>(
+        `/v1/sessions/${encodeURIComponent(sessionId)}`,
+        { method: "PATCH", body: JSON.stringify({ replyPolicy }) },
       );
       return body.session;
     },
