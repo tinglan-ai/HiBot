@@ -16,8 +16,13 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { type WindowState, parseWindowState } from "./window-state.js";
 
+/** 用户选的三种主题态：system 表示跟随系统，light/dark 是显式选择 */
+export type ThemeMode = "light" | "dark" | "system";
+/** 真正落到窗口底色与 preload 的两种值：system 已经按系统当前偏好解析过 */
+export type ResolvedTheme = "light" | "dark";
+
 /** 冷启动底色要和 styles/00-tokens.css 的 --color-bg 对齐（见下表），否则深色用户会先看见一瞬白 */
-export const WINDOW_BACKGROUND: Record<"light" | "dark", string> = {
+export const WINDOW_BACKGROUND: Record<ResolvedTheme, string> = {
   light: "#faf7f5",
   dark: "#130e0c",
 };
@@ -29,19 +34,24 @@ export interface UiPrefs {
   launchAtLogin: boolean;
   /** 记住窗口大小与位置 */
   rememberWindow: boolean;
-  /** 最近一次解析出来的主题：只用来给窗口定底色，界面主题仍由渲染器的 localStorage 决定 */
-  theme: "light" | "dark";
+  /**
+   * 用户选的主题态。system 不存"上次解析成的浅/深"——应用关着的时候系统偏好
+   * 可能已经变了，留着旧值会让"跟随系统"在下次启动时跟错。
+   */
+  theme: ThemeMode;
 }
 
 export const DEFAULT_UI_PREFS: UiPrefs = {
   closeToTray: true,
   launchAtLogin: false,
   rememberWindow: true,
-  theme: "light",
+  theme: "system",
 };
 
-/** 磁盘上的完整形状：偏好 + 上次的窗口位置 */
+/** 磁盘上的完整形状：偏好 + 上次的窗口位置 + 这次启动解析出的实际主题 */
 export interface UiFile extends UiPrefs {
+  /** 真正用于窗口底色与 preload 的值；theme 为 system 时取系统当前偏好 */
+  resolvedTheme: ResolvedTheme;
   window: WindowState | null;
 }
 
@@ -67,14 +77,22 @@ function boolOf(raw: Record<string, unknown>, key: keyof UiPrefs, fallback: bool
   return typeof value === "boolean" ? value : fallback;
 }
 
-export function readUiFile(home: string): UiFile {
+/**
+ * 读 ui.json，并把 system 解析成这次启动实际该用的 light|dark。
+ *
+ * systemTheme 由调用方从 nativeTheme 取（必须在 app ready 之后）：把解析结果
+ * 写回文件会让"跟随系统"在系统偏好下一次变化时跟丢，所以这里只算不存。
+ */
+export function readUiFile(home: string, systemTheme: ResolvedTheme): UiFile {
   const raw = readRaw(uiPrefsFile(home));
+  // 旧值 light/dark 仍当显式选择保留；缺省、system、写坏的都退到跟随系统
+  const theme: ThemeMode = raw.theme === "light" || raw.theme === "dark" ? raw.theme : "system";
   return {
     closeToTray: boolOf(raw, "closeToTray", DEFAULT_UI_PREFS.closeToTray),
     launchAtLogin: boolOf(raw, "launchAtLogin", DEFAULT_UI_PREFS.launchAtLogin),
     rememberWindow: boolOf(raw, "rememberWindow", DEFAULT_UI_PREFS.rememberWindow),
-    // 只认这两个词：别的（"system"、"auto"、写坏的）一律当浅色——宁可白一瞬，也不要认错
-    theme: raw.theme === "dark" ? "dark" : "light",
+    theme,
+    resolvedTheme: theme === "system" ? systemTheme : theme,
     window: parseWindowState(raw.window),
   };
 }
@@ -92,7 +110,9 @@ export function pickUiPatch(raw: unknown): Partial<UiPrefs> {
   if (typeof record.closeToTray === "boolean") patch.closeToTray = record.closeToTray;
   if (typeof record.launchAtLogin === "boolean") patch.launchAtLogin = record.launchAtLogin;
   if (typeof record.rememberWindow === "boolean") patch.rememberWindow = record.rememberWindow;
-  if (record.theme === "light" || record.theme === "dark") patch.theme = record.theme;
+  if (record.theme === "light" || record.theme === "dark" || record.theme === "system") {
+    patch.theme = record.theme;
+  }
   return patch;
 }
 

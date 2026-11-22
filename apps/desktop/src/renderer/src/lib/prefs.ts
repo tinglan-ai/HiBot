@@ -9,7 +9,7 @@
  * 渲染器那时候还没跑起来。
  */
 
-import type { ResolvedTheme } from "./theme.js";
+import type { ThemeMode } from "./theme.js";
 
 export interface UiPrefs {
   /** 点 × 收进托盘（默认）还是直接退出 */
@@ -17,8 +17,8 @@ export interface UiPrefs {
   /** 用户希望开机自启；真正生效与否看系统实际状态 */
   launchAtLogin: boolean;
   rememberWindow: boolean;
-  /** 给窗口定冷启动底色用 */
-  theme: ResolvedTheme;
+  /** 用户选的主题态：主进程下次冷启动时按它（system 再问一次系统）定窗口底色 */
+  theme: ThemeMode;
 }
 
 /** 与 main/ui-prefs.ts 的 DEFAULT_UI_PREFS 保持一致：读不到文件时两边给的答案必须一样 */
@@ -26,7 +26,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   closeToTray: true,
   launchAtLogin: false,
   rememberWindow: true,
-  theme: "light",
+  theme: "system",
 };
 
 export interface UiPrefsState {
@@ -83,8 +83,8 @@ export function parsePrefs(raw: unknown): UiPrefs {
     closeToTray: boolOf(record, "closeToTray"),
     launchAtLogin: boolOf(record, "launchAtLogin"),
     rememberWindow: boolOf(record, "rememberWindow"),
-    // 只认这两个词：认错了会在深色主题下用一个浅色窗口起屏（反过来会闪一下深色）
-    theme: record.theme === "dark" ? "dark" : "light",
+    // 只认这三个词：认错了会在深色主题下用一个浅色窗口起屏（反过来会闪一下深色）
+    theme: record.theme === "light" || record.theme === "dark" ? record.theme : "system",
   };
 }
 
@@ -121,12 +121,15 @@ export async function savePrefs(
 }
 
 /**
- * 把当前主题同步给主进程，供下次冷启动时定窗口底色。
+ * 把当前主题**用户态**同步给主进程，供下次冷启动时定窗口底色。
+ *
+ * 为什么写 mode 而不是 resolved：system 要留到下次启动再问系统——应用关着的
+ * 时候系统偏好可能已经变了，存一个解析死的 light/dark 会让"跟随系统"跟丢。
  *
  * 失败一律咽掉：这只影响"下次启动的第一帧白不白闪"，而它在启动路径上——
  * 一个写不进去的 ui.json 不该让切主题失败。
  */
-export function saveTheme(bridge: UiPrefsBridge | null, theme: ResolvedTheme): void {
+export function saveTheme(bridge: UiPrefsBridge | null, theme: ThemeMode): void {
   if (bridge === null) return;
   void bridge.saveUiPrefs({ theme }).catch(() => {});
 }
