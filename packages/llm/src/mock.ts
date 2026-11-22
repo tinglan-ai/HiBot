@@ -24,6 +24,32 @@ export function createMockProvider(
 }
 
 /**
+ * 多智能体委派的 E2E 替身。
+ *
+ * 只看系统提示里的身份与委派标记，不依赖消息条数——群聊里每只 Bot 拿到的
+ * 系统提示不同（「你叫「小周」」），被委派的那一轮带「【委派】」。这样
+ * "谁先开口、谁接手"完全由系统提示决定，测试可复现。
+ *
+ * 生产路径不会构造它：只有 HIBOT_MOCK_SCRIPT=delegate 的 E2E 会走到这里。
+ */
+export function createDelegationMockProvider(): LlmProvider {
+  return createMockProvider((request) => {
+    const system = request.messages[0]?.content ?? "";
+    const lastUser = request.messages.toReversed().find((message) => message.role === "user")?.content ?? "";
+    const text = system.includes("【委派】")
+      ? "收到，我来处理。"
+      : system.includes("你叫「小周」") && lastUser.includes("委派测试")
+        ? "@HiBot 请你接手这件事。"
+        : `收到：${lastUser}`;
+    return [
+      { type: "text_delta", text },
+      { type: "usage", inputTokens: 10, outputTokens: 5 },
+      { type: "done", finishReason: "stop" },
+    ];
+  });
+}
+
+/**
  * 脚本化 Provider：第一轮发起一次工具调用，之后回一段文本收尾。
  *
  * 只给 E2E 用——坐实"模型要调工具"这条链路，不联网、不花钱、完全可复现。

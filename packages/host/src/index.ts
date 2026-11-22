@@ -21,7 +21,13 @@ import {
   schemaVersion,
 } from "@hibot/store";
 import { createJobService, type PermissionTier } from "@hibot/tools";
-import { createFailOnceProvider, createMockProvider, createScriptedToolProvider, type LlmProvider } from "@hibot/llm";
+import {
+  createDelegationMockProvider,
+  createFailOnceProvider,
+  createMockProvider,
+  createScriptedToolProvider,
+  type LlmProvider,
+} from "@hibot/llm";
 import { buildApp, newToken } from "./app.js";
 import { createAvatarStore } from "./avatars.js";
 import { readGlobalTier } from "./config.js";
@@ -388,7 +394,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
  * 模型来源。
  *
  * 默认是回显 mock（生产行为不变）；E2E 通过 HIBOT_MOCK_SCRIPT 让模型发起一次
- * 工具调用，才能把"审批 → 执行 → 收尾"整条链路跑出来。只支持这一种脚本，
+ * 工具调用，才能把"审批 → 执行 → 收尾"整条链路跑出来。delegate 是委派链路的
+ * 专用替身（见 createDelegationMockProvider），除此之外只支持工具调用脚本，
  * 够用就行——不为测试长出一套配置系统。
  */
 function providerFromEnv(): LlmProvider | undefined {
@@ -401,7 +408,11 @@ function providerFromEnv(): LlmProvider | undefined {
   // "summary" 在回显之外还认得出摘要请求（回固定 JSON）：群聊摘要的 E2E 要断言
   // "模型给的一句话与要点真的画在面板上了"，而纯回显只能走到降级那条路
   const base =
-    script === "echo" || script === "summary" ? createMockProvider() : createScriptedToolProvider(script);
+    script === "echo" || script === "summary"
+      ? createMockProvider()
+      : script === "delegate"
+        ? createDelegationMockProvider()
+        : createScriptedToolProvider(script);
   const scripted = script === "summary" ? createSummaryMockProvider(base) : base;
   const provider = failOnce ? createFailOnceProvider(scripted) : scripted;
   /**
