@@ -16,10 +16,8 @@
   gap: var(--space-4);
   height: 56px;
   padding: 0 18px;
-  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 72%, transparent);
-  background: var(--color-topbar);
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border-bottom: none;
+  background: transparent;
   -webkit-app-region: drag;
   z-index: 5;
 }
