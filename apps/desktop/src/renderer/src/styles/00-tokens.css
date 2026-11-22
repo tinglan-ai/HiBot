@@ -41,7 +41,7 @@
   --color-raised: var(--n-200);
   --color-hover: #f1ebe6;
   --color-active: #e9e1db;
-  --color-user-bubble: var(--brand-600);
+  --color-user-bubble: #2b2430;
   --color-user-bubble-text: #ffffff;
   --code-bg: #f4f0ed;
   --color-ok-bg: #e6f5ec;
@@ -95,7 +95,7 @@
   --color-raised: #2a2320;
   --color-hover: #2b241f;
   --color-active: #352c26;
-  --color-user-bubble: #6e56cf;
+  --color-user-bubble: #362f3d;
   --color-user-bubble-text: #ffffff;
   --code-bg: #2a2320;
   --color-ok-bg: #16301f;

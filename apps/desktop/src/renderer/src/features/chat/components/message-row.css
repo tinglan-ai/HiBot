@@ -171,7 +171,7 @@
   border-radius: 18px 18px 6px 18px;
   background: var(--color-user-bubble);
   color: var(--color-user-bubble-text);
-  box-shadow: 0 4px 14px -6px color-mix(in srgb, var(--brand-600) 45%, transparent);
+  box-shadow: 0 4px 14px -8px rgb(24 16 12 / 35%);
 }
 
 .msg__text {
