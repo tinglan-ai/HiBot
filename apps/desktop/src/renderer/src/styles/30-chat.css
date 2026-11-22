@@ -91,7 +91,7 @@
     0 12px 32px -8px color-mix(in srgb, var(--brand-600) 55%, transparent);
 }
 
-.empty__title {
+.empty .empty__title {
   margin: 0 0 6px;
   font-family: var(--font-display);
   font-size: 22px;
@@ -99,7 +99,7 @@
   letter-spacing: -0.02em;
 }
 
-.empty__hint {
+.empty .empty__hint {
   margin: 0 auto;
   max-width: 420px;
   color: var(--color-text-tertiary);
