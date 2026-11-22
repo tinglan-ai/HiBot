@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MessageDelegation } from "./sessions.js";
 
 /**
  * 事件信封。SSE 的 `id` = seq（全局单调），`event` = type。
@@ -35,6 +36,11 @@ export const MessageCreated = z.object({
      * 用户分不清"是张三还是李四在回我"；用户消息与升级前的历史消息为 null。
      */
     authorAgentId: z.string().nullable(),
+    /**
+     * 被同事委派时才有。界面在消息刚创建时就要能画出"由 X 委派"，
+     * 不能等历史重拉——群聊里那条回复可能就是整轮里唯一的产出。
+     */
+    delegation: MessageDelegation.nullable().optional(),
     createdAt: z.number().int(),
     /**
      * 创建时就已存在的片段。

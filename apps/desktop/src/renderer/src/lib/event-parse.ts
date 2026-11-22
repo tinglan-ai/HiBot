@@ -46,6 +46,18 @@ function isTextOrNull(value: unknown): boolean {
   return value === null || isText(value);
 }
 
+/**
+ * 委派信息：可选（旧宿主没有这一帧字段）。有值就必须三件齐全——
+ * 缺 byName 界面上只能写"某位同事"，缺 reason 就点不开"为什么叫我"。
+ */
+function isDelegation(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    (isRecord(value) && isText(value.byAgentId) && isText(value.byName) && isText(value.reason))
+  );
+}
+
 const PART_KINDS: ReadonlySet<string> = new Set(["text", "reasoning", "tool_call", "attachment"]);
 
 function isPartKind(value: unknown): boolean {
@@ -65,6 +77,7 @@ function isMessageBody(value: unknown): boolean {
   if (!isText(value.id) || !isText(value.sessionId)) return false;
   if (value.role !== "user" && value.role !== "assistant" && value.role !== "system") return false;
   if (!isTextOrNull(value.authorAgentId)) return false;
+  if (!isDelegation(value.delegation)) return false;
   if (!isInteger(value.createdAt)) return false;
   if (!Array.isArray(value.parts)) return false;
   return value.parts.every(

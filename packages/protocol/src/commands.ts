@@ -34,10 +34,33 @@ export const SessionSummary = z.object({
   title: z.string().nullable(),
   /** 参与者（含主 Bot），主 Bot 排第一；单聊只有一个。界面靠长度区分群聊 */
   participants: z.array(z.string()),
+  /**
+   * 群里"没点名时谁来回答"。
+   *
+   * all = 全员依次回（默认，与升级前行为一致）；primary = 只有主 Bot 回。
+   * 可选：老宿主不报这个字段，界面按 all 处理。
+   */
+  replyPolicy: z.enum(["all", "primary"]).optional(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
+
+/**
+ * 改会话：标题、群聊回复策略。
+ *
+ * 两项都可选，但至少要有一项——空 PATCH 不该被当成"改成功了"。
+ * 标题仍用 RenameSessionInput 的规则（trim 后 1-100），这里不重复实现。
+ */
+export const UpdateSessionInput = z
+  .object({
+    title: z.string().trim().min(1).max(100).optional(),
+    replyPolicy: z.enum(["all", "primary"]).optional(),
+  })
+  .refine((value) => value.title !== undefined || value.replyPolicy !== undefined, {
+    message: "至少要改一项。",
+  });
+export type UpdateSessionInput = z.infer<typeof UpdateSessionInput>;
 
 export const SendMessageInput = z.object({
   sessionId: z.string().min(1),

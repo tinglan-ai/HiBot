@@ -44,6 +44,20 @@ export const SearchResponse = z.object({ hits: z.array(SearchHit) });
 export type SearchResponse = z.infer<typeof SearchResponse>;
 
 /**
+ * 一条回复是"被谁委派"来的（多智能体协作）。
+ *
+ * byName 由宿主在读出时解析：Bot 改过名之后，历史消息上的"由谁委派"应该跟着
+ * 显示现在的名字，而不是把当年那个名字冻进库。reason 是发起委派那条消息的
+ * 一段摘录，界面上点开就能看到"为什么叫我"。
+ */
+export const MessageDelegation = z.object({
+  byAgentId: z.string(),
+  byName: z.string(),
+  reason: z.string(),
+});
+export type MessageDelegation = z.infer<typeof MessageDelegation>;
+
+/**
  * 历史消息接口一页的响应。
  *
  * oldestSeq 是这一页第一条消息的 seq（空页为 null）：渲染器拿它当下一页的 before，
@@ -68,6 +82,11 @@ export const SessionMessagesResponse = z.object({
       clientMessageId: z.string().nullable(),
       /** 回合收尾时间。null = 还在生成、或失败留下的半截回复（可以重新生成） */
       completedAt: z.number().int().nullable(),
+      /**
+       * 这条回复是被哪位同事委派出来的。缺省/null = 不是委派（旧宿主不报这个字段）。
+       * 可选而不是必填：升级前写下的历史没有这一列，读旧会话不该因此整页失败。
+       */
+      delegation: MessageDelegation.nullable().optional(),
       parts: z.array(
         z.object({
           id: z.string(),
