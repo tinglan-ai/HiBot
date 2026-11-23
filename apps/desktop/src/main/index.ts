@@ -903,7 +903,12 @@ if (!gotLock) {
     /*
      * 首启就带深链：双击 hibot:// 时系统会把 URL 当参数启动我们。
      * 放在 createWindow 之后：窗口刚建好还没加载完，deliverDeepLink 会先攒着，
-     * 等 did-finish-load 再发（否则渲染器还没挂监听，第一条深链必然丢）。
+     * 等 did-finish-load 再发。
+     *
+     * **注释别写成"否则渲染器还没挂监听，第一条深链必然丢"**——实测不成立：
+     * 这一版 Electron 里发早了的 IPC 仍会落到后面提交的文档上（见
+     * e2e/deep-link-pending.spec.ts 的反例注释）。攒着仍然是对的（时序确定、可断言），
+     * 但"不攒就一定丢"这句话是猜的，不是测出来的。
      */
     const coldStartTarget = pendingDeepLink ?? findDeepLink(process.argv);
     if (coldStartTarget !== null) deliverDeepLink(coldStartTarget);
