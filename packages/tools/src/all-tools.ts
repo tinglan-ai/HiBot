@@ -1,6 +1,7 @@
 import { BUILTIN_TOOLS } from "./builtin.js";
 import { JOB_TOOLS } from "./builtin-jobs.js";
 import { CONTROL_TOOLS } from "./builtin-control.js";
+import { HOTKEY_TOOLS } from "./builtin-hotkey.js";
 import { SCREEN_TOOLS } from "./builtin-screen.js";
 import { requestToolsTool } from "./builtin-request.js";
 import { searchFilesTool } from "./builtin-search.js";
@@ -23,6 +24,7 @@ export const ALL_TOOLS: readonly ToolDefinition[] = [
   ...JOB_TOOLS,
   ...SCREEN_TOOLS,
   ...CONTROL_TOOLS,
+  ...HOTKEY_TOOLS,
   searchFilesTool,
   requestToolsTool,
 ];

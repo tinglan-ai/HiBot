@@ -1,3 +1,4 @@
+import { parseHotkey } from "./hotkey.js";
 import { hitsDenyDir, isInside, isSystemDir, looksLikeSecret, resolveInWorkspace } from "./sandbox.js";
 import { TIER_CAPS, tierRank, type PermissionTier, type ToolDefinition } from "./types.js";
 
@@ -124,13 +125,16 @@ const CONTROL_TOOLS = new Set(["invoke_ui_element", "set_ui_value"]);
 const DANGEROUS_CONTROL =
   /删除|移除|清空|格式化|卸载|销毁|重置|恢复出厂|支付|付款|转账|确认购买|delete|remove|erase|format|uninstall|reset|wipe|pay|purchase|transfer/iu;
 
+/** 取一个字符串参数：取不到就返回 null，不编一个。 */
+function stringArg(args: unknown, key: string): string | null {
+  if (typeof args !== "object" || args === null) return null;
+  const value = (args as Record<string, unknown>)[key];
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
 /** 审批卡要说清"要动哪个控件"：取不到就说没有具体目标，不编一个。 */
 function controlTarget(args: unknown): string | null {
-  if (typeof args !== "object" || args === null) return null;
-  const record = args as Record<string, unknown>;
-  const name = record["name"];
-  if (typeof name === "string" && name.trim() !== "") return name.trim();
-  return null;
+  return stringArg(args, "name");
 }
 
 function shellCommand(args: unknown): string | null {
@@ -238,6 +242,62 @@ export function decide(input: DecideInput): Decision {
         "exact_args",
       );
     }
+  }
+
+  /**
+   * 快捷键（CU-3）：先判"能不能发"，再判危不危险。
+   *
+   * 前半段是 **deny**：`Win+R` / `Ctrl+Alt+Del` 这类连审批机会都不给——
+   * 它们不是"危险但用户可能确实想要"，而是"这个功能本来就跑不了/不该跑"。
+   * 把 `parseHotkey` 的判定搬到这里，是为了让审批卡根本不出现，
+   * 而不是出现之后再解释"其实它发不出去"。
+   */
+  if (tool.name === "send_hotkey") {
+    const keys = stringArg(args, "keys");
+    const parsed = keys === null ? null : parseHotkey(keys);
+    if (parsed !== null && !parsed.ok) return deny(parsed.reason, "tool.hotkey_forbidden");
+    if (parsed !== null && parsed.ok) {
+      const window = stringArg(args, "window");
+      const where = window === null ? "" : ` 到「${window}」`;
+      candidate = {
+        verdict: "ask",
+        reason: parsed.risky
+          ? `要发送 ${parsed.label}${where}——这个组合会改窗口或打开系统界面，每次都会问你`
+          : `要发送 ${parsed.label}${where}，按下去立刻生效`,
+        ruleId: parsed.risky ? "tool.hotkey_risky" : "tool.hotkey",
+        // 危险组合永不记住：跟 CU-2 的危险按钮是同一条规矩
+        grantScope: parsed.risky ? null : "exact_args",
+      };
+    }
+  }
+
+  /**
+   * 窗口操作（CU-3）：关窗口永不记住。
+   *
+   * 最小化/最大化点错了再点回来就行；关闭丢掉的是没保存的内容，回不来。
+   */
+  if (tool.name === "window_control") {
+    const win = stringArg(args, "window");
+    const action = stringArg(args, "action");
+    const closing = action === "close";
+    const label =
+      action === "minimize"
+        ? "最小化"
+        : action === "maximize"
+          ? "最大化"
+          : action === "restore"
+            ? "还原"
+            : action === "close"
+              ? "关闭"
+              : "切到前台";
+    candidate = {
+      verdict: "ask",
+      reason: closing
+        ? `要关闭「${win ?? "这个窗口"}」——没保存的内容会丢，每次都会问你`
+        : `要${label}「${win ?? "这个窗口"}」`,
+      ruleId: closing ? "tool.window_close" : "tool.window_control",
+      grantScope: closing ? null : "exact_args",
+    };
   }
 
   if (REQUIRE_ALWAYS.has(tool.name)) {

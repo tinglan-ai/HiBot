@@ -50,6 +50,8 @@ const TOOL_KIND: Record<string, ToolKind> = {
   // 动手的两个用"写"族：它们改的是别的应用的状态，不是读
   invoke_ui_element: "write",
   set_ui_value: "write",
+  send_hotkey: "command",
+  window_control: "command",
 };
 
 const TOOL_ICON: Record<ToolKind, () => React.JSX.Element> = {

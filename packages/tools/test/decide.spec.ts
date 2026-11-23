@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { readFileTool, runCommandTool, listDirTool } from "../src/builtin.js";
 import { deletePathTool } from "../src/builtin-write.js";
 import { invokeUiElementTool, setUiValueTool } from "../src/builtin-control.js";
+import { sendHotkeyTool, windowControlTool } from "../src/builtin-hotkey.js";
 import { decide } from "../src/decide.js";
 import { fingerprint } from "../src/fingerprint.js";
 
@@ -289,6 +290,64 @@ describe("审批判定：操作界面（CU-2）", () => {
     expect(d.verdict).toBe("ask");
     expect(d.reason).not.toContain("null");
     expect(d.reason).not.toContain("undefined");
+  });
+});
+
+describe("审批判定：快捷键与窗口（CU-3）", () => {
+  it("Win 键直接拒：发不出去，连审批卡都不该弹", () => {
+    const d = decide({ ...base, tool: sendHotkeyTool, args: { keys: "Win+R" }, tier: "workspace" });
+    expect(d.verdict).toBe("deny");
+    expect(d.ruleId).toBe("tool.hotkey_forbidden");
+    expect(d.reason).toContain("Win 键");
+  });
+
+  it("Ctrl+Alt+Del 也是直接拒", () => {
+    const d = decide({ ...base, tool: sendHotkeyTool, args: { keys: "Ctrl+Alt+Del" }, tier: "workspace" });
+    expect(d.verdict).toBe("deny");
+    expect(d.ruleId).toBe("tool.hotkey_forbidden");
+  });
+
+  it("日常组合要审批但能记住：Ctrl+S 批准过一次就不该再问", () => {
+    const d = decide({ ...base, tool: sendHotkeyTool, args: { keys: "Ctrl+S" }, tier: "workspace" });
+    expect(d.verdict).toBe("ask");
+    expect(d.ruleId).toBe("tool.hotkey");
+    expect(d.grantScope).toBe("exact_args");
+    expect(d.reason).toContain("Ctrl+S");
+  });
+
+  it("Alt+F4 / Ctrl+Shift+Esc 永不记住：每次都要人点头", () => {
+    for (const keys of ["Alt+F4", "Ctrl+Shift+Esc"]) {
+      const d = decide({ ...base, tool: sendHotkeyTool, args: { keys }, tier: "workspace" });
+      expect(d.verdict).toBe("ask");
+      expect(d.ruleId).toBe("tool.hotkey_risky");
+      expect(d.grantScope).toBeNull();
+      expect(d.reason).toContain(keys);
+    }
+  });
+
+  it("理由里写清发到哪个窗口", () => {
+    const d = decide({ ...base, tool: sendHotkeyTool, args: { keys: "Ctrl+S", window: "记事本" }, tier: "workspace" });
+    expect(d.reason).toContain("记事本");
+  });
+
+  it("关窗口永不记住——丢掉的是没保存的内容；最小化能记住", () => {
+    const close = decide({ ...base, tool: windowControlTool, args: { window: "记事本", action: "close" }, tier: "workspace" });
+    expect(close.verdict).toBe("ask");
+    expect(close.ruleId).toBe("tool.window_close");
+    expect(close.grantScope).toBeNull();
+    expect(close.reason).toContain("没保存");
+    const min = decide({ ...base, tool: windowControlTool, args: { window: "记事本", action: "minimize" }, tier: "workspace" });
+    expect(min.verdict).toBe("ask");
+    expect(min.grantScope).toBe("exact_args");
+    expect(min.reason).toContain("最小化");
+  });
+
+  it("只读档下这两个都不能用", () => {
+    expect(decide({ ...base, tool: sendHotkeyTool, args: { keys: "Ctrl+S" }, tier: "readonly" }).verdict).toBe("deny");
+    expect(
+      decide({ ...base, tool: windowControlTool, args: { window: "记事本", action: "activate" }, tier: "readonly" })
+        .verdict,
+    ).toBe("deny");
   });
 });
 

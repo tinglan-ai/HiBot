@@ -33,6 +33,8 @@ export const TOOL_ACTION_LABELS: Readonly<Record<string, string>> = {
   read_ui_tree: "读界面",
   invoke_ui_element: "点控件",
   set_ui_value: "填输入框",
+  send_hotkey: "发快捷键",
+  window_control: "管窗口",
 };
 
 /** 没登记的工具（插件、自定义）给通用动词，不猜它在干什么。 */
@@ -66,6 +68,8 @@ const TOOL_NOUNS: Readonly<Record<string, string>> = {
   // 「3 个同类操作 · 点控件」比「3 个同类操作 · 操作」有用得多
   invoke_ui_element: "点控件",
   set_ui_value: "填输入框",
+  send_hotkey: "发快捷键",
+  window_control: "管窗口",
 };
 
 /**
@@ -84,25 +88,31 @@ export function toolNoun(toolName: string): string {
 const MAX_DESCRIPTION_CHARS = 400;
 
 /**
- * 从参数里挑出"它要动什么"。
+ * 每个工具的"目标"字段，按优先级排。
  *
- * run_command 取命令文本本身（它的工作目录由审批卡单独一行显示，标题里塞两个目标谁都读不清）；
- * 其余工具取 path / cwd。取不到就只给动作——不编造一个看不出真假的目标。
+ * 表驱动而不是串三元：每加一个工具都要在这里想一次"卡片标题上该写什么"，
+ * 写在表里一眼看得出哪个工具还没被想过（没登记的退回 path/cwd/window）。
+ *
+ * - 操作界面的取 name：「点控件 · 七」比「点控件 · 计算器」有用得多；
+ * - send_hotkey 取按键组合：「发快捷键 · Ctrl+S」正是用户要核对的那句话；
+ * - run_command 取命令原文（工作目录由审批卡单独一行显示）。
+ */
+const TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
+  run_command: ["command"],
+  invoke_ui_element: ["name", "window"],
+  set_ui_value: ["name", "window"],
+  send_hotkey: ["keys", "window"],
+  window_control: ["window"],
+};
+
+/** 其余工具（读文件、删路径、列目录…）取路径，再退到窗口标题 */
+const DEFAULT_TARGET_KEYS: readonly string[] = ["path", "cwd", "window"];
+
+/**
+ * 从参数里挑出"它要动什么"。取不到就只给动作——不编造一个看不出真假的目标。
  */
 function toolTarget(toolName: string, args: Record<string, unknown>): string | null {
-  /**
-   * 取哪个字段当"目标"，按工具决定：
-   * - 操作界面的两个取 name（「点控件 · 七」比「点控件 · 计算器」有用得多）；
-   * - run_command 取命令原文（工作目录由审批卡单独一行显示）；
-   * - 其余取 path / cwd，再退到 window（read_ui_tree 的「读界面 · 记事本」）。
-   */
-  const keys =
-    toolName === "run_command"
-      ? ["command"]
-      : toolName === "invoke_ui_element" || toolName === "set_ui_value"
-        ? ["name", "window"]
-        : ["path", "cwd", "window"];
-  for (const key of keys) {
+  for (const key of TARGET_KEYS[toolName] ?? DEFAULT_TARGET_KEYS) {
     const value = args[key];
     if (typeof value === "string" && value.trim() !== "") return value.trim();
   }
