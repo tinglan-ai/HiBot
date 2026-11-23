@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import type { ChatMessage, LlmProvider, ToolCallPayload } from "@hibot/llm";
-import { describeToolCall, type BudgetStatus } from "@hibot/protocol";
+import { describeToolCall, type AgentPolicy, type BudgetStatus } from "@hibot/protocol";
 import {
   REQUEST_TOOLS_NAME,
   decide,
@@ -33,6 +33,7 @@ import type { UsageRepo } from "./usage.js";
 import { describeApproval } from "./approval-info.js";
 import { BudgetBlockedError } from "./budget.js";
 import { mergeSummary, summarizeTurn } from "./session-summary.js";
+import { isToolDisabled } from "./policy.js";
 
 export interface RunTurnInput {
   sessionId: string;
@@ -136,6 +137,12 @@ export interface RunTurnDeps {
    * 不传 = 没有记忆服务，记忆工具会明说"宿主没提供"，不假装写成功。
    */
   memory?: (agentId: string | null) => MemoryHandle | null;
+  /**
+   * 公司策略（M4）。给的是"现读一次"的函数而不是快照：
+   * 唯一要求是"策略变更 1 分钟内生效"，现读天然满足，也不用管失效。
+   * 不传 = 没有策略（个人版）。
+   */
+  policy?: () => AgentPolicy;
 }
 
 /** 用户对一条审批能做的三种决定。 */
@@ -1004,13 +1011,17 @@ function toolsFor(
   deps: RunTurnDeps,
   state: Pick<TurnState, "userText" | "requested" | "recentTools">,
 ): readonly ToolDefinition[] {
-  return selectToolsFor({
+  const selected = selectToolsFor({
     text: state.userText,
     tier: deps.tier,
     hasLiveJobs: deps.jobs.list().some((job) => job.status === "running"),
     recentTools: state.recentTools,
     requested: [...state.requested],
   });
+  // 公司策略禁用的工具**根本不出现**：模型看不见比看见了再被拒更省一次往返
+  const policy = deps.policy?.();
+  if (policy === undefined || policy.disabledTools.length === 0) return selected;
+  return selected.filter((tool) => !isToolDisabled(policy, tool.name));
 }
 
 /**
@@ -1154,6 +1165,25 @@ async function runOneTool(
       },
       "error",
       "未知工具",
+    );
+  }
+
+  /**
+   * 公司策略禁用的工具：即使模型"幻觉"出一个没投喂给它的工具名，也不能让它跑。
+   *
+   * 上面那道过滤只保证它不出现在工具表里——那是省一次往返，不是安全边界。
+   * 真被调用时必须在这里再拦一次，理由要和"被用户拒绝"分开（denied 但原因不同）。
+   */
+  const policyForCall = deps.policy?.();
+  if (policyForCall !== undefined && isToolDisabled(policyForCall, tool.name)) {
+    discardCheckpoint();
+    return finish(
+      {
+        content: `「${tool.name}」被这台机器的策略禁用了，不能调用。换一个办法，或者告诉用户这件事需要管理员放行。`,
+        isError: true,
+      },
+      "denied",
+      "被策略禁用",
     );
   }
 

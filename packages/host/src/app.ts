@@ -13,6 +13,7 @@ import {
   PROTOCOL_VERSION,
   MEMORY_PROMPT_BUDGET,
   ModelCapabilities,
+  type AgentPolicy,
   type PermissionSettings,
   ProviderModels,
   UpdateSessionInput,
@@ -79,6 +80,7 @@ import {
 } from "./usage.js";
 import { GROUP_REPLY_CONCURRENCY, createRecovery, runInPool } from "./recovery.js";
 import { createMemoryRoutes, bindMemory } from "./memory-routes.js";
+import { isModelAllowed, readPolicy, stricterTier, tighterBudget } from "./policy.js";
 import type {
   AgentsRepo,
   ApprovalsRepo,
@@ -545,6 +547,14 @@ export function buildApp(options: BuildAppOptions): Hono {
   const memoryService = options.memory ?? null;
 
   /**
+   * 公司策略：**现读**。
+   *
+   * 唯一要求是"策略变更 1 分钟内生效"，现读天然满足；文件只有几百字节，OS 缓存兜底。
+   * 为它做一个带失效逻辑的缓存，最容易出现的 bug 正好是"改了不生效"。
+   */
+  const currentPolicy = (): AgentPolicy => readPolicy(options.dataDir, logger);
+
+  /**
    * 这个 Bot 这次要用的系统提示。
    *
    * 记忆拼在人格**后面**：人格是"你是谁"，记忆是"你记得什么"——
@@ -684,6 +694,13 @@ export function buildApp(options: BuildAppOptions): Hono {
   if (memoryService !== null) {
     app.route("/", createMemoryRoutes({ memory: memoryService, agents }));
   }
+  /**
+   * 公司策略（M4）：界面要能显示"哪些设置被管理员锁了"。
+   *
+   * 只读，且返回的就是 readPolicy 的原样——界面不该自己再算一遍"哪一项更严"，
+   * 那会把判定逻辑复制成两份，某天只改了一边就会出现"界面说没限制、实际限制了"。
+   */
+  app.get(`${API_PREFIX}/policy`, (c) => c.json(currentPolicy()));
   // 任务的步骤与产物（HIB-068）：只读，数据由回合在工具调用结束时登记
   app.route("/", createTaskStepsRoutes({ tasks: options.tasks }));
   app.route("/", createBudgetRoutes({ dataDir: options.dataDir, todayUsage: () => todayUsageTotals() }));
@@ -708,7 +725,8 @@ export function buildApp(options: BuildAppOptions): Hono {
   const budgetGate = createBudgetGate({
     usage,
     today: todayUsageTotals,
-    settings: () => readBudgetSettings(options.dataDir),
+    // 公司策略的预算上限在这里合进去：用户自己设的更松也没用，取更严的那个
+    settings: () => tighterBudget(readBudgetSettings(options.dataDir), currentPolicy().budgetCap),
   });
 
   /**
@@ -766,7 +784,11 @@ export function buildApp(options: BuildAppOptions): Hono {
     findLiveSession,
     // 全局档位是**活的**（设置里改完当场生效）：这里传判定逻辑而不是值，
     // 恢复的每一次核对都按当下的档位算；没有 Bot 的旧断点也按它跑。
-    tierFor: (agent) => (agent === null ? globalTier : effectiveTier(globalTier, agent)),
+    tierFor: (agent) => {
+      const base = agent === null ? globalTier : effectiveTier(globalTier, agent);
+      // 公司的档位上限只能收紧：用户选"完全"、公司说"只读"，那就只能读
+      return stricterTier(base, currentPolicy().tierCeiling);
+    },
     systemPromptFor: (agent) => systemPromptFor(agent),
     running,
     resuming,
@@ -814,6 +836,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       tier,
       awaitApproval,
       budgetStatus: budgetGate,
+      policy: currentPolicy,
       // 记忆按 Bot 分：工具不知道"我是谁的记忆"，这里按这次调用的 agentId 绑一个给它
       ...(memoryService === null
         ? {}
@@ -851,6 +874,21 @@ export function buildApp(options: BuildAppOptions): Hono {
           unconfigured.length === totalResponders
             ? "还没有配置模型。点右上角「设置」，填上网关地址、模型名和 API Key。"
             : `这些同事的网关还没配好：${unconfigured.join("、")}。到「设置」里给它们选一个网关，或换个默认网关。`,
+      };
+    }
+    /**
+     * 公司策略的模型白名单。
+     *
+     * 拦在这里而不是 provider 层：这一处是**所有**回复路径的共同入口（发消息、重试、
+     * 群聊补跑都走它），拦一处等于全拦住了。而且用户看到的是一句人话，
+     * 而不是请求发出去之后从网关回来的 400。
+     */
+    const policy = currentPolicy();
+    const blocked = resolved.filter((p) => p.model !== null && !isModelAllowed(policy, p.model.model));
+    if (blocked.length > 0) {
+      const models = [...new Set(blocked.map((p) => p.model?.model ?? ""))].filter((m) => m !== "");
+      return {
+        detail: `这台机器的策略不允许用模型「${models.join("、")}」。让管理员把它加进白名单，或者到「设置」里换一个允许的模型。`,
       };
     }
     return {

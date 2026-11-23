@@ -1,0 +1,64 @@
+/* policy-section.css —— 设置里的「公司策略」区（M4）
+   ------------------------------------------------------------
+   分区外壳（浅底卡片、16/650 标题、16px 图标）由 45-settings.css 的 .system 统一提供，
+   三态（骨架 / 空态 / 错误态）由 components/feedback.tsx 与 90-onboarding.css 提供。
+   这里只管"四项锁定内容"的排版。颜色一律走语义 token，亮暗两套只换明度。 */
+
+/* 顶部那句"部分设置由管理员锁定"：它是一句结论，不是警告，所以用次级正文色而不是危险色。
+   给足下边距——紧跟其后的四项是证据，得先读完这句再看证据。 */
+.policy .policy__lede {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-sm);
+  line-height: 20px;
+  color: var(--color-text-secondary);
+}
+
+/* 策略文件读不出来时那句原因：方块几何沿用全站的 .note--danger，这里只补间距
+   （.note 自带 margin: 0，不补的话它会贴住下面那四项） */
+.policy .note {
+  margin: 0 0 var(--space-3);
+}
+
+/* 四项：一行一项的白底小块，与浅底卡片拉开一层——读起来是"清单"，不是"一段话" */
+.policy .policy__items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.policy .policy__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--color-border) 82%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.policy .policy__label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--color-text-secondary);
+}
+
+/* 值：工具名、模型名可能很长，允许在任意位置折行——
+   被卡片裁掉一半的名字等于没写，而这个名字正是用户要去申请豁免时要说出口的 */
+.policy .policy__value {
+  font-size: var(--text-sm);
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* 「为什么它在这儿」：比值弱一档。它是解释，不该和"限制成什么样"抢注意力 */
+.policy .policy__why {
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: var(--color-text-tertiary);
+}

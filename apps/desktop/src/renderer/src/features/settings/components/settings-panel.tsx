@@ -27,6 +27,7 @@ import { ErrorState } from "../../../components/feedback.js";
 import { ModelNameField } from "./model-name-field.js";
 import { NotifySection } from "../sections/notify-section.js";
 import { PermissionSection } from "../sections/permission-section.js";
+import { PolicySection } from "../sections/policy-section.js";
 import { SystemSection } from "../sections/system-section.js";
 import { UsageSection } from "../sections/usage-section.js";
 
@@ -529,6 +530,16 @@ export function SettingsPanel({
           </section>
 
           <PermissionSection client={client} />
+          {/*
+            公司策略紧跟在权限后面：它回答的正是"我为什么改不动某个设置"。
+
+            SSR 下（单测用 renderToStaticMarkup 渲染整个面板）没有 window：
+            这时整段不渲染，而不是"画成一个空策略"——那会让测试里的面板看起来
+            比真实运行时少一块，反而更难看懂。typeof 判断不会抛，直接读会。
+          */}
+          {typeof window === "undefined" ? null : (
+            <PolicySection origin={window.hibot.origin} token={window.hibot.token} />
+          )}
           <SystemSection />
           {/* 通知与用量各自一条支线在填，面板只负责把它们按顺序摆好 */}
           <NotifySection />
