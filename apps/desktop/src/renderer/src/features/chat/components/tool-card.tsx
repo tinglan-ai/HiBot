@@ -43,6 +43,10 @@ const TOOL_KIND: Record<string, ToolKind> = {
   kill_process: "command",
   search_files: "search",
   request_tools: "request",
+  // 看屏幕的两个和读文件是同一类"只是看一眼"：给读族图标。
+  // 落到 DEFAULT_KIND（request）是用"申请工具"那枚徽标，会让人以为它要改什么。
+  list_windows: "read",
+  read_ui_tree: "read",
 };
 
 const TOOL_ICON: Record<ToolKind, () => React.JSX.Element> = {

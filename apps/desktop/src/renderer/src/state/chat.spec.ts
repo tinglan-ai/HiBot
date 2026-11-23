@@ -475,6 +475,11 @@ describe("工具卡参数给人看", () => {
   it("预览被截断成非法 JSON 时原样返回，不猜", () => {
     expect(humanArgs('{"command":"rm -rf bu')).toBe('{"command":"rm -rf bu');
   });
+
+  it("空参数给空串，标题只留动词", () => {
+    // list_windows 没有参数：卡片标题该是「看窗口」，不是「看窗口 · {}」
+    expect(humanArgs("{}")).toBe("");
+  });
 });
 
 /** 一条排队中的消息。id 与 text 同源，断言"哪一条"时不用再对照一张表 */

@@ -391,7 +391,8 @@ export function humanArgs(argsPreview: string): string {
   const pairs = Object.entries(parsed).map(
     ([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`,
   );
-  return pairs.length > 0 ? pairs.join("  ") : argsPreview;
+  // 空对象返回空串：卡片标题会因此只留动词（「看窗口」），而不是「看窗口 · {}」
+  return pairs.length > 0 ? pairs.join("  ") : "";
 }
 
 export function parseToolCard(content: string): ToolCard | null {

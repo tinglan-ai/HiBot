@@ -16,6 +16,8 @@ export type Capability =
   | "proc.exec"
   | "net.outbound"
   | "ui.clipboard"
+  /** 读屏幕上的控件树与窗口列表（只读，ADR-0009 的 CU-1） */
+  | "ui.inspect"
   | "ui.screenshot"
   | "ui.notify"
   | "mem.write"
@@ -27,10 +29,10 @@ export type Capability =
  * 不按"危险程度"或"输出大小"分，因为分组的唯一用途是决定这一轮给不给它；
  * 同一组的工具在模型眼里是同一类活，必须一起出现才可用。
  */
-export type ToolGroup = "read" | "write" | "exec" | "jobs" | "search" | "meta";
+export type ToolGroup = "read" | "write" | "exec" | "jobs" | "search" | "meta" | "screen";
 
 /** 档位 → 允许的能力位。硬编码常量，不做成配置——配置化的权限矩阵必然被改错。 */
-const READONLY_CAPS: ReadonlySet<Capability> = new Set(["fs.read", "fs.list", "ui.notify"]);
+const READONLY_CAPS: ReadonlySet<Capability> = new Set(["fs.read", "fs.list", "ui.notify", "ui.inspect"]);
 const WORKSPACE_CAPS: ReadonlySet<Capability> = new Set([
   ...READONLY_CAPS,
   "fs.write",

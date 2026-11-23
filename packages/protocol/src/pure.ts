@@ -29,6 +29,8 @@ export const TOOL_ACTION_LABELS: Readonly<Record<string, string>> = {
   kill_process: "结束进程",
   search_files: "搜索文件",
   request_tools: "申请工具",
+  list_windows: "看窗口",
+  read_ui_tree: "读界面",
 };
 
 /** 没登记的工具（插件、自定义）给通用动词，不猜它在干什么。 */
@@ -82,7 +84,9 @@ const MAX_DESCRIPTION_CHARS = 400;
  * 其余工具取 path / cwd。取不到就只给动作——不编造一个看不出真假的目标。
  */
 function toolTarget(toolName: string, args: Record<string, unknown>): string | null {
-  for (const key of toolName === "run_command" ? ["command"] : ["path", "cwd"]) {
+  // window 只有 read_ui_tree 有：卡片标题写「读界面 · 记事本」比只写「读界面」有用得多。
+  // 其余工具没有这个键，多试一个 key 不会误取到东西。
+  for (const key of toolName === "run_command" ? ["command"] : ["path", "cwd", "window"]) {
     const value = args[key];
     if (typeof value === "string" && value.trim() !== "") return value.trim();
   }

@@ -27,6 +27,16 @@ const WRITE_INTENT =
 const EXEC_INTENT =
   /运行|执行|命令|测试|构建|编译|安装|启动|跑|脚本|终端|打包|部署|\b(?:run|exec|execute|command|test|tests|build|compile|install|start|script|shell|terminal|git|npm|pnpm|yarn|node|bash|powershell|curl|tsc|vitest|jest)\b/iu;
 
+/**
+ * 屏幕意图：用户让 Bot "看看屏幕上""点那个按钮"的时候。
+ *
+ * 中文侧刻意收完整的"点击 / 点一下 / 双击"，不收单字"点"——「三点开始」「重点看」
+ * 都会误命中，而多给两个只读工具只花几百 token，误给一个"看起来能动鼠标"的印象
+ * 代价更高。窗口类词（界面/窗口/弹窗）在技术对话里也常见，同样按"宁可多给"处理。
+ */
+const SCREEN_INTENT =
+  /屏幕|桌面|界面|窗口|弹窗|按钮|输入框|下拉|页签|任务栏|点击|点一下|双击|右键|截图|前台|最小化|最大化|\b(?:screen|desktop|window|dialog|button|click|double-?click|right-?click|screenshot|foreground|taskbar)\b/iu;
+
 /** request_tools 单次上限，和工具参数 schema 保持一致。 */
 const MAX_REQUESTED_TOOLS = 20;
 
@@ -60,6 +70,7 @@ export function selectTools(input: SelectInput, all: readonly ToolDefinition[]):
 
   if (WRITE_INTENT.test(input.text)) groups.add("write");
   if (EXEC_INTENT.test(input.text)) groups.add("exec");
+  if (SCREEN_INTENT.test(input.text)) groups.add("screen");
 
   const byName = new Map<string, ToolDefinition>();
   for (const tool of all) byName.set(tool.name, tool);

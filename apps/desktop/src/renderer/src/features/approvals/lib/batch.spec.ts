@@ -134,6 +134,10 @@ const EXPECTED_NOUNS: ReadonlyArray<readonly [string, string]> = [
   ["kill_process", UNKNOWN_TOOL_NOUN],
   ["read_process_output", UNKNOWN_TOOL_NOUN],
   ["request_tools", UNKNOWN_TOOL_NOUN],
+  // 看屏幕的两个（CU-1）也是只读：只出现在聊天流的工具卡上，不进审批合并卡。
+  // 它们有动作词（「读界面 · 记事本」）但不需要类别词——真进了合并卡也是退回描述前缀。
+  ["list_windows", UNKNOWN_TOOL_NOUN],
+  ["read_ui_tree", UNKNOWN_TOOL_NOUN],
   // 插件 / MCP 工具永远查不到，只能走兜底
   ["mcp__fs__remove", UNKNOWN_TOOL_NOUN],
 ];

@@ -137,7 +137,11 @@ describe("selectTools：档位过滤", () => {
   });
 
   it("完全档 + 全类意图时给全量", () => {
-    const got = names(selectTools(input({ text: "改代码并跑测试", tier: "full", hasLiveJobs: true }), ALL_TOOLS));
+    // 文本要覆盖**每一类**意图：写、执行、屏幕。少一类，那个组就不会出现——
+    // 这条用例的价值正是"四类意图都在时一个工具都不漏"，不是"随便一句话给全量"。
+    const got = names(
+      selectTools(input({ text: "改代码并跑测试，再点一下那个按钮", tier: "full", hasLiveJobs: true }), ALL_TOOLS),
+    );
     expect(got).toEqual(names(ALL_TOOLS));
   });
 });
