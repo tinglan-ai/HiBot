@@ -123,6 +123,27 @@ describe("MemoryPanelView 的四种状态", () => {
     // 星标要能被读屏念出来，否则视觉上只是一个装饰符号
     expect(html).toContain('aria-label="重要"');
   });
+
+  it("冲突的那几条挂胶囊，其它条不挂：两条都留着，等用户拍板（§5.4）", () => {
+    const html = render({
+      kind: "ready",
+      memory: memoryOf([
+        entry("我用 Windows 11", { conflicting: true }),
+        entry("我用 Windows 10", { conflicting: true }),
+        entry("项目叫 HiBot"),
+      ]),
+    });
+    // 胶囊是加在条目**里面**的标记，条目本身的 testid 与条数不变
+    expect(count(html, "memory-entry")).toBe(3);
+    expect(count(html, "memory-entry-conflict")).toBe(2);
+    expect(html).toContain("可能和另一条冲突");
+  });
+
+  it("没有冲突标记时一个胶囊都不画：别把好好的记忆标得满屏黄", () => {
+    const html = render({ kind: "ready", memory: memoryOf([entry("我用 Windows")]) });
+    expect(count(html, "memory-entry-conflict")).toBe(0);
+    expect(html).not.toContain("可能和另一条冲突");
+  });
 });
 
 describe("MemoryPanelView 的外壳", () => {

@@ -30,7 +30,13 @@ export function bindMemory(memory: MemoryService, agentId: string): MemoryHandle
   return {
     append(input) {
       const result = memory.append(agentId, input);
-      return { deduped: result.deduped, total: result.store.entries.length };
+      return {
+        deduped: result.deduped,
+        total: result.store.entries.length,
+        // 冲突要说给模型听：它不知道"上次记过一条差不多的"，就会把同一个话题记成两件事，
+        // 而且永远不会去核对哪个才是现在的
+        ...(result.conflictsWith.length === 0 ? {} : { conflictsWith: result.conflictsWith }),
+      };
     },
     remove(content) {
       const result = memory.remove(agentId, content);

@@ -56,6 +56,7 @@ export const rememberTool: ToolDefinition<z.infer<typeof RememberInput>> = {
       append(input: { content: string; category?: MemoryCategoryName; pinned?: boolean }): {
         deduped: boolean;
         total: number;
+        conflictsWith?: readonly string[];
       };
     };
     const result = handle.append({
@@ -63,10 +64,20 @@ export const rememberTool: ToolDefinition<z.infer<typeof RememberInput>> = {
       ...(input.category === undefined ? {} : { category: input.category }),
       ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
     });
+    /**
+     * 冲突要说出来，但**不要替用户做决定**：两条都留着（用户会在界面上看到冲突标记），
+     * 模型能做的是"知道有这么回事"。它自己删旧的那条是危险的——"情况变了"和
+     * "之前记错了"在文本上长得一模一样。
+     */
+    const conflicts = result.conflictsWith ?? [];
+    const conflictNote =
+      conflicts.length === 0
+        ? ""
+        : `\n注意：这条和你之前记的「${conflicts[0]}」${conflicts.length > 1 ? `等 ${conflicts.length} 条` : ""}有点像。两条都留着（用户在界面上能看到冲突标记）；如果旧的确实过时了，先用 recall 确认原文再 forget。`;
     // 说"已经有这条"而不是"已记住"：后者会让模型以为它刚覆盖了什么
     const content = result.deduped
       ? `这条记忆已经有了，没有重复写。现在一共 ${result.total} 条。`
-      : `记住了。现在一共 ${result.total} 条。${input.pinned === true ? "（已标为重要，每次对话都会带上）" : ""}`;
+      : `记住了。现在一共 ${result.total} 条。${input.pinned === true ? "（已标为重要，每次对话都会带上）" : ""}${conflictNote}`;
     return { content, meta: { totalChars: content.length } };
   },
 };

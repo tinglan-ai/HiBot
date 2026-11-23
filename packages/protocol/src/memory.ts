@@ -34,6 +34,13 @@ export const MemoryEntry = z.object({
   pinned: z.boolean(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
+  /**
+   * 和同文件里另一条「像但不等」（§5.4 冲突区间）→ 面板上标出来等用户拍板。
+   *
+   * **算出来的，不写进文件**：用户手改了正文，标记下次读就该跟着变；
+   * 存进 Markdown 会让它和正文脱节，而且用户打开文件会看见自己的记忆里多出一段不认识的语法。
+   */
+  conflicting: z.boolean().optional(),
 });
 export type MemoryEntry = z.infer<typeof MemoryEntry>;
 

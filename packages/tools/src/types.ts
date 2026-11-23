@@ -134,10 +134,17 @@ export interface JobService {
 export type MemoryCategoryName = "fact" | "preference" | "project" | "lesson" | "other";
 
 export interface MemoryHandle {
-  /** 记一条。内容完全一样时 deduped: true，不重复写 */
+  /**
+   * 记一条。内容完全一样时 deduped: true，不重复写。
+   *
+   * `conflictsWith` 是"像但不等"的已有条目（《10-架构/03》§5.4）：这些不会被删、
+   * 也不会阻止写入，但要回给模型——它才知道"我之前记过一条差不多的"，而不是
+   * 以为这是个全新的事实。
+   */
   append(input: { content: string; category?: MemoryCategoryName; pinned?: boolean }): {
     deduped: boolean;
     total: number;
+    conflictsWith?: readonly string[];
   };
   /** 删一条（按内容精确匹配） */
   remove(content: string): { removed: boolean; total: number };

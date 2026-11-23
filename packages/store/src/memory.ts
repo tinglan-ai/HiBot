@@ -39,16 +39,27 @@ const HEADER = [
 export interface MemoryStore {
   path: string;
   markdown: string;
+  /** 解析出来的条目。其中 conflicting 是**解析时现算的**，文件里没有这个字段 */
   entries: MemoryEntry[];
 }
 
 export interface MemoryService {
   read(agentId: string): MemoryStore;
   writeMarkdown(agentId: string, markdown: string): MemoryStore;
+  /**
+   * 记一条。三种结果（《10-架构/03》§5.4）：
+   *
+   * - 已经有了（相似度 ≥ 0.92）→ **不写**，deduped 为 true；
+   * - 像但不等（0.75 ~ 0.92）→ **照写**，conflictsWith 列出相似的那几条正文，让用户拍板；
+   * - 互不相干 → 照写，conflictsWith 为空。
+   *
+   * 任何情况下都不删旧条目：冲突多半是「情况变了」而不是「之前写错了」，
+   * 删掉就把时间维度一起丢了。
+   */
   append(
     agentId: string,
     entry: { content: string; category?: MemoryCategory; pinned?: boolean },
-  ): { entry: MemoryEntry; deduped: boolean; store: MemoryStore };
+  ): { entry: MemoryEntry; deduped: boolean; conflictsWith: string[]; store: MemoryStore };
   remove(agentId: string, content: string): { removed: boolean; store: MemoryStore };
   versions(agentId: string): MemoryVersion[];
   restore(agentId: string, stamp: string): MemoryStore;
@@ -67,6 +78,85 @@ const MAX_ENTRY_CHARS = 500;
 
 function normalizeContent(content: string): string {
   return [...content.replace(/\s+/gu, " ").trim()].slice(0, MAX_ENTRY_CHARS).join("");
+}
+
+/**
+ * 「像但不等」的两条界线（《10-架构/03》§5.4）。
+ *
+ * 它们是**故意不对称**的：
+ * - 0.92 定得高，因为判成「重复」会直接不写——那是唯一会丢东西的方向；
+ * - 0.75 定得低，因为漏标一条冲突只是让用户晚几天发现，多标一条只是多一个胶囊，
+ *   代价完全不对等，所以往「宁可多标，不可吞」那边偏。
+ *
+ * 中间那一段（0.75~0.92）恰恰最值得人看一眼：同一件事换了说法，往往是情况变了
+ * （昨天用 Windows，今天换了 Mac）。文档要求两条都留着并标出来让人判断，不自动删。
+ */
+const DUPLICATE_SIMILARITY = 0.92;
+const CONFLICT_SIMILARITY = 0.75;
+/** 一次最多报几条冲突：一条写坏的新记忆不该让结果里刷出一屏旧记忆 */
+const MAX_CONFLICTS = 3;
+
+/**
+ * 归一化到「只比内容」：去空白、去标点符号、转小写。
+ *
+ * 记忆是模型写的、也是用户改的，同一句话会带着不同的标点与大小写
+ * （「我用 Windows」/「我用的是 windows」）。不把这些折叠掉，n-gram 会被空格和标点稀释，
+ * 明明是一件事的两条反而判成「不像」——那样这道闸就形同虚设。
+ */
+function foldForSimilarity(text: string): string {
+  return text.replace(/[\s\p{P}\p{S}]+/gu, "").toLowerCase();
+}
+
+/** 归一化 + 切成 bigram 的那一份，算一次就能反复跟别人比 */
+interface Folded {
+  /** 归一化后的文本：全空说明这条没有字面信息可比 */
+  text: string;
+  grams: Set<string>;
+}
+
+/**
+ * 归一化 + 字符 bigram。
+ *
+ * 中文没有空格可分词，按字切相邻两字是最不需要词典、也不容易过时的朴素做法。
+ * 只有 1 个字的文本没有相邻对，退回它自己——否则「好」和「好」会被算成毫无关系。
+ *
+ * 之所以把归一化和切词一起返回：解析时要两两比 n(n-1)/2 次，同一句话会被拿来比 n 次，
+ * 每次重新折一遍（正则 + 建集合）就是拿 O(n²) 的钱买 O(n) 的活。说白了：算一次，用很多次。
+ */
+function fold(text: string): Folded {
+  const folded = foldForSimilarity(text);
+  const chars = [...folded];
+  if (chars.length === 1) return { text: folded, grams: new Set(chars) };
+  const grams = new Set<string>();
+  for (let index = 1; index < chars.length; index += 1) {
+    const previous = chars[index - 1];
+    const current = chars[index];
+    if (previous !== undefined && current !== undefined) grams.add(previous + current);
+  }
+  return { text: folded, grams };
+}
+
+/** 两份已经折好的文本有多像：字符 bigram 的 Jaccard（交集 / 并集） */
+function jaccard(left: Folded, right: Folded): number {
+  // 只剩标点（或干脆是空串）的条目没有字面可比的东西：两边都空才算同一条，
+  // 其余一律判 0——这里判成「像」就会悄悄吞掉用户随手敲的一行
+  if (left.text === "" || right.text === "") return left.text === right.text ? 1 : 0;
+  let shared = 0;
+  for (const gram of left.grams) {
+    if (right.grams.has(gram)) shared += 1;
+  }
+  const union = left.grams.size + right.grams.size - shared;
+  return union === 0 ? 0 : shared / union;
+}
+
+/**
+ * 两条记忆有多像（0..1）：归一化后按字符 bigram 的 Jaccard（交集 / 并集）。
+ *
+ * 为什么不是编辑距离：编辑距离给「加了一整句解释」和「改了一个数字」的分差不多，
+ * 而这里要分的是「同一件事换了说法」与「另一件事」，字面重合度更贴这个判断。
+ */
+export function similarity(a: string, b: string): number {
+  return jaccard(fold(a), fold(b));
 }
 
 /**
@@ -98,6 +188,39 @@ function parseLine(line: string, rawFallback: number): MemoryEntry | null {
   return { content, category, pinned, createdAt: time, updatedAt: time };
 }
 
+/**
+ * 给「同文件里另有一条跟我很像」的条目打上标记（§5.4）。
+ *
+ * 标记**不落盘**：用户手改了正文，下次读就该跟着变；写进 Markdown 会让它和正文脱节，
+ * 而且用户打开文件会看见一堆我们自己的语法。
+ *
+ * 代价是每次解析都要两两比一遍。几百条、每条几十字的文件实测 300 条约 25ms
+ * （每条 bigram 只折一次，比较只做集合交集），换来的是「读的那一刻的判断永远和正文一致」
+ * ——比把标记缓存起来、再想办法让它失效划算得多。
+ */
+function markConflicts(entries: MemoryEntry[]): MemoryEntry[] {
+  if (entries.length < 2) return entries;
+  // 每条只折一次：n(n-1)/2 次比较共用 n 份 bigram 集合，不是 2 份 × n² 次
+  const folded = entries.map((entry) => fold(entry.content));
+  const flagged = new Set<number>();
+  for (let i = 0; i < entries.length; i += 1) {
+    const left = folded[i];
+    if (left === undefined) continue;
+    for (let j = i + 1; j < entries.length; j += 1) {
+      const right = folded[j];
+      if (right === undefined) continue;
+      const sim = jaccard(left, right);
+      // 落在冲突区间才算：≥0.92 的是重复（不该出现在同一个文件里），<0.75 的是两件事
+      if (sim >= CONFLICT_SIMILARITY && sim < DUPLICATE_SIMILARITY) {
+        flagged.add(i);
+        flagged.add(j);
+      }
+    }
+  }
+  if (flagged.size === 0) return entries;
+  return entries.map((entry, index) => (flagged.has(index) ? { ...entry, conflicting: true } : entry));
+}
+
 /** 一份文件 → 条目。认不出的行直接跳过（用户手写的说明文字不该让整份记忆读不出来）。 */
 function parseMarkdown(markdown: string, fallbackTime: number): MemoryEntry[] {
   const entries: MemoryEntry[] = [];
@@ -105,7 +228,7 @@ function parseMarkdown(markdown: string, fallbackTime: number): MemoryEntry[] {
     const entry = parseLine(line, fallbackTime);
     if (entry !== null) entries.push(entry);
   }
-  return entries;
+  return markConflicts(entries);
 }
 
 function metaOf(entry: MemoryEntry): string {
@@ -195,8 +318,25 @@ export function createMemoryService(home: string): MemoryService {
       const existing = current.entries.find((entry) => entry.content === content);
       if (existing !== undefined) {
         // 一模一样的内容不再写第二遍：重复记忆既吃 token 又没有任何新信息
-        return { entry: existing, deduped: true, store: current };
+        return { entry: existing, deduped: true, conflictsWith: [], store: current };
       }
+      /*
+       * 只跟已有条目比（n 次），不在这里做两两比较——两条旧条目之间的账由解析那一步算。
+       * 相似度只算这一遍，重复与冲突两个判断共用同一批分数。
+       */
+      const scored = current.entries.map((entry) => ({ entry, sim: similarity(content, entry.content) }));
+      const duplicate = scored
+        .filter((item) => item.sim >= DUPLICATE_SIMILARITY)
+        .toSorted((a, b) => b.sim - a.sim)[0];
+      if (duplicate !== undefined) {
+        // 只差大小写/空白/标点的同一句话：写进去只会让同一件事在文件里躺着两遍
+        return { entry: duplicate.entry, deduped: true, conflictsWith: [], store: current };
+      }
+      const conflictsWith = scored
+        .filter((item) => item.sim >= CONFLICT_SIMILARITY)
+        .toSorted((a, b) => b.sim - a.sim)
+        .slice(0, MAX_CONFLICTS)
+        .map((item) => item.entry.content);
       const now = Date.now();
       const entry: MemoryEntry = {
         content,
@@ -207,7 +347,7 @@ export function createMemoryService(home: string): MemoryService {
       };
       const base = current.markdown.trim() === "" ? HEADER : current.markdown.replace(/\s*$/u, "");
       const next = `${base}\n${lineOf(entry)}\n`;
-      return { entry, deduped: false, store: writeRaw(agentId, next) };
+      return { entry, deduped: false, conflictsWith, store: writeRaw(agentId, next) };
     },
 
     remove(agentId, rawContent) {

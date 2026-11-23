@@ -424,11 +424,26 @@ function LoadFallback({
   return <Skeleton lines={4} label="正在读取记忆" testId="memory-skeleton" />;
 }
 
-/** 一条记忆：正文 + 分类 + 重要星标 + 相对时间。一行一件事，扫一眼就知道它记住了什么 */
+/**
+ * 一条记忆：正文 + 冲突提示 + 分类 + 重要星标 + 相对时间。一行一件事，扫一眼就知道它记住了什么。
+ *
+ * 冲突提示排在最前（紧跟正文）：它是这一行里唯一需要用户做决定的东西，
+ * 挤到最后会被时间和分类挡在视线外。
+ */
 function MemoryEntryRow({ entry, now }: { entry: MemoryEntry; now: number }): React.JSX.Element {
   return (
     <li className="memory-entry" data-testid="memory-entry">
       <span className="memory-entry__content">{entry.content}</span>
+      {/* 标记是宿主解析时算出来的（§5.4）：两条都留着，等用户说哪条对 */}
+      {entry.conflicting === true ? (
+        <span
+          className="memory-entry__conflict"
+          data-testid="memory-entry-conflict"
+          title="两条记忆说法很接近，它们都还在。确认哪条对，把过时的那条删掉就行。"
+        >
+          可能和另一条冲突
+        </span>
+      ) : null}
       <span className="memory-badge">{MEMORY_CATEGORY_LABEL[entry.category] ?? entry.category}</span>
       {/* 星标挂在 role="img" 上才有读屏名字：裸 span 的 aria-label 会被忽略 */}
       {entry.pinned ? (

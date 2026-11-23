@@ -66,6 +66,22 @@
   line-height: 18px;
 }
 
+/*
+ * 冲突提示用警示色胶囊：它不拦任何操作，只是请用户看一眼。
+ * 不用错误红——两条都很可能是真的（情况变了），没有哪一条"错"了（§5.4）。
+ */
+.memory-entry__conflict {
+  flex: 0 0 auto;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-warn-line);
+  border-radius: var(--radius-full);
+  background: var(--color-warn-bg);
+  color: var(--color-warn-fg);
+  font-size: var(--text-2xs);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
 /* 星标用品牌色：它是这一行里唯一"重要"的信号，得比徽标显眼 */
 .memory-entry__pin {
   flex: 0 0 auto;

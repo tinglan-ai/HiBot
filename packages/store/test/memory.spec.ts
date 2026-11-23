@@ -2,15 +2,17 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createMemoryService, type MemoryService } from "../src/memory.js";
+import { createMemoryService, similarity, type MemoryService } from "../src/memory.js";
 
 /**
  * 长期记忆的存储层。
  *
- * 要盯住的是三件容易被"顺手做错"的事：
+ * 要盯住的是四件容易被"顺手做错"的事：
  * 1. 文件是真相——用户手写的东西不能被我们吃掉；
- * 2. 去重是按内容精确匹配，不是模糊相似（模糊相似会悄悄吞掉"情况变了"的新记忆）；
- * 3. 写之前留快照，回滚之后还能再回滚。
+ * 2. 去重只吞掉"说的就是同一件事"（≥0.92）；「像但不等」的那一段必须**两条都留并标出来**，
+ *    自动删旧的等于把"情况变了"当成"之前写错了"（§5.4）；
+ * 3. 冲突标记是算出来的，不写进文件——用户手改正文后标记要跟着变；
+ * 4. 写之前留快照，回滚之后还能再回滚。
  */
 
 const dirs: string[] = [];
@@ -163,5 +165,125 @@ describe("agentId 安全", () => {
     expect(() => memory.read("../secret")).toThrow();
     expect(() => memory.read("a/b")).toThrow();
     expect(() => memory.append("../../x", { content: "y" })).toThrow();
+  });
+});
+
+/**
+ * 相似度这一档（《10-架构/03》§5.4）。
+ *
+ * 要钉的是那条不对称：判"重复"会丢东西，判"冲突"只是多标一下。
+ * 所以阈值宁可让冲突多标一点，也不能把「情况变了」误吞成重复。
+ */
+describe("相似度：像与不像的分界", () => {
+  it("只差大小写、空白、标点的是同一句：相似度为 1", () => {
+    // 归一化就是为这个：这两条要是判成"不像"，用户每换一次大小写就多一条重复记忆
+    expect(similarity("我用 Windows", "我用 windows")).toBe(1);
+    expect(similarity("他喜欢简洁", "他喜欢简洁。")).toBe(1);
+    expect(similarity("别用  emoji", "别用emoji")).toBe(1);
+  });
+
+  it("只改了一处、说的还是同一件事：落在冲突区间（0.75 ~ 0.92）", () => {
+    const renamed = similarity("我用 Windows 11", "我用 Windows 10");
+    expect(renamed).toBeGreaterThanOrEqual(0.75);
+    expect(renamed).toBeLessThan(0.92);
+  });
+
+  it("一句话里多两个字也算「像但不等」：实测 0.8846（0.75 ~ 0.92）", () => {
+    const longer = similarity(
+      "用户的时区是 Asia/Shanghai，会议都按这个时间来",
+      "用户的时区是 Asia/Shanghai，会议都按这个时间安排",
+    );
+    expect(longer).toBeGreaterThanOrEqual(0.75);
+    expect(longer).toBeLessThan(0.92);
+  });
+
+  it("两件事：相似度为 0，谁也不会被标成冲突", () => {
+    expect(similarity("我用 Windows", "项目叫 HiBot")).toBe(0);
+  });
+
+  it("空串、纯标点、超长文本都不崩，也不会把不相干的判成一样", () => {
+    expect(similarity("", "")).toBe(1);
+    expect(similarity("", "有内容的一条")).toBe(0);
+    // 只剩标点的条目没有字面可比的东西：这里判成"像"就会悄悄吞掉用户随手敲的一行
+    expect(similarity("。，，", "有内容的一条")).toBe(0);
+    const long = "字".repeat(500);
+    const value = similarity(long, long + "x");
+    expect(Number.isFinite(value)).toBe(true);
+    expect(value).toBeGreaterThanOrEqual(0);
+    expect(value).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("像但不等：两条都留，标出来让用户拍板", () => {
+  const MEETING = "每周一上午十点在二楼小会议室开项目周会，时长半小时，所有人都要参加";
+  const MOVED = "每周二上午十点在二楼小会议室开项目周会，时长半小时，所有人都要参加";
+
+  it("冲突时新条目照写、旧的一条也不删，相似的旧正文交回来", () => {
+    const { home, memory } = fresh();
+    memory.append("default", { content: "我用 Windows 11" });
+    const result = memory.append("default", { content: "我用 Windows 10" });
+    expect(result.deduped).toBe(false);
+    expect(result.conflictsWith).toEqual(["我用 Windows 11"]);
+    // 两条都在文件里：删掉旧的就是把"昨天用 Windows 11"这段历史一起丢了
+    expect(result.store.entries.map((entry) => entry.content)).toEqual([
+      "我用 Windows 11",
+      "我用 Windows 10",
+    ]);
+    const onDisk = readFileSync(join(home, "memory", "default.md"), "utf8");
+    expect(onDisk).toContain("- 我用 Windows 11");
+    expect(onDisk).toContain("- 我用 Windows 10");
+  });
+
+  it("冲突的两条都被标出来，而标记不落盘（下次解析重新算）", () => {
+    const { home, memory } = fresh();
+    memory.append("default", { content: MEETING });
+    const result = memory.append("default", { content: MOVED });
+    expect(result.store.entries.map((entry) => entry.conflicting)).toEqual([true, true]);
+    // 文件里不能出现这个字段：用户手改正文之后，标记必须跟着正文重新算
+    expect(readFileSync(join(home, "memory", "default.md"), "utf8")).not.toContain("conflicting");
+    // 用户把旧那条删掉，剩下的就不该再被标——标记读的是正文，不是历史
+    memory.remove("default", MEETING);
+    expect(memory.read("default").entries.map((entry) => entry.conflicting)).toEqual([undefined]);
+  });
+
+  it("互不相干的两条：新增，谁都不带冲突标记", () => {
+    const { memory } = fresh();
+    memory.append("default", { content: "我用 Windows" });
+    const result = memory.append("default", { content: "项目叫 HiBot" });
+    expect(result.conflictsWith).toEqual([]);
+    expect(result.store.entries.map((entry) => entry.conflicting)).toEqual([undefined, undefined]);
+  });
+
+  it("只差一个标点：判重复，不写第二遍，也不报冲突", () => {
+    const { memory } = fresh();
+    memory.append("default", { content: "别用 emoji。" });
+    const again = memory.append("default", { content: "别用 emoji" });
+    expect(again.deduped).toBe(true);
+    expect(again.conflictsWith).toEqual([]);
+    expect(again.store.entries).toHaveLength(1);
+  });
+
+  it("conflictsWith 最多 3 条：一条坏记忆不该把旧记忆刷一屏", () => {
+    const { memory } = fresh();
+    const alike = [
+      "每周二上午十点在二楼小会议室开项目周会，时长半小时，所有人都要参加",
+      "每周一上午十点半在二楼小会议室开项目周会，时长半小时，所有人都要参加",
+      "每周一上午十点在三楼大会议室开项目周会，时长半小时，所有人都要参加",
+      "每周一上午十点在二楼小会议室开项目周会，时长一小时，所有人都要参加",
+    ];
+    for (const content of alike) memory.append("default", { content });
+    const result = memory.append("default", { content: MEETING });
+    expect(result.deduped).toBe(false);
+    expect(result.conflictsWith).toHaveLength(3);
+    // 报 3 条不等于只留 3 条：新条目照写，旧的一条没少
+    expect(result.store.entries).toHaveLength(5);
+  });
+
+  it("空内容照旧拒掉；纯标点与 500 字长条目都不会因为算相似度而崩", () => {
+    const { memory } = fresh();
+    expect(() => memory.append("default", { content: "   " })).toThrow();
+    expect(() => memory.append("default", { content: "。，；" })).not.toThrow();
+    expect(() => memory.append("default", { content: "字".repeat(500) })).not.toThrow();
+    expect(memory.append("default", { content: "字".repeat(500) + "！" }).deduped).toBe(true);
   });
 });
