@@ -8,8 +8,9 @@ import {
   type ExportUiPrefs,
   type ImportResult,
 } from "@hibot/protocol";
-import { createTransferRepo } from "@hibot/store";
+import { createTransferRepo, type MemoryService } from "@hibot/store";
 import { readProvidersConfig } from "../config.js";
+import type { AgentsRepo } from "../ports.js";
 import {
   buildExportBundle,
   parseImportBundle,
@@ -37,6 +38,14 @@ export interface TransferRouteDeps {
   transfer: ReturnType<typeof createTransferRepo>;
   /** 用量：导出时按天聚合，不导原始事件 */
   usage: UsageRepo;
+  /** Bot 列表：导入后要按名字把记忆文件挂回新 id 上 */
+  agents: AgentsRepo;
+  /**
+   * 长期记忆。不传 = 这台机器上没开记忆功能（老库/测试），导出包与导入都不带它。
+   *
+   * 记忆是**文件**不是表：它在导入事务之外，所以写它有自己的一条规矩（见下面那段注释）。
+   */
+  memory?: MemoryService;
 }
 
 /** 字节数而不是字符数：50MB 的上限是给磁盘和 JSON.parse 定的，中文一个字占三字节 */
@@ -92,6 +101,8 @@ export function createTransferRoutes(deps: TransferRouteDeps): Hono {
       providers: readProvidersConfig(deps.dataDir),
       ui: readUiPrefs(deps.dataDir),
       usage: deps.usage.list(),
+      // 记忆跟着 Bot 走：不带它的导出包换台机器就是"同事还在、它忘了你说过什么"
+      ...(deps.memory === undefined ? {} : { memoryOf: (agentId: string) => deps.memory?.read(agentId).markdown ?? "" }),
     });
 
     const body = JSON.stringify(bundle, null, 2);
@@ -147,6 +158,41 @@ export function createTransferRoutes(deps: TransferRouteDeps): Hono {
       const outcome = deps.transfer.importBundle(toImportInput(bundle, providers));
       skipped.push(...outcome.skipped);
 
+      /**
+       * 记忆：写在导入事务**之后**，因为它是文件不是表，事务回滚管不到它。
+       *
+       * 两条规矩：
+       * 1. **本地已经有记忆的 Bot 一律不写**——"合并不覆盖"这条口径对整个包都成立，
+       *    记忆尤其不能例外：覆盖掉的是用户自己记的东西，而且没有任何撤销入口；
+       * 2. 只有"包里有、本地这个 Bot 一个条目都没有"时才落盘。
+       *
+       * 包里有记忆但不写的情况要在结果里说清，否则用户会以为搬过来了。
+       */
+      let memoriesWritten = 0;
+      const memorySkipped: string[] = [];
+      if (deps.memory !== undefined) {
+        const idByName = new Map(deps.agents.list().map((agent) => [agent.name, agent.id]));
+        for (const bot of bundle.bots) {
+          const memoryText = bot.memory ?? "";
+          if (memoryText.trim() === "") continue;
+          const agentId = idByName.get(bot.name);
+          if (agentId === undefined) continue;
+          if (deps.memory.read(agentId).entries.length > 0) {
+            memorySkipped.push(bot.name);
+            continue;
+          }
+          deps.memory.writeMarkdown(agentId, memoryText);
+          memoriesWritten += 1;
+        }
+        if (memorySkipped.length > 0) {
+          skipped.push({
+            table: "memories",
+            count: memorySkipped.length,
+            reason: `本地这些同事已经有记忆（${memorySkipped.join("、")}），按"合并不覆盖"没动它们`,
+          });
+        }
+      }
+
       // 包里带了、但这版导入不写库的表：在结果里逐条说明，不让用户以为它们丢了。
       // 这些数据属于产生它的那台机器（证据链），或者根本还原不回去（按天用量）。
       // 任务台账不在这一列了：任务行与它的步骤/产物现在会被导入（见 store 的 importBundle）
@@ -166,7 +212,7 @@ export function createTransferRoutes(deps: TransferRouteDeps): Hono {
 
       const result: ImportResult = {
         meta: bundle.meta,
-        imported: outcome.imported,
+        imported: memoriesWritten > 0 ? { ...outcome.imported, memories: memoriesWritten } : outcome.imported,
         skipped,
         // 写进来的每个产物，路径都来自产出它的那台机器（可能不是这台）。用实际写入数而不是
         // 包里声明的数：被跳过的任务连产物一起跳过了，那些路径根本没进库，不该吓用户

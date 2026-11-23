@@ -147,6 +147,13 @@ export interface BuildBundleInput {
   providers: { providers: ProviderConfig[]; defaultProviderId: string | null };
   ui: ExportUiPrefs | null;
   usage: Array<{ createdAt: number; promptTokens: number; completionTokens: number }>;
+  /**
+   * 这个 Bot 的记忆原文（Markdown）。不传 = 这台机器上没开记忆功能（老库/测试）。
+   *
+   * 记忆是用户数据的一部分：导出包不带它，用户换个电脑就发现"同事还在，但它忘了
+   * 我之前说过什么"——而界面上不会有任何提示。
+   */
+  memoryOf?: (agentId: string) => string;
 }
 
 /**
@@ -164,17 +171,22 @@ export function buildExportBundle(input: BuildBundleInput): ExportBundle {
     input.providers.providers.map((provider) => [provider.id, provider.name]),
   );
 
-  const bots: ExportBot[] = snapshot.agents.map((agent) => ({
-    name: agent.name,
-    emoji: agent.emoji,
-    avatar: agent.avatar,
-    persona: agent.persona,
-    model: agent.model,
-    providerName: agent.providerId === null ? null : (providerNameById.get(agent.providerId) ?? null),
-    tier: agent.tier,
-    createdAt: agent.createdAt,
-    updatedAt: agent.updatedAt,
-  }));
+  const bots: ExportBot[] = snapshot.agents.map((agent) => {
+    const memory = input.memoryOf?.(agent.id) ?? "";
+    return {
+      name: agent.name,
+      emoji: agent.emoji,
+      avatar: agent.avatar,
+      persona: agent.persona,
+      model: agent.model,
+      providerName: agent.providerId === null ? null : (providerNameById.get(agent.providerId) ?? null),
+      tier: agent.tier,
+      createdAt: agent.createdAt,
+      updatedAt: agent.updatedAt,
+      // 空记忆不写空串：包里的字段越少越好读，而空串和 null 对导入端是一回事
+      ...(memory.trim() === "" ? {} : { memory }),
+    };
+  });
 
   const providers = toExportProviders(input.providers);
   const meta: ExportBundleMeta = {
@@ -361,6 +373,9 @@ export function parseImportBundle(raw: unknown): ParseOutcome {
       tier: TIERS.has(tier) ? (tier as ExportBot["tier"]) : "workspace",
       createdAt: asNumber(item["createdAt"], Date.now()),
       updatedAt: asNumber(item["updatedAt"], Date.now()),
+      // 记忆是可选的：第 2 版格式之前的包没有它，读成 null 而不是空串——
+      // "包里没这个字段"和"这个同事什么都没记"对导入端是同一件事，但不该假装读到了一段空文本
+      ...(typeof item["memory"] === "string" ? { memory: item["memory"] } : { memory: null }),
     });
   }
 

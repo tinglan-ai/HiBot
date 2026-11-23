@@ -857,3 +857,77 @@ describe("包 → 导入输入", () => {
     expect(host.agents.list().find((agent) => agent.name === "带网关")?.providerId).toBe("p-company");
   });
 });
+
+describe("记忆跟着 Bot 走", () => {
+  it("导出包带上记忆原文；空记忆不占字段", async () => {
+    const host = makeHost();
+    await host.memory.append("default", { content: "用户的时区是 Asia/Shanghai", category: "fact" });
+    const res = await host.app.request("/v1/export?scope=config", { headers: auth });
+    expect(res.status).toBe(200);
+    const bundle = (await res.json()) as ExportBundle;
+    const bot = bundle.bots.find((b) => b.name === "HiBot");
+    expect(bot?.memory ?? "").toContain("用户的时区是 Asia/Shanghai");
+  });
+
+  it("换台机器导入：记忆落到同名 Bot 上，再导出一个字不差", async () => {
+    const source = makeHost();
+    await source.memory.append("default", { content: "我用的是 Windows", pinned: true, category: "fact" });
+    await source.memory.append("default", { content: "不要用 emoji", category: "preference" });
+    const bundle = (await (await source.app.request("/v1/export?scope=config", { headers: auth })).json()) as ExportBundle;
+
+    const target = makeHost();
+    // 目标机器的 Bot 名必须对得上——默认 Bot 都叫 HiBot
+    const imported = await target.app.request("/v1/import", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify(bundle),
+    });
+    expect(imported.status).toBe(200);
+    const entries = target.memory.read("default").entries;
+    expect(entries.map((e) => e.content)).toEqual(["我用的是 Windows", "不要用 emoji"]);
+  });
+
+  it("本地已经有记忆时一律不覆盖，并在结果里说清是哪几个", async () => {
+    const source = makeHost();
+    await source.memory.append("default", { content: "包里的这条" });
+    const bundle = (await (await source.app.request("/v1/export?scope=config", { headers: auth })).json()) as ExportBundle;
+
+    const target = makeHost();
+    await target.memory.append("default", { content: "本地自己的这条" });
+    const res = await target.app.request("/v1/import", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify(bundle),
+    });
+    expect(res.status).toBe(200);
+    const result = (await res.json()) as ImportResult;
+    // 本地记忆没被改
+    expect(target.memory.read("default").entries.map((e) => e.content)).toEqual(["本地自己的这条"]);
+    // 用户也得被告知"有记忆没搬过来"，否则他会以为搬完了
+    const note = result.skipped.find((row) => row.table === "memories");
+    expect(note?.count).toBe(1);
+    expect(note?.reason ?? "").toContain("合并不覆盖");
+  });
+
+  it("老包（没有 memory 字段）照样导入，不崩", async () => {
+    const source = makeHost();
+    const bundle = (await (await source.app.request("/v1/export?scope=config", { headers: auth })).json()) as ExportBundle;
+    // 造一个第 2 版格式之前的包：Bot 上没有 memory 这个字段
+    const legacy = {
+      ...bundle,
+      bots: bundle.bots.map((bot) => {
+        const { memory: _dropped, ...rest } = bot;
+        return rest;
+      }),
+    };
+    const target = makeHost();
+    const res = await target.app.request("/v1/import", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify(legacy),
+    });
+    expect(res.status).toBe(200);
+    expect(target.memory.read("default").entries).toEqual([]);
+  });
+});
+

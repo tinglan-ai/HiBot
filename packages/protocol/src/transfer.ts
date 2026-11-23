@@ -82,6 +82,15 @@ export interface ExportBot {
   tier: "readonly" | "workspace" | "full";
   createdAt: number;
   updatedAt: number;
+  /**
+   * 这个同事记得的东西——记忆文件的**原文**（Markdown）。
+   *
+   * 为什么是原文而不是解析后的条目：导入端要能一字不差地还原，包括用户自己加的
+   * 分组标题与手写备注。解析再重组会把它们吃掉，那就成了"导出时看着有、导回来少了"。
+   *
+   * 可选：老包没有这个字段；null/undefined 与空串都表示"这个同事没记什么"。
+   */
+  memory?: string | null;
 }
 
 /** 包里的一个会话。只带 Bot 名字，id 引用由 messages[].sessionId 表达 */

@@ -694,6 +694,8 @@ export function buildApp(options: BuildAppOptions): Hono {
       version,
       transfer: options.transfer,
       usage: options.usage,
+      agents,
+      ...(memoryService === null ? {} : { memory: memoryService }),
     }),
   );
 
