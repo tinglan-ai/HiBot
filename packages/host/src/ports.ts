@@ -1,3 +1,4 @@
+import type { MemoryHandle } from "@hibot/tools";
 import type {
   createAgentsRepo,
   createApprovalsRepo,
@@ -24,3 +25,6 @@ export type JournalRepo = ReturnType<typeof createJournalRepo>;
 export type TurnPlansRepo = ReturnType<typeof createTurnPlansRepo>;
 /** 任务中心台账：后台命令跨重启的任务记录（HIB-066/067） */
 export type TasksRepo = ReturnType<typeof createTaskRunsRepo>;
+
+/** 记忆工具看得到的那个"已绑定到某个 Bot"的句柄（见 memory-routes 的 bindMemory） */
+export type { MemoryHandle };

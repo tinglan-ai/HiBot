@@ -12,6 +12,7 @@ import {
   tierRank,
   toOpenAiTools,
   type JobService,
+  type MemoryHandle,
   type PermissionTier,
   type ToolDefinition,
   type ToolResult,
@@ -31,6 +32,7 @@ import type { Logger } from "./logger.js";
 import type { UsageRepo } from "./usage.js";
 import { describeApproval } from "./approval-info.js";
 import { BudgetBlockedError } from "./budget.js";
+import { mergeSummary, summarizeTurn } from "./session-summary.js";
 
 export interface RunTurnInput {
   sessionId: string;
@@ -126,6 +128,14 @@ export interface RunTurnDeps {
    * taskId 只在"这一轮刚好起了一个后台任务"时给，单任务上限才比得着对象。
    */
   budgetStatus?: (taskId?: string) => BudgetStatus;
+  /**
+   * 这个 Bot 的记忆（《10-架构/03》§5）。
+   *
+   * 给的是"按 agentId 取句柄"的函数而不是句柄本身：同一轮里群聊可能由几只 Bot
+   * 轮流调工具，`runOneTool` 才知道这一次是**谁**在动手。
+   * 不传 = 没有记忆服务，记忆工具会明说"宿主没提供"，不假装写成功。
+   */
+  memory?: (agentId: string | null) => MemoryHandle | null;
 }
 
 /** 用户对一条审批能做的三种决定。 */
@@ -776,8 +786,53 @@ async function streamRound(
   return { text: roundText, calls, failed };
 }
 
+/**
+ * 会话摘要（《10-架构/03》§5.1 的"短期记忆"）。
+ *
+ * 只在回合**成功收尾**时写：失败的一轮不该留下"他帮你做了 X"的记忆，
+ * 那会让下一轮的模型以为自己已经办完了。
+ *
+ * 摘要写失败只 warn，不打断收尾：记账不该把一条已经答完的回复改成失败。
+ */
+function writeSessionSummary(deps: RunTurnDeps, state: TurnState): void {
+  try {
+    const row = deps.sessions.get(state.sessionId);
+    if (row === null) return;
+    const mine = deps.messages.get(state.messageId);
+    const assistantText =
+      mine?.parts
+        .filter((part) => part.kind === "text")
+        .map((part) => part.content)
+        .join("") ?? "";
+    // 工具名从这一条消息的 tool_call 片段里取：state.recentTools 是"本会话最近用过"，
+    // 拿它会把上一轮的工具算进这一轮，摘要就会说谎
+    const toolNames: string[] = [];
+    for (const part of mine?.parts ?? []) {
+      if (part.kind !== "tool_call") continue;
+      try {
+        const parsed = JSON.parse(part.content) as { toolName?: unknown };
+        if (typeof parsed.toolName === "string" && parsed.toolName !== "") toolNames.push(parsed.toolName);
+      } catch {
+        // 片段被截断过：跳过这一条，不猜它是什么工具
+      }
+    }
+    const next = summarizeTurn({ userText: state.userText, assistantText, toolNames });
+    if (next === null) return;
+    deps.sessions.setSummary(state.sessionId, {
+      summary: mergeSummary(row.summary, next),
+      coveredSeq: deps.messages.latestSeq(state.sessionId),
+    });
+  } catch (error) {
+    deps.logger.warn("会话摘要没写成（不影响这一轮）", {
+      sessionId: state.sessionId,
+      detail: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 /** 回合收尾：先落完成标记，再记用量，最后发 completed 并带上用量。 */
 function finishTurn(deps: RunTurnDeps, state: TurnState): void {
+  writeSessionSummary(deps, state);
   // 先落库再发事件：界面收到 completed 时重拉历史，必须能查到"这条已经完成"。
   // 反过来的话重试接口会在一瞬间仍认为它没答完。
   deps.messages.markCompleted(state.messageId);
@@ -1221,12 +1276,15 @@ async function runOneTool(
     // full 档的越界审批只在这一刻生效：granted 是这次调用刚拿到的用户决定，
     // grant.hit 是之前记住的同指纹授权。workspace 档永远不带这个标记。
     const outsideApproved = deps.tier === "full" && (granted !== null || decision.ruleId === "grant.hit");
+    // 记忆按"这次是谁在动手"取：群聊里同一条会话会有几只 Bot 轮流调工具
+    const memoryHandle = deps.memory?.(ctx.agentId) ?? null;
     const result = await tool.execute(parsed.data, {
       workspaceRoot: deps.workspaceRoot,
       tier: deps.tier,
       signal: ctx.signal,
       jobs: deps.jobs,
       outsideApproved,
+      ...(memoryHandle === null ? {} : { memory: memoryHandle }),
     });
     const createdTaskId = recordBackgroundTask(deps, ctx, tool.name, parsed.data, result);
     if (createdTaskId !== null) ctx.onTaskCreated(createdTaskId);

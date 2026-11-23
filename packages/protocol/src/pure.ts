@@ -213,5 +213,19 @@ export function formatUsageCost(usd: number): string {
  */
 export const MAX_TASK_RESUMES = 3;
 
+/**
+ * 记忆分类的中文名（《10-架构/03》§5）。
+ *
+ * 放 `/pure` 而不是 memory.ts：渲染器的记忆面板要显示它，而 memory.ts 带 zod——
+ * 从主入口 import 一个值会把 50KB 的 zod 拉进首屏。
+ */
+export const MEMORY_CATEGORY_LABEL: Readonly<Record<string, string>> = {
+  fact: "事实",
+  preference: "偏好",
+  project: "项目",
+  lesson: "教训",
+  other: "其它",
+};
+
 /** 到上限后的统一说法：宿主 409 的 detail 与界面上的提示必须是同一句，不能各说各话 */
 export const TASK_RESUME_LIMIT_DETAIL = `这条命令已经重试 ${MAX_TASK_RESUMES} 次，先看看到底哪里卡住了。`;

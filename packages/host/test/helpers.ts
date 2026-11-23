@@ -5,6 +5,7 @@ import type { Db } from "@hibot/store";
 import {
   createAgentsRepo,
   createApprovalsRepo,
+  createMemoryService,
   createAuditRepo,
   createGrantsRepo,
   createJournalRepo,
@@ -93,6 +94,9 @@ export function makeHost(options: HostOptions = {}) {
     }
   });
   const avatars = createAvatarStore(join(dataDir, "blobs"));
+  // 记忆跟数据目录走（与真实宿主一致）：一份 makeHost 一个独立的记忆目录，
+  // 模拟重启时复用同一个 dataDir 就能看到"记忆还在"
+  const memory = createMemoryService(dataDir);
 
   const app = buildApp({
     token: TOKEN,
@@ -103,6 +107,7 @@ export function makeHost(options: HostOptions = {}) {
     agents,
     personaVersions,
     avatars,
+    memory,
     messages,
     approvals,
     grants,
@@ -127,6 +132,7 @@ export function makeHost(options: HostOptions = {}) {
 
   return {
     app,
+    memory,
     bus,
     sessions,
     agents,

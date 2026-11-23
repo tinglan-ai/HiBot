@@ -11,6 +11,7 @@ import {
   DecideApprovalInput,
   HealthResponse,
   PROTOCOL_VERSION,
+  MEMORY_PROMPT_BUDGET,
   ModelCapabilities,
   type PermissionSettings,
   ProviderModels,
@@ -42,6 +43,7 @@ import type {
   PartRow,
   SessionRow,
   TaskRunRow,
+  MemoryService,
 } from "@hibot/store";
 import { newId } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
@@ -76,6 +78,7 @@ import {
   type UsageRepo,
 } from "./usage.js";
 import { GROUP_REPLY_CONCURRENCY, createRecovery, runInPool } from "./recovery.js";
+import { createMemoryRoutes, bindMemory } from "./memory-routes.js";
 import type {
   AgentsRepo,
   ApprovalsRepo,
@@ -137,6 +140,13 @@ export interface BuildAppOptions {
   dbVersion?: number;
   /** 头像 blob。测试可以不注入；不注入时头像接口整体不挂载 */
   avatars?: AvatarStore;
+  /**
+   * 长期记忆（《10-架构/03》§5）。不注入时记忆工具会明说"宿主没提供"，接口整体不挂载。
+   *
+   * 必填会更安全，但一半的单测与 CLI 都不需要记忆——为了它们都得造一份临时目录不值得。
+   * 折中是"不注入就明说"，而不是"不注入就静默什么都不做"。
+   */
+  memory?: MemoryService;
   /**
    * 【仅测试】让 GET /v1/agents 的前 N 次请求返回 500。
    *
@@ -531,6 +541,24 @@ export function buildApp(options: BuildAppOptions): Hono {
    */
   let agentsFailuresLeft = options.agentsFailures ?? 0;
 
+  /** 记忆服务：没注入就是 null，下面每一处都按"没有记忆"降级，而不是假装有 */
+  const memoryService = options.memory ?? null;
+
+  /**
+   * 这个 Bot 这次要用的系统提示。
+   *
+   * 记忆拼在人格**后面**：人格是"你是谁"，记忆是"你记得什么"——
+   * 反过来写会让模型把自己记得的零散事实当成身份设定。
+   *
+   * 首跑、续跑、群聊补跑、断点续跑四条路都从这里拿，所以"哪一条路忘了带记忆"
+   * 在结构上不可能发生（以前 systemPrompt 就是四条路各拼一次）。
+   */
+  function systemPromptFor(agent: AgentRow): string {
+    const base = composeSystemPrompt(agent, options.systemPrompt);
+    const remembered = memoryService?.forPrompt(agent.id, MEMORY_PROMPT_BUDGET) ?? "";
+    return remembered === "" ? base : `${base}\n\n${remembered}`;
+  }
+
   /**
    * 全局权限档位（宿主的硬上限）是**活的**。
    *
@@ -651,6 +679,11 @@ export function buildApp(options: BuildAppOptions): Hono {
    * 回合级闭包（waiters / running / resuming），混进来只会让这个函数更长。
    * 挂载点先立好，实现由各自支线补在自己的文件里——这样并行时不会互相冲突。
    */
+  // 长期记忆（《10-架构/03》§5）：读、改、看历史、回滚。
+  // 挂在这条线之后 = 一定在鉴权之后（上面那个 use 已经 return 过 401）。
+  if (memoryService !== null) {
+    app.route("/", createMemoryRoutes({ memory: memoryService, agents }));
+  }
   // 任务的步骤与产物（HIB-068）：只读，数据由回合在工具调用结束时登记
   app.route("/", createTaskStepsRoutes({ tasks: options.tasks }));
   app.route("/", createBudgetRoutes({ dataDir: options.dataDir, todayUsage: () => todayUsageTotals() }));
@@ -732,7 +765,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     // 全局档位是**活的**（设置里改完当场生效）：这里传判定逻辑而不是值，
     // 恢复的每一次核对都按当下的档位算；没有 Bot 的旧断点也按它跑。
     tierFor: (agent) => (agent === null ? globalTier : effectiveTier(globalTier, agent)),
-    systemPromptFor: (agent) => composeSystemPrompt(agent, options.systemPrompt),
+    systemPromptFor: (agent) => systemPromptFor(agent),
     running,
     resuming,
     sessionRecoveryChains,
@@ -779,6 +812,12 @@ export function buildApp(options: BuildAppOptions): Hono {
       tier,
       awaitApproval,
       budgetStatus: budgetGate,
+      // 记忆按 Bot 分：工具不知道"我是谁的记忆"，这里按这次调用的 agentId 绑一个给它
+      ...(memoryService === null
+        ? {}
+        : {
+            memory: (agentId: string | null) => (agentId === null ? null : bindMemory(memoryService, agentId)),
+          }),
     };
   }
 
@@ -903,7 +942,9 @@ export function buildApp(options: BuildAppOptions): Hono {
         provider,
         // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
         model: modelName,
-        systemPrompt: `${composeSystemPrompt(agent, options.systemPrompt)}${groupNote(replyInput.mentionNote ?? "")}`,
+        // 走 systemPromptFor（= 人格 + 记忆），不是裸的 composeSystemPrompt：
+        // 这一处曾经漏过，结果是"记忆只在断点续跑时才生效，正常发消息看不见"
+        systemPrompt: `${systemPromptFor(agent)}${groupNote(replyInput.mentionNote ?? "")}`,
         ...(replyInput.historyUpToSeq !== undefined ? { historyUpToSeq: replyInput.historyUpToSeq } : {}),
         ...(replyInput.delegation === undefined ? {} : { delegation: replyInput.delegation }),
         signal,

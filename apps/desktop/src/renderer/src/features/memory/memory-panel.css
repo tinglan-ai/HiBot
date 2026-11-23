@@ -1,0 +1,170 @@
+/* memory-panel.css —— 「记忆」面板的三块内容（列表 / 编辑器 / 历史快照）
+
+   外壳不在这里：遮罩、面板、标题、动作条复用 45-settings.css 的 .settings*，
+   页签复用 72-approvals-tabs.css 的分段控件——同一件"看哪一份内容"的事，
+   两处画得一样才不像两个产品。这个文件只补记忆自己的东西，颜色一律走 token。 */
+
+/* 记忆面板比通用设置宽一档：路径一行放得下，长记忆条目也不至于折成竖条 */
+.settings__panel--memory {
+  max-width: 640px;
+}
+
+/* ---------- 文件路径 ---------- */
+/* 路径很长，等宽 + 单行截断：撑开面板会把下面的条目挤出视野，而它多数时候只是"存哪儿了" */
+.memory-path {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+}
+
+.memory-path__value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 一条记忆 ---------- */
+/* 正文吃掉剩余宽度，右边的分类/星标/时间都不换行：一行读一件事 */
+.memory-entry {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+/* anywhere 而不是 break-word：中文长串与粘进来的路径都得能断，否则会顶破卡片 */
+.memory-entry__content {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+
+/* 分类徽标只用中性底色：分类名本身就说明了是哪一类，再上五种颜色只是噪音 */
+.memory-badge {
+  flex: 0 0 auto;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--color-raised);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 18px;
+}
+
+/* 星标用品牌色：它是这一行里唯一"重要"的信号，得比徽标显眼 */
+.memory-entry__pin {
+  flex: 0 0 auto;
+  color: var(--brand-500);
+  font-size: var(--text-sm);
+}
+
+.memory-entry__time {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------- 编辑器 ---------- */
+/* 原文是 Markdown，等宽字体让列表符号和缩进看得出来 */
+.memory-editor {
+  width: 100%;
+  min-height: 260px;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 20px;
+  resize: vertical;
+}
+
+.memory-editor:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
+
+/* 状态在左、按钮在右：保存中/已保存那句话在这一行里原地出现，视线不用离开按钮 */
+.memory-editor__foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.memory-editor__foot .settings__status {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ---------- 历史快照 ---------- */
+/* 一行一版；确认块自己占满一整行，wrap 让它掉到下面而不是把时间挤扁 */
+.memory-version {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.memory-version__head {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.memory-version__time {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.memory-version__bytes {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 确认区用浅底 + 深边框：它是面板里唯一"再点一下就会覆盖记忆"的地方，视觉上得先停一秒 */
+.memory-confirm {
+  flex: 1 1 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-raised);
+}
+
+.memory-confirm__text {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+.memory-confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}

@@ -1,0 +1,47 @@
+/*
+ * 会话列表里的"标题 + 摘要"两行结构。
+ *
+ * 为什么单独一个文件（而不是改 styles/50-sessions.css）：那块是热点文件，主线在改；
+ * 这块样式只服务这一个组件，放在组件旁边能避免在大文件上撞冲突（与 persona-editor.css、
+ * message-row.css 同一个做法）。
+ */
+
+/*
+ * 标题与摘要的纵向容器。
+ *
+ * 原来标题是 .session-row__main 的直接子元素、靠 flex:1 吃掉剩余宽度；多了第二行之后
+ * 需要一个纵向容器把两行叠起来。容器自己吃剩余宽度，标题退成"占满容器的一行"。
+ */
+.session-row__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.session-row__text > .session-row__title {
+  flex: 0 0 auto;
+  width: 100%;
+}
+
+/*
+ * 摘要那一行小字：最多两行，超出打省略号。
+ *
+ * -webkit-box + line-clamp 是这条能力在 Chromium 里唯一稳的写法（Electron 45 支持），
+ * 换成 max-height + mask 要么算不准行高，要么把第二行切一半。
+ */
+.session-row__summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  line-height: 15px;
+  /*
+   * 摘要里夹着 Windows 路径（D:\项目\…），没有空格可断行：允许在任意字符处折行，
+   * 否则一行长路径会顶出容器、把右侧的时间和操作按钮挤没。
+   */
+  overflow-wrap: anywhere;
+}

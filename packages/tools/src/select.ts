@@ -37,6 +37,15 @@ const EXEC_INTENT =
 const SCREEN_INTENT =
   /屏幕|桌面|界面|窗口|弹窗|按钮|输入框|下拉|页签|任务栏|点击|点一下|双击|右键|截图|前台|最小化|最大化|\b(?:screen|desktop|window|dialog|button|click|double-?click|right-?click|screenshot|foreground|taskbar)\b/iu;
 
+/**
+ * 记忆意图：用户说"记住""你还记得吗"的时候。
+ *
+ * 不收单字"记"（"记录一下文件大小"不该把它当成记忆请求）；而"记住 / 记忆 / 还记得 /
+ * 忘掉 / 删掉那条"这几种说法在实际对话里几乎只出现在记忆语境。
+ */
+const MEMORY_INTENT =
+  /记住|记为|记一下|记下来|记忆|还记得|你记得|忘掉|忘了那条|删掉那条|以后都|从现在起|\b(?:remember|memorize|recall|forget)\b/iu;
+
 /** request_tools 单次上限，和工具参数 schema 保持一致。 */
 const MAX_REQUESTED_TOOLS = 20;
 
@@ -71,6 +80,7 @@ export function selectTools(input: SelectInput, all: readonly ToolDefinition[]):
   if (WRITE_INTENT.test(input.text)) groups.add("write");
   if (EXEC_INTENT.test(input.text)) groups.add("exec");
   if (SCREEN_INTENT.test(input.text)) groups.add("screen");
+  if (MEMORY_INTENT.test(input.text)) groups.add("memory");
 
   const byName = new Map<string, ToolDefinition>();
   for (const tool of all) byName.set(tool.name, tool);

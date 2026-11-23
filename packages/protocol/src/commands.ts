@@ -41,6 +41,13 @@ export const SessionSummary = z.object({
    * 可选：老宿主不报这个字段，界面按 all 处理。
    */
   replyPolicy: z.enum(["all", "primary"]).optional(),
+  /**
+   * 一句话摘要（《10-架构/03》§5.1 的"短期记忆"）。
+   *
+   * 可选：老宿主不报这个字段；null = 这一轮太短、还没生成过。
+   * 界面用 `sessionSummaryText` 做运行时收窄，所以类型弱一点也不会显示成假的空。
+   */
+  summary: z.string().nullable().optional(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });

@@ -8,6 +8,7 @@ import {
   createGrantsRepo,
   createGroupSummariesRepo,
   createJournalRepo,
+  createMemoryService,
   createMessagesRepo,
   createPersonaRepo,
   createSessionsRepo,
@@ -291,6 +292,13 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   });
   // 头像 blob 跟数据目录走：内容寻址，备份时整目录拷贝即可
   const avatars = createAvatarStore(join(dataDir, "blobs"));
+  /**
+   * 长期记忆（《10-架构/03》§5）：一个 Bot 一个 Markdown 文件，跟数据目录走。
+   *
+   * 放在 dataDir 下面而不是别处：用户"备份/搬家"只要拷这一个目录，
+   * 记忆跟着库与密钥一起走，不会出现"机器人还在、它记得的东西没了"。
+   */
+  const memory = createMemoryService(dataDir);
 
   // 显式注入 > 环境变量脚本 > 用户在设置里配的模型
   const injected = options.provider ?? providerFromEnv();
@@ -308,6 +316,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     agents,
     personaVersions,
     avatars,
+    memory,
     messages,
     approvals,
     grants,

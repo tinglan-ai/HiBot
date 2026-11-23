@@ -13,3 +13,4 @@ export * from "./version.js";
 export * from "./usage.js";
 export * from "./budget.js";
 export * from "./transfer.js";
+export * from "./memory.js";

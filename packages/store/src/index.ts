@@ -74,6 +74,12 @@ export {
   type SearchHitRow,
 } from "./messages.js";
 
+export {
+  createMemoryService,
+  type MemoryService,
+  type MemoryStore,
+} from "./memory.js";
+
 /** 迁移文件目录（相对本包解析，宿主直接用它，不猜路径）。 */
 export function defaultMigrationsDir(): string {
   // 必须用 fileURLToPath：URL.pathname 是百分号编码的，

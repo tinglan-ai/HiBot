@@ -37,6 +37,7 @@ import { ArchiveIcon, SearchIcon } from "./components/ui/icons.js";
 import { DelayedSkeleton, EmptyState, ErrorState, Skeleton } from "./components/feedback.js";
 import { OfflineBanner, type OfflinePhase } from "./components/offline-banner.js";
 import { PanelBoundary } from "./components/panel-fallback.js";
+import { MemoryPanel } from "./features/memory/memory-panel.js";
 import {
   LazyApprovalsPanel,
   LazyArchivedPanel,
@@ -231,6 +232,13 @@ export function App(): React.JSX.Element {
   // 发送状态绑在会话上：切到别的 Bot 时按钮不能还挂着"停止"，那是上一个 Bot 的回合
   const [sendingFor, setSendingFor] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /**
+   * 正在看哪个 Bot 的记忆（null = 关着）。
+   *
+   * 存 agentId 而不是布尔：面板打开时用户可能切了 Bot，布尔会让面板"跟着换人"——
+   * 而记忆属于"刚才那个同事"，忽然换掉等于用户正读的页面自己变了内容。
+   */
+  const [memoryAgentId, setMemoryAgentId] = useState<string | null>(null);
   // 「对话」面板：同一个 Bot 下的多个会话（一个话题一个），false = 面板关着
   const [sessionsOpen, setSessionsOpen] = useState(false);
   /** Ctrl+K 进来时把焦点放进面板的搜索框；从顶栏点进来时按普通顺序走 */
@@ -2212,6 +2220,22 @@ export function App(): React.JSX.Element {
             </span>
           </button>
           {/*
+            「记忆」：这个同事记得你什么。放在 Bot 设置旁边，
+            因为它和人格一样属于"这只 Bot 是谁"的一部分，而不是聊天本身。
+          */}
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={() => {
+              if (currentAgent !== null) setMemoryAgentId(currentAgent.id);
+            }}
+            disabled={currentAgent === null}
+            title="看看这个同事记得你什么，也可以直接改"
+            data-testid="open-memory"
+          >
+            记忆
+          </button>
+          {/*
             「对话」入口放在 Bot 名字旁边：它回答的是"我在跟哪个同事聊哪件事"的后半截。
             按钮文本就是当前会话标题——不显示标题的话，用户打开面板之前根本不知道自己
             在哪个话题里，也想不到一个 Bot 可以有好几个对话。
@@ -3069,6 +3093,18 @@ export function App(): React.JSX.Element {
         onNewBot={() => openPanel("botForm", () => setBotFormTarget({ mode: "create" }))}
         onOpenChange={setPaletteOpen}
       />
+
+      {memoryAgentId === null ? null : (
+        <PanelBoundary>
+          <MemoryPanel
+            agentId={memoryAgentId}
+            agentName={agents.find((agent) => agent.id === memoryAgentId)?.name ?? "这个同事"}
+            origin={window.hibot.origin}
+            token={window.hibot.token}
+            onClose={() => setMemoryAgentId(null)}
+          />
+        </PanelBoundary>
+      )}
 
       {settingsOpen ? (
         <PanelBoundary>

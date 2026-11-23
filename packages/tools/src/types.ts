@@ -31,7 +31,7 @@ export type Capability =
  * 不按"危险程度"或"输出大小"分，因为分组的唯一用途是决定这一轮给不给它；
  * 同一组的工具在模型眼里是同一类活，必须一起出现才可用。
  */
-export type ToolGroup = "read" | "write" | "exec" | "jobs" | "search" | "meta" | "screen";
+export type ToolGroup = "read" | "write" | "exec" | "jobs" | "search" | "meta" | "screen" | "memory";
 
 /** 档位 → 允许的能力位。硬编码常量，不做成配置——配置化的权限矩阵必然被改错。 */
 const READONLY_CAPS: ReadonlySet<Capability> = new Set(["fs.read", "fs.list", "ui.notify", "ui.inspect"]);
@@ -124,6 +124,28 @@ export interface JobService {
   onSettled(listener: (snapshot: JobSnapshot) => void): () => void;
 }
 
+/**
+ * 记忆的能力面（《10-架构/03》§5）。
+ *
+ * 由宿主注入而不是工具自己去读文件：记忆是按 Bot 分的（每个同事记得的东西不一样），
+ * 而工具只知道自己被谁调用过。宿主那边有一份 `createMemoryService`，
+ * 它按 agentId 绑好一个 handle 传进来，工具就不用关心"我是谁的记忆"。
+ */
+export type MemoryCategoryName = "fact" | "preference" | "project" | "lesson" | "other";
+
+export interface MemoryHandle {
+  /** 记一条。内容完全一样时 deduped: true，不重复写 */
+  append(input: { content: string; category?: MemoryCategoryName; pinned?: boolean }): {
+    deduped: boolean;
+    total: number;
+  };
+  /** 删一条（按内容精确匹配） */
+  remove(content: string): { removed: boolean; total: number };
+  count(): number;
+  /** 全部条目（灌给模型看） */
+  list(): Array<{ content: string; category: MemoryCategoryName; pinned: boolean; updatedAt: number }>;
+}
+
 export interface ToolContext {
   /** 工作区根。所有相对路径以此为基准，越界要审批 */
   workspaceRoot: string;
@@ -140,6 +162,8 @@ export interface ToolContext {
   outsideApproved?: boolean;
   /** 后台命令服务。没有它时 run_command 只能同步跑（测试里可以省略） */
   jobs?: JobService;
+  /** 这个 Bot 的记忆。没有它时记忆类工具直接报"宿主没提供"，不假装写成功 */
+  memory?: MemoryHandle;
 }
 
 export interface ToolDefinition<TInput = unknown> {

@@ -12,6 +12,7 @@ export { searchFilesTool } from "./builtin-search.js";
 export { listWindowsTool, readUiTreeTool, SCREEN_TOOLS } from "./builtin-screen.js";
 export { invokeUiElementTool, setUiValueTool, CONTROL_TOOLS } from "./builtin-control.js";
 export { sendHotkeyTool, windowControlTool, HOTKEY_TOOLS } from "./builtin-hotkey.js";
+export { rememberTool, recallMemoryTool, forgetTool, MEMORY_TOOLS } from "./builtin-memory.js";
 export { requestToolsTool, REQUEST_TOOLS_NAME } from "./builtin-request.js";
 export {
   writeFileTool,

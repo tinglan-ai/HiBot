@@ -13,6 +13,7 @@ import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus
 import { ExportIcon, RenameIcon, TrashIcon } from "../../../components/ui/icons.js";
 import { DelayedSkeleton, EmptyState, ErrorState } from "../../../components/feedback.js";
 import { BotAvatar } from "../../bots/components/bot-avatar.js";
+import { SessionSummaryLine } from "./session-summary-line.js";
 
 /**
  * 搜索防抖。
@@ -874,7 +875,14 @@ export function SessionsPanel({
                           <BotAvatar agent={agent} size={26} />
                         )}
                       </span>
-                      <span className="session-row__title">{sessionTitle(session)}</span>
+                      {/*
+                        标题与摘要叠成两行：用户扫列表时要的是"这个会话到目前为止干了什么"，
+                        标题只是一句话的缩写。没有摘要时只画标题，行高与升级前一样。
+                      */}
+                      <span className="session-row__text">
+                        <span className="session-row__title">{sessionTitle(session)}</span>
+                        <SessionSummaryLine session={session} />
+                      </span>
                       {session.participants.length > 1 ? (
                         <span
                           className="session-row__group"
