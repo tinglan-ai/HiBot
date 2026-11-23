@@ -18,6 +18,8 @@ export type Capability =
   | "ui.clipboard"
   /** 读屏幕上的控件树与窗口列表（只读，ADR-0009 的 CU-1） */
   | "ui.inspect"
+  /** 操作别人的界面：点控件、填输入框（ADR-0009 的 CU-2） */
+  | "ui.control"
   | "ui.screenshot"
   | "ui.notify"
   | "mem.write"
@@ -39,6 +41,9 @@ const WORKSPACE_CAPS: ReadonlySet<Capability> = new Set([
   "proc.exec",
   "net.outbound",
   "mem.write",
+  // 动别人的界面：默认档位就能用，但每一条都要用户点一次头（decide.ts 的 CONTROL_TOOLS）。
+  // 没放进 full 档是刻意的：为了"点一下按钮"逼用户升到"完全"，等于顺手把 secret.read 也打开了。
+  "ui.control",
 ]);
 const FULL_CAPS: ReadonlySet<Capability> = new Set([
   ...WORKSPACE_CAPS,

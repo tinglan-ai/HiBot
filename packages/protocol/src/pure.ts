@@ -31,6 +31,8 @@ export const TOOL_ACTION_LABELS: Readonly<Record<string, string>> = {
   request_tools: "申请工具",
   list_windows: "看窗口",
   read_ui_tree: "读界面",
+  invoke_ui_element: "点控件",
+  set_ui_value: "填输入框",
 };
 
 /** 没登记的工具（插件、自定义）给通用动词，不猜它在干什么。 */
@@ -60,6 +62,10 @@ const TOOL_NOUNS: Readonly<Record<string, string>> = {
   read_file: "读文件",
   list_dir: "看目录",
   search_files: "找文件",
+  // 这两个真的会进审批合并卡（每一条都要批准），所以必须有类别词：
+  // 「3 个同类操作 · 点控件」比「3 个同类操作 · 操作」有用得多
+  invoke_ui_element: "点控件",
+  set_ui_value: "填输入框",
 };
 
 /**
@@ -84,9 +90,19 @@ const MAX_DESCRIPTION_CHARS = 400;
  * 其余工具取 path / cwd。取不到就只给动作——不编造一个看不出真假的目标。
  */
 function toolTarget(toolName: string, args: Record<string, unknown>): string | null {
-  // window 只有 read_ui_tree 有：卡片标题写「读界面 · 记事本」比只写「读界面」有用得多。
-  // 其余工具没有这个键，多试一个 key 不会误取到东西。
-  for (const key of toolName === "run_command" ? ["command"] : ["path", "cwd", "window"]) {
+  /**
+   * 取哪个字段当"目标"，按工具决定：
+   * - 操作界面的两个取 name（「点控件 · 七」比「点控件 · 计算器」有用得多）；
+   * - run_command 取命令原文（工作目录由审批卡单独一行显示）；
+   * - 其余取 path / cwd，再退到 window（read_ui_tree 的「读界面 · 记事本」）。
+   */
+  const keys =
+    toolName === "run_command"
+      ? ["command"]
+      : toolName === "invoke_ui_element" || toolName === "set_ui_value"
+        ? ["name", "window"]
+        : ["path", "cwd", "window"];
+  for (const key of keys) {
     const value = args[key];
     if (typeof value === "string" && value.trim() !== "") return value.trim();
   }

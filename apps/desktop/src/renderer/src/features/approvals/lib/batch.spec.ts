@@ -138,6 +138,9 @@ const EXPECTED_NOUNS: ReadonlyArray<readonly [string, string]> = [
   // 它们有动作词（「读界面 · 记事本」）但不需要类别词——真进了合并卡也是退回描述前缀。
   ["list_windows", UNKNOWN_TOOL_NOUN],
   ["read_ui_tree", UNKNOWN_TOOL_NOUN],
+  // 这两个真的会进合并卡（每一条都要批准），所以有真实类别词
+  ["invoke_ui_element", "点控件"],
+  ["set_ui_value", "填输入框"],
   // 插件 / MCP 工具永远查不到，只能走兜底
   ["mcp__fs__remove", UNKNOWN_TOOL_NOUN],
 ];

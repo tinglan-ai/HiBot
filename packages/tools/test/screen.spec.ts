@@ -112,9 +112,17 @@ describe("parseScreenCapture：控件树", () => {
     expect(got.nodes).toEqual([]);
   });
 
+  it("脚本回 {ok:false, reason} 时当成「没找到」，不是解析失败", () => {
+    // 读不到窗口时脚本不回 title/nodes——把它当解析失败，用户会看到
+    // 「读界面失败」这种技术话，而真相只是"这个窗口不在"
+    const got = parseScreenCapture('{"ok":false,"reason":"nowindow"}');
+    expect(got.title).toBe("");
+    expect(got.nodes).toEqual([]);
+  });
+
   it("空输出与坏结构都要抛", () => {
     expect(() => parseScreenCapture("")).toThrow(ScreenParseError);
-    expect(() => parseScreenCapture('{"nodes":[]}')).toThrow(ScreenParseError);
+    expect(() => parseScreenCapture('{"nodes":"oops"}')).toThrow(ScreenParseError);
   });
 });
 

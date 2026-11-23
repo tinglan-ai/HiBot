@@ -47,6 +47,9 @@ const TOOL_KIND: Record<string, ToolKind> = {
   // 落到 DEFAULT_KIND（request）是用"申请工具"那枚徽标，会让人以为它要改什么。
   list_windows: "read",
   read_ui_tree: "read",
+  // 动手的两个用"写"族：它们改的是别的应用的状态，不是读
+  invoke_ui_element: "write",
+  set_ui_value: "write",
 };
 
 const TOOL_ICON: Record<ToolKind, () => React.JSX.Element> = {

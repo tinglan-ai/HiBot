@@ -1,15 +1,12 @@
-import { execFile } from "node:child_process";
 import { z } from "zod";
 import {
   looksSparseTree,
-  parseScreenCapture,
   parseWindowList,
   renderScreenTree,
   renderWindowList,
-  ScreenParseError,
   sensitiveReason,
-  type ScreenCapture,
 } from "./screen.js";
+import { assertScreenPlatform, captureWindow, runScreenScript, SCREEN_TIMEOUT_MS } from "./screen-run.js";
 import { truncateOutput } from "./truncate.js";
 import { ToolError, type ToolDefinition, type ToolResult } from "./types.js";
 
@@ -27,99 +24,6 @@ import { ToolError, type ToolDefinition, type ToolResult } from "./types.js";
  */
 
 /**
- * 一次读屏幕要跑的 PowerShell 脚本。
- *
- * **两条硬约束，改这个字符串时别违反**：
- *
- * 1. **不许出现双引号**。它经 `-Command` 传进 powershell.exe，命令行转义会把引号吃掉
- *    （实测：C# 内联代码的 `[DllImport("user32.dll")]` 变成 `[DllImport('user32.dll')]`，
- *    Add-Type 报「字符文本中的字符太多」）。所以"前台窗口"不走 P/Invoke 的
- *    `GetForegroundWindow`，而是拿 UIA 的 `FocusedElement` 一路向父级回溯到
- *    桌面的直接子元素——语义一样（有焦点的那个应用），代价是零原生调用。
- *
- *    也不用 `.ps1` 文件：脚本得随包发到用户机器上，asar 里放 ps1 要额外配
- *    asarUnpack，内联的脚本内容就是 JS 字面量，跟着 bundle 走。
- *
- * 2. **面向模型的文案一律不写在这里**。脚本只吐数据：哪类窗口不能看、节点少到
- *    多少算异常要重读，那些判断都在 `screen.ts` 里——那里能直接在 node 里单测，
- *    而一段 PowerShell 要起 Windows、开应用才跑得起来。
- */
-const SCREEN_SCRIPT = [
-  "$ErrorActionPreference='Stop'",
-  "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8",
-  "Add-Type -AssemblyName UIAutomationClient",
-  "Add-Type -AssemblyName UIAutomationTypes",
-  "$AE=[System.Windows.Automation.AutomationElement]",
-  "$TS=[System.Windows.Automation.TreeScope]",
-  "$walker=[System.Windows.Automation.TreeWalker]::ControlViewWalker",
-  "$truecond=[System.Windows.Automation.Condition]::TrueCondition",
-  "if ($env:HIBOT_SCREEN_MODE -eq 'list') {",
-  "  $rows=@()",
-  "  foreach ($k in $AE::RootElement.FindAll($TS::Children,$truecond)) {",
-  "    try { $c=$k.Current } catch { continue }",
-  "    if ([string]::IsNullOrEmpty($c.Name)) { continue }",
-  "    $r=$c.BoundingRectangle",
-  "    if ($r.Width -lt 80 -or $r.Height -lt 60) { continue }",
-  "    $pn=''",
-  "    try { $pn=(Get-Process -Id $c.ProcessId -ErrorAction Stop).ProcessName } catch { $pn='' }",
-  "    $rows+=[PSCustomObject]@{name=$c.Name;proc=$pn;pid=$c.ProcessId;x=[int]$r.X;y=[int]$r.Y;w=[int]$r.Width;h=[int]$r.Height}",
-  "  }",
-  "  ConvertTo-Json -InputObject @($rows) -Depth 3 -Compress",
-  "  exit 0",
-  "}",
-  "$needle=$env:HIBOT_SCREEN_TITLE",
-  "$max=[int]$env:HIBOT_SCREEN_MAX",
-  "$depthLimit=[int]$env:HIBOT_SCREEN_DEPTH",
-  "$target=$null",
-  "if (-not [string]::IsNullOrEmpty($needle)) {",
-  "  $low=$needle.ToLower()",
-  "  foreach ($k in $AE::RootElement.FindAll($TS::Children,$truecond)) {",
-  "    try { if ($k.Current.Name.ToLower().Contains($low)) { $target=$k; break } } catch { continue }",
-  "  }",
-  "} else {",
-  "  try { $cur=$AE::FocusedElement } catch { $cur=$null }",
-  "  while ($null -ne $cur) {",
-  "    $parent=$null",
-  "    try { $parent=$walker.GetParent($cur) } catch { $parent=$null }",
-  "    if ($null -eq $parent) { break }",
-  "    try { if ($parent.Current.ControlType.ProgrammaticName -eq 'ControlType.Desktop') { break } } catch { break }",
-  "    $cur=$parent",
-  "  }",
-  "  $target=$cur",
-  "}",
-  "if ($null -eq $target) { ConvertTo-Json -InputObject ([PSCustomObject]@{title='';nodes=@()}) -Depth 3 -Compress; exit 0 }",
-  "$script:n=0",
-  "$script:rows=@()",
-  "function Walk($e,$d) {",
-  "  try {",
-  "    if ($script:n -ge $max) { return }",
-  "    if ($d -gt $depthLimit) { return }",
-  "    $script:n++",
-  "    $c=$e.Current",
-  "    $r=$c.BoundingRectangle",
-  "    $val=''",
-  "    $ed=$false",
-  "    $p=$null",
-  "    if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$p)) {",
-  "      try { $val=$p.Current.Value; $ed=(-not $p.Current.IsReadOnly) } catch { $val=''; $ed=$false }",
-  "    }",
-  "    $k=$false",
-  "    if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$p)) { $k=$true }",
-  "    else { if ($e.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$p)) { $k=$true } }",
-  "    $script:rows+=[PSCustomObject]@{t=$c.ControlType.ProgrammaticName.Replace('ControlType.','');n=$c.Name;v=$val;x=[int]$r.X;y=[int]$r.Y;w=[int]$r.Width;h=[int]$r.Height;d=$d;k=$k;e=$ed;o=$c.IsOffscreen;dis=(-not $c.IsEnabled)}",
-  "    $ch=$walker.GetFirstChild($e)",
-  "    while ($null -ne $ch) { Walk $ch ($d+1); $ch=$walker.GetNextSibling($ch) }",
-  "  } catch { return }",
-  "}",
-  "Walk $target 0",
-  "$pn=''",
-  "try { $pn=(Get-Process -Id $target.Current.ProcessId -ErrorAction Stop).ProcessName } catch { $pn='' }",
-  "ConvertTo-Json -InputObject ([PSCustomObject]@{title=$target.Current.Name;proc=$pn;nodes=@($script:rows)}) -Depth 4 -Compress",
-].join("\n");
-
-const SCREEN_TIMEOUT_MS = 10_000;
-
-/**
  * Chromium 系窗口的 AX 树要等一次才铺开。
  *
  * 实测 HiBot 自己的窗口：首读 **14** 个节点（只有窗口边框），等 400ms 再读 **376** 个
@@ -132,82 +36,6 @@ const SCREEN_TIMEOUT_MS = 10_000;
 const WARMUP_DELAY_MS = 400;
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-function assertWindows(): void {
-  if (process.platform === "win32") return;
-  throw new ToolError(
-    "BAD_ARGS",
-    `读屏幕现在只支持 Windows（这里是 ${process.platform}）。macOS 要"辅助功能"授权、Linux Wayland 根本禁止模拟输入，这两条都还没做——不假装能用。`,
-  );
-}
-
-function runScreenScript(env: Record<string, string>, timeoutMs: number, signal: AbortSignal): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", SCREEN_SCRIPT],
-      {
-        // 环境变量传参：标题里可能有引号、空格、中文，走命令行参数要一路转义，走 env 一个字都不用转
-        env: { ...process.env, ...env },
-        timeout: timeoutMs,
-        signal,
-        // 不隐藏就会每读一次屏闪一个黑框——那是用户能看见的最小也最蠢的副作用
-        windowsHide: true,
-        maxBuffer: 32 * 1024 * 1024,
-        encoding: "utf8",
-      },
-      (error, stdout, stderr) => {
-        if (error === null) {
-          resolve(stdout);
-          return;
-        }
-        // 用户点了停止：这不是失败，别报成"超时了"——那句会把一次正常的中断说成故障
-        if (signal.aborted) {
-          reject(new ToolError("CANCELED", "读屏幕被取消了"));
-          return;
-        }
-        reject(toToolError(error, stderr, timeoutMs));
-      },
-    );
-  });
-}
-
-/**
- * 把子进程的失败翻成能给人看的一句话。
- *
- * PowerShell 的错误块前面全是定位行（`+ CategoryInfo` / `+ FullyQualifiedErrorId` /
- * `At line:1 char:1`），直接整段回给模型只是噪音；第一条不带 `+` 的那行才是"哪里错了"。
- */
-function toToolError(error: Error, stderr: string, timeoutMs: number): ToolError {
-  if ((error as { killed?: boolean }).killed === true) {
-    return new ToolError("TIMEOUT", `读屏幕超时（${timeoutMs}ms 没读完）。把 depth 或 maxNodes 调小一点再试。`);
-  }
-  const detail = stderr
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .find((line) => line !== "" && !line.startsWith("+") && !line.startsWith("At line"));
-  return new ToolError("BAD_ARGS", `读屏幕失败了：${detail ?? error.message}`);
-}
-
-async function captureWindow(
-  env: Record<string, string>,
-  timeoutMs: number,
-  signal: AbortSignal,
-): Promise<ScreenCapture> {
-  let raw: string;
-  try {
-    raw = await runScreenScript(env, timeoutMs, signal);
-  } catch (error) {
-    if (error instanceof ToolError) throw error;
-    throw new ToolError("BAD_ARGS", error instanceof Error ? error.message : String(error));
-  }
-  try {
-    return parseScreenCapture(raw);
-  } catch (error) {
-    if (error instanceof ScreenParseError) throw new ToolError("BAD_ARGS", error.message);
-    throw new ToolError("BAD_ARGS", error instanceof Error ? error.message : String(error));
-  }
-}
 
 const EmptyInput = z.object({});
 
@@ -222,7 +50,7 @@ export const listWindowsTool: ToolDefinition<z.infer<typeof EmptyInput>> = {
   timeoutMs: SCREEN_TIMEOUT_MS,
   outputBudgetChars: 8_000,
   async execute(_input, ctx): Promise<ToolResult> {
-    assertWindows();
+    assertScreenPlatform();
     let raw: string;
     try {
       raw = await runScreenScript({ HIBOT_SCREEN_MODE: "list" }, this.timeoutMs, ctx.signal);
@@ -278,7 +106,7 @@ export const readUiTreeTool: ToolDefinition<z.infer<typeof ReadUiTreeInput>> = {
   timeoutMs: SCREEN_TIMEOUT_MS,
   outputBudgetChars: 24_000,
   async execute(input, ctx): Promise<ToolResult> {
-    assertWindows();
+    assertScreenPlatform();
     const depth = input.depth ?? 6;
     const maxNodes = input.maxNodes ?? 200;
     const env: Record<string, string> = {

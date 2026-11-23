@@ -163,8 +163,15 @@ export interface ScreenCapture {
   nodes: ScreenNode[];
 }
 
+/**
+ * 字段全可选：读不到窗口时脚本回的是 `{ok:false, reason:'nowindow'}`，
+ * 没有 title 也没有 nodes。让解析器在这里宽容，"怎么说人话"交给调用方——
+ * 按"结构不对"把它当解析失败，用户会看到一句「读界面失败」，而真相只是没找到窗口。
+ */
 const CaptureRaw = z.object({
-  title: z.string(),
+  ok: z.boolean().optional(),
+  reason: z.string().optional(),
+  title: z.string().optional(),
   proc: z.string().optional(),
   nodes: z.array(NodeRaw).optional(),
 });
@@ -182,7 +189,7 @@ export function parseScreenCapture(raw: string): ScreenCapture {
   const parsed = CaptureRaw.safeParse(value);
   if (!parsed.success) throw new ScreenParseError("读界面失败：返回结构不对");
   return {
-    title: parsed.data.title,
+    title: parsed.data.title ?? "",
     process: parsed.data.proc ?? "",
     nodes: (parsed.data.nodes ?? []).map((n) => ({
       type: n.t,

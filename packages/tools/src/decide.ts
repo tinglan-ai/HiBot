@@ -99,6 +99,40 @@ export const FORBIDDEN: ReadonlyArray<readonly [RegExp, string]> = [
  */
 const REQUIRE_ALWAYS = new Set(["delete_path"]);
 
+/**
+ * 会**改变别人界面状态**的工具：默认就要问一次（ADR-0009 的 CU-2）。
+ *
+ * 为什么不用 `REQUIRE_ALWAYS`（永不记住）：点同一个按钮几十次是正常的活，
+ * 每次都问只会训练用户闭眼点允许；但"记住"给到**参数级**——
+ * 再点同一条「七」不再问，换成「删除」必须重新问。
+ *
+ * ADR 里写的是"本任务内记住"，这个粒度还没有实现（现有 grants 只有参数/命令/路径/主机四种），
+ * 先用最接近的 exact_args。真实取舍写在这里，免得下一个人以为本来就该这样。
+ */
+const CONTROL_TOOLS = new Set(["invoke_ui_element", "set_ui_value"]);
+
+/**
+ * 一点就不可撤销的控件名（ADR-0009 §安全边界第 1 条）。
+ *
+ * ADR 原文写的是"点击位置落在『删除/确认支付』等文本附近 40px 内 → 强制二次确认"——
+ * 那是为一个拿不到控件名的坐标点击设计的兜底。语义操作根本不需要猜"附近"：
+ * **控件的名字就是那句话本身**，判字符串比量像素准得多。
+ *
+ * 命中的一律不提供"记住"（每次都要人点头）。ADR 说的是"二次确认"，
+ * 这里更严一档：同一个「删除」点十次也要问十次。
+ */
+const DANGEROUS_CONTROL =
+  /删除|移除|清空|格式化|卸载|销毁|重置|恢复出厂|支付|付款|转账|确认购买|delete|remove|erase|format|uninstall|reset|wipe|pay|purchase|transfer/iu;
+
+/** 审批卡要说清"要动哪个控件"：取不到就说没有具体目标，不编一个。 */
+function controlTarget(args: unknown): string | null {
+  if (typeof args !== "object" || args === null) return null;
+  const record = args as Record<string, unknown>;
+  const name = record["name"];
+  if (typeof name === "string" && name.trim() !== "") return name.trim();
+  return null;
+}
+
 function shellCommand(args: unknown): string | null {
   if (typeof args !== "object" || args === null) return null;
   const cmd = (args as Record<string, unknown>)["command"];
@@ -182,6 +216,27 @@ export function decide(input: DecideInput): Decision {
           break;
         }
       }
+    }
+  }
+
+  if (CONTROL_TOOLS.has(tool.name)) {
+    const target = controlTarget(args);
+    if (target !== null && DANGEROUS_CONTROL.test(target)) {
+      // 危险按钮：说清"这一类点了不可撤销"，且永不记住——比 ADR 的"二次确认"更严一档
+      candidate = {
+        verdict: "ask",
+        reason: `要操作「${target}」——这类动作一点就不可撤销，每次都会问你`,
+        ruleId: "tool.ui_control_dangerous",
+        grantScope: null,
+      };
+    } else {
+      candidate ??= ask(
+        target === null
+          ? "要动你屏幕上的界面，点了立刻生效"
+          : `要操作「${target}」，点了立刻生效`,
+        "tool.ui_control",
+        "exact_args",
+      );
     }
   }
 

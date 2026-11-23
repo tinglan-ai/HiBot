@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { readFileTool, runCommandTool, listDirTool } from "../src/builtin.js";
 import { deletePathTool } from "../src/builtin-write.js";
+import { invokeUiElementTool, setUiValueTool } from "../src/builtin-control.js";
 import { decide } from "../src/decide.js";
+import { fingerprint } from "../src/fingerprint.js";
 
 const root = mkdtempSync(join(tmpdir(), "hibot-decide-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -217,3 +219,76 @@ describe("审批判定：越界绕不过去", () => {
     }
   });
 });
+
+describe("审批判定：操作界面（CU-2）", () => {
+  it("默认就要审批，理由里写着要动哪个控件", () => {
+    const d = decide({ ...base, tool: invokeUiElementTool, args: { window: "计算器", name: "七" }, tier: "workspace" });
+    expect(d.verdict).toBe("ask");
+    expect(d.ruleId).toBe("tool.ui_control");
+    expect(d.reason).toContain("七");
+    // 点同一个按钮几十次是正常活，要能记住；但记住的是这一条参数
+    expect(d.grantScope).toBe("exact_args");
+  });
+
+  it("只读档直接拒：看可以，动不行", () => {
+    const d = decide({ ...base, tool: invokeUiElementTool, args: { name: "七" }, tier: "readonly" });
+    expect(d.verdict).toBe("deny");
+    expect(d.ruleId).toBe("tier.too_low");
+  });
+
+  it("记住的是这一条参数：同一句放行，换个控件照样问", () => {
+    const approved = { name: "七" };
+    const grants = [fingerprint(invokeUiElementTool.name, approved)];
+    // 指纹要跟 grants 一起传：只给 grants 不给本次指纹，等于"有任意授权就放行"，
+    // 那正是 §4.2 修掉的那个 bug
+    const hit = decide({
+      ...base,
+      tool: invokeUiElementTool,
+      args: approved,
+      tier: "workspace",
+      grants,
+      fingerprint: grants[0] as string,
+    });
+    expect(hit.verdict).toBe("allow");
+    const other = decide({
+      ...base,
+      tool: invokeUiElementTool,
+      args: { name: "八" },
+      tier: "workspace",
+      grants,
+      fingerprint: fingerprint(invokeUiElementTool.name, { name: "八" }),
+    });
+    expect(other.verdict).toBe("ask");
+  });
+
+  it("危险按钮（删除 / 支付）永不记住：同一个「删除」点十次也要问十次", () => {
+    const danger = decide({
+      ...base,
+      tool: invokeUiElementTool,
+      args: { name: "删除全部" },
+      tier: "workspace",
+    });
+    expect(danger.verdict).toBe("ask");
+    expect(danger.ruleId).toBe("tool.ui_control_dangerous");
+    expect(danger.grantScope).toBeNull();
+    expect(danger.reason).toContain("删除全部");
+    // 换英文也认
+    expect(
+      decide({ ...base, tool: invokeUiElementTool, args: { name: "Delete account" }, tier: "workspace" }).ruleId,
+    ).toBe("tool.ui_control_dangerous");
+  });
+
+  it("普通按钮能记住，危险按钮不能——这条分界线不能因为参数一样就模糊", () => {
+    const normal = decide({ ...base, tool: invokeUiElementTool, args: { name: "保存" }, tier: "workspace" });
+    expect(normal.ruleId).toBe("tool.ui_control");
+    expect(normal.grantScope).toBe("exact_args");
+  });
+
+  it("参数里没有 name 时理由不编目标", () => {
+    const d = decide({ ...base, tool: setUiValueTool, args: {}, tier: "workspace" });
+    expect(d.verdict).toBe("ask");
+    expect(d.reason).not.toContain("null");
+    expect(d.reason).not.toContain("undefined");
+  });
+});
+

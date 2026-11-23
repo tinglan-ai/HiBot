@@ -10,6 +10,7 @@ export { readFileTool, listDirTool, runCommandTool, BUILTIN_TOOLS } from "./buil
 export { readProcessOutputTool, killProcessTool, JOB_TOOLS } from "./builtin-jobs.js";
 export { searchFilesTool } from "./builtin-search.js";
 export { listWindowsTool, readUiTreeTool, SCREEN_TOOLS } from "./builtin-screen.js";
+export { invokeUiElementTool, setUiValueTool, CONTROL_TOOLS } from "./builtin-control.js";
 export { requestToolsTool, REQUEST_TOOLS_NAME } from "./builtin-request.js";
 export {
   writeFileTool,
