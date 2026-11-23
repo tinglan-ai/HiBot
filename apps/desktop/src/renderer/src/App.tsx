@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import type {
   AgentSummary,
@@ -10,7 +19,7 @@ import type {
 } from "@hibot/protocol";
 import { type ApprovalView, createClient } from "./lib/client.js";
 import { briefError, errorText } from "./lib/error.js";
-import { isEditableElement, matches, parseShortcut, platformOf } from "./lib/keys.js";
+import { isEditableElement, matches, platformOf } from "./lib/keys.js";
 import {
   applyMotionPreference,
   readMotionPreference,
@@ -28,11 +37,13 @@ import {
   type Outbox,
 } from "./lib/outbox.js";
 import { canRetryAgain, planSendFailure, retryLabel, type RetryAction } from "./lib/retry.js";
-import { sessionTitle } from "./lib/sessions.js";
+import { exportFileName, sessionTitle } from "./lib/sessions.js";
+import { copyText } from "./lib/clipboard.js";
+import { getOverrides, resolveShortcuts, subscribeOverrides } from "./lib/keymap.js";
 import { archiveCountLabel } from "./lib/count-label.js";
 import { onOpen } from "./lib/ui-events.js";
 import { formatLastActive } from "./lib/time.js";
-import { chatReducer, initialChatState, pendingMessages } from "./state/chat.js";
+import { chatReducer, initialChatState, messageText, pendingMessages } from "./state/chat.js";
 import { ArchiveIcon, SearchIcon } from "./components/ui/icons.js";
 import { DelayedSkeleton, EmptyState, ErrorState, Skeleton } from "./components/feedback.js";
 import { OfflineBanner, type OfflinePhase } from "./components/offline-banner.js";
@@ -157,6 +168,102 @@ function discardsReason(entries: readonly DiscardedSend[]): string {
  */
 export function chatLoadErrorFor(sessionId: string | null, error: string | null): string | null {
   return sessionId === null ? null : error;
+}
+
+/**
+ * App 亲手响应的命令 id（其余带修饰键的全局命令归 <CommandPaletteHost>）。
+ *
+ * 放成常量而不是散在 if 里：加一条命令时要能一眼看到"这条到底谁管"——
+ * 两处都挂同一个键等于一次按键两件事，Ctrl+K 当初就是这么与面板分家的。
+ */
+const APP_KEY_COMMANDS: readonly string[] = [
+  "open-search",
+  "toggle-sidebar",
+  "font-larger",
+  "font-smaller",
+  "font-reset",
+  "next-session",
+  "prev-session",
+  "focus-composer",
+  "copy-last-reply",
+  "export-session",
+  "open-approvals-center",
+  "stop-running-task",
+];
+
+/**
+ * 字号档位的出厂值，与 styles/00-tokens.css 里那九个 --text-* 一一对应。
+ *
+ * 为什么照令牌改而不是改 documentElement 的 font-size：整套样式用的是 px 令牌，
+ * 没有 rem，改根字号一个字都不会动。只动字号这一组、不动间距与头像尺寸——
+ * "字太小"是读的问题，放大整个界面会把布局也一起挤坏。
+ */
+const TEXT_TOKENS: readonly (readonly [name: string, px: number])[] = [
+  ["--text-2xs", 11],
+  ["--text-xs", 12],
+  ["--text-sm", 13],
+  ["--text-base", 14],
+  ["--text-md", 16],
+  ["--text-lg", 20],
+  ["--text-xl", 24],
+  ["--text-2xl", 32],
+  ["--text-3xl", 40],
+];
+
+/** 字号档位：0 = 小、1 = 出厂、2/3 = 大。不做连续缩放——字号只有"看得清"与"看得更清"两档有用 */
+const FONT_STEPS: readonly number[] = [0.875, 1, 1.125, 1.25];
+const DEFAULT_FONT_STEP = 1;
+
+/** 一档字号对应的倍率。越界一律当出厂档：坏状态不该把正文放到看不清 */
+function fontScaleOf(step: number): number {
+  return FONT_STEPS[step] ?? 1;
+}
+
+/** 按倍率把 px 缩放成一位小数，免得写出一串 16.875px 这种难读的值 */
+function scaledPx(px: number, scale: number): string {
+  return `${Math.round(px * scale * 10) / 10}px`;
+}
+
+/**
+ * 两处**写死 px** 的字号：正文 .msg__text 与输入框 .composer__input（都在组件 CSS 里，
+ * 不在 `--text-*` 令牌上）。只改令牌的结果是"面板里的字变大了、你正在读的那段回复没变"——
+ * 那不是字号设置，那是半坏。这一轮的写作用域不含组件样式表，所以补一张**只含字号**的
+ * 运行时样式表把这两处接到档位上：它不新增任何排版规则，回到出厂档时表达式正好等于原值。
+ */
+const FONT_OVERRIDE_CSS =
+  ".msg__text, .composer__input { font-size: calc(14.5px * var(--font-scale, 1)); line-height: calc(24px * var(--font-scale, 1)); }";
+
+let fontOverrideInjected = false;
+
+function ensureFontOverride(): void {
+  if (fontOverrideInjected) return;
+  fontOverrideInjected = true;
+  const style = document.createElement("style");
+  style.dataset["hibot"] = "font-scale";
+  style.textContent = FONT_OVERRIDE_CSS;
+  // 追加在最后：与组件 CSS 同选择器优先级时，后出现的赢
+  document.head.append(style);
+}
+
+/**
+ * 把第 step 档字号落到 DOM 上：`--text-*` 令牌 + `--font-scale`（给那两处写死的 px 用）。
+ *
+ * 为什么改令牌就够大部分界面：样式表里 212 处读 `--text-*`（面板、按钮、标签、卡片），
+ * body 的基础字号也读它（00-tokens.css），所以正文区里"没写字号"的字跟着一起变。
+ *
+ * 回到出厂档时把内联属性删掉，让样式表重新说了算（否则 DevTools 里会留下一串
+ * 与出厂值相同的内联覆盖，下一个查字号问题的人会以为它们另有来源）。
+ */
+function applyFontStep(step: number): void {
+  const scale = fontScaleOf(step);
+  ensureFontOverride();
+  const root = document.documentElement.style;
+  for (const [name, px] of TEXT_TOKENS) {
+    if (scale === 1) root.removeProperty(name);
+    else root.setProperty(name, scaledPx(px, scale));
+  }
+  if (scale === 1) root.removeProperty("--font-scale");
+  else root.setProperty("--font-scale", String(scale));
 }
 
 /** 错误条 + 它对应的动作。error 一起存：避免旧动作挂到一条新错误上 */
@@ -350,6 +457,16 @@ export function App(): React.JSX.Element {
    * 再加一个断点判断就多出一份会和样式表打架的真相（窗口拖过 900px 时谁说了算）。
    */
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  /**
+   * 宽窗下把左栏收起来（Ctrl+B）。
+   *
+   * 与上面那个抽屉是两件事：抽屉只在窄窗存在（<900px），收起是宽窗下的选择。
+   * 收起来用内联 display:none 而不是加一个 class——这一轮只给了 App.tsx 与注册表，
+   * 没给样式表；.sidebar 的 display:flex 优先级高于 [hidden]，所以也只能走内联。
+   */
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  /** 字号档位（见 FONT_STEPS）。默认出厂档，不改就是样式表里的原值 */
+  const [fontStep, setFontStep] = useState(DEFAULT_FONT_STEP);
   /**
    * 命令面板开着没有。
    *
@@ -1025,6 +1142,14 @@ export function App(): React.JSX.Element {
    * 全局快捷键要用"最新值"判断，但监听只挂一次（否则每开一个面板都要重挂 document 监听）。
    * 放 ref 而不是进依赖：它是判断条件，不是渲染输入。
    */
+  /**
+   * 用户改过的键。
+   *
+   * 注册表是键位的唯一真相：这个组件里每一条键（含原先写死的 Ctrl+/、Ctrl+Home/End）
+   * 都从 resolveShortcuts 取，所以改完键立刻生效，不需要重挂任何东西。
+   */
+  const overrides = useSyncExternalStore(subscribeOverrides, getOverrides, getOverrides);
+
   const overlayOpenRef = useRef(false);
   overlayOpenRef.current =
     paletteOpen ||
@@ -1091,6 +1216,11 @@ export function App(): React.JSX.Element {
     writeMotionPreference(window.localStorage, motion);
   }, [motion]);
 
+  /** 字号档位变了：改写 <html> 上的 --text-* 内联值（见 applyFontStep） */
+  useEffect(() => {
+    applyFontStep(fontStep);
+  }, [fontStep]);
+
   /**
    * 打开一个懒加载面板。
    *
@@ -1138,8 +1268,153 @@ export function App(): React.JSX.Element {
     [openPanel],
   );
 
+  // ---------- 注册表里"开面板"之外的那些命令 ----------
+  // 这十来条 <CommandPaletteHost> 不认识（它只管开放哪个面板），所以动作在 App 里；
+  // 键仍然只从注册表来，见下面那个 effect。
+
+  /** 停一条任务：任务面板里那颗「停止」与 Ctrl+. 走同一条路，按钮状态也就不会两套 */
+  const stopOneTask = useCallback((taskId: string): void => {
+    setStoppingTasks((prev) => new Set(prev).add(taskId));
+    void client.stopTask(taskId).catch(() => {
+      // 停止失败（任务刚好自己结束了也算）：交给下一轮列表把状态纠正过来
+      setStoppingTasks((prev) => {
+        const next = new Set(prev);
+        next.delete(taskId);
+        return next;
+      });
+    });
+  }, [client]);
+
   /**
-   * 全局快捷键。
+   * 停止正在跑的任务（Ctrl+.）。
+   *
+   * 恰好一条在跑就停它；0 条或多条就打开任务中心——多条同时跑时猜"想停哪一条"一定会猜错，
+   * 猜错的代价是掐掉别的活儿。把选择权交回去比猜错好。
+   */
+  const stopRunningTask = useCallback((): void => {
+    const running = tasks.filter((task) => task.status === "running");
+    const only = running.length === 1 ? running[0] : undefined;
+    if (only === undefined) {
+      openPanel("tasks", () => setTasksOpen(true));
+      return;
+    }
+    stopOneTask(only.id);
+  }, [openPanel, stopOneTask, tasks]);
+
+  /**
+   * 上一个 / 下一个对话（Ctrl+Tab / Ctrl+Shift+Tab）。
+   *
+   * 列表每次都现拉：左栏那份 agents 里没有会话清单，而"最近的对话"本来就该以宿主为准。
+   * 一次网络往返对单次切换是可接受的（会话面板打开时也是这么拉的）。
+   */
+  const stepSession = useCallback(
+    async (delta: 1 | -1): Promise<void> => {
+      if (currentAgent === null) return;
+      try {
+        const list = await client.listSessions(currentAgent.id);
+        if (list.length < 2) return;
+        const index = list.findIndex((session) => session.id === activeSessionRef.current);
+        // 当前会话不在列表里（刚建好还没拉到时）：往后就从头开始，往前就从末尾开始
+        const nextIndex =
+          index < 0 ? (delta === 1 ? 0 : list.length - 1) : (index + delta + list.length) % list.length;
+        const target = list[nextIndex];
+        if (target === undefined || target.id === activeSessionRef.current) return;
+        const seq = (loadSeqRef.current += 1);
+        await loadSession(currentAgent, target.id, seq, target);
+      } catch (error) {
+        dispatch({ type: "error", message: errorText(error) });
+      }
+    },
+    [client, currentAgent, loadSession],
+  );
+
+  /**
+   * 复制最后一条 Bot 回复（Ctrl+Shift+C）。
+   *
+   * 没有回复时什么都不做：没有可复制的东西，弹一条红字只会让人以为坏了。
+   * 复制失败必须说出来——剪贴板被系统拒绝时静默"成功"是最误导人的一种。
+   */
+  const copyLastReply = useCallback(async (): Promise<void> => {
+    const last = state.messages
+      .toReversed()
+      .find((message) => message.role === "assistant" && messageText(message).trim() !== "");
+    if (last === undefined) return;
+    if (!(await copyText(messageText(last)))) {
+      dispatch({ type: "error", message: "没能复制到剪贴板：系统拒绝了这次写入。" });
+    }
+  }, [state.messages]);
+
+  /** 把当前对话导出成 Markdown：与「对话」面板每行那颗「导出」走同一对接口 */
+  const exportCurrentSession = useCallback(async (): Promise<void> => {
+    const sid = activeSessionRef.current;
+    if (sid === null) return;
+    try {
+      const content = await client.exportSession(sid);
+      // saved=false 是用户在系统保存框里点了取消，不是错误：不提示、也不报红
+      await window.hibot.saveTextFile({ defaultName: exportFileName(sessionTitle(currentSession)), content });
+    } catch (error) {
+      dispatch({ type: "error", message: errorText(error) });
+    }
+  }, [client, currentSession]);
+
+  /**
+   * 折叠 / 展开左边的 Bot 列表（Ctrl+B）。
+   *
+   * 收起来的那一刻焦点可能正在列表里（刚点过某个 Bot），display:none 会把焦点甩回 body，
+   * 键盘用户的下一次 Tab 就从页面开头重来。所以先看焦点在不在栏里，在就交还给输入框。
+   */
+  const toggleSidebar = useCallback((): void => {
+    const focusInside = sidebarRef.current?.contains(document.activeElement) ?? false;
+    setSidebarCollapsed((collapsed) => !collapsed);
+    if (focusInside) requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
+
+  /** 审批中心（Ctrl+Shift+A）：与 Ctrl+3 同一个面板，两条命令可以分别改键 */
+  const openApprovalsPanel = useCallback((): void => {
+    void refreshApprovals();
+    openPanel("approvals", () => setApprovalsOpen(true));
+  }, [openPanel, refreshApprovals]);
+
+  const largerFont = useCallback((): void => {
+    setFontStep((step) => Math.min(step + 1, FONT_STEPS.length - 1));
+  }, []);
+  const smallerFont = useCallback((): void => {
+    setFontStep((step) => Math.max(step - 1, 0));
+  }, []);
+  const resetFont = useCallback((): void => {
+    setFontStep(DEFAULT_FONT_STEP);
+  }, []);
+
+  /**
+   * 命令 id → 动作。每次提交后刷新，键盘监听只挂一次。
+   *
+   * 为什么不把每个回调塞进那个 effect 的依赖：copyLastReply 依赖 state.messages，
+   * 而它每来一个 token 就换一次引用——那样 document 上的监听会每帧重挂一次
+   * （命令面板宿主对它那几个动作用的是同一个办法）。
+   */
+  const keyActionsRef = useRef<Readonly<Record<string, () => void>>>({});
+  useEffect(() => {
+    keyActionsRef.current = {
+      "open-search": () => openSessions(true),
+      "toggle-sidebar": toggleSidebar,
+      "font-larger": largerFont,
+      "font-smaller": smallerFont,
+      "font-reset": resetFont,
+      "next-session": () => void stepSession(1),
+      "prev-session": () => void stepSession(-1),
+      "focus-composer": () => inputRef.current?.focus(),
+      "copy-last-reply": () => void copyLastReply(),
+      "export-session": () => void exportCurrentSession(),
+      "stop-generation": () => void stop(),
+      "open-approvals-center": openApprovalsPanel,
+      "stop-running-task": stopRunningTask,
+      "scroll-to-start": () => scrollTo(0),
+      "scroll-to-end": scrollToEnd,
+    };
+  });
+
+  /**
+   * 全局快捷键（注册表里除「命令面板宿主管的那 8 条」以外的全部）。
    *
    * 挂在 document 的捕获阶段：输入框里的 keydown 会冒泡到 window，但有些元素
    * （比如按 Esc 收起 @ 联想）会 stopPropagation。用捕获阶段保证"全局键"不会被
@@ -1147,31 +1422,42 @@ export function App(): React.JSX.Element {
    *
    * Esc 分三层，从里到外：草稿 → 浮层 → 什么都不做。弹层自己那套 Esc（useDialogFocus）
    * 监听的是冒泡阶段，所以有浮层时这里不处理 Esc，交给浮层，不会一次关两层。
+   *
+   * 键一律从注册表取（原先 Ctrl+/ 与 Ctrl+Home/End 是在这里写死 parseShortcut 的）：
+   * 写死的那几颗在用户改过键之后会"界面写着新键、按下去还是旧键"，
+   * 而那两个固定键也不该与注册表各存一份真相。
    */
   useEffect(() => {
     const platform = platformOf(window.hibot.platform);
-    const openKeymap = parseShortcut("Ctrl+/");
+    const shortcuts = resolveShortcuts(overrides);
 
     function onKey(event: KeyboardEvent): void {
       // 输入法组词时的按键属于候选词，不能当快捷键
       if (event.isComposing || event.keyCode === 229) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
-      const context = {
-        platform,
-        editable: isEditableElement(
-          target === null ? null : { tagName: target.tagName, isContentEditable: target.isContentEditable },
-        ),
+      const editable = isEditableElement(
+        target === null ? null : { tagName: target.tagName, isContentEditable: target.isContentEditable },
+      );
+      /**
+       * 这个键是不是这条命令**现在生效**的那一颗（用户改过就是新键）。
+       * editable 可以按命令覆盖：默认跟着焦点走，个别命令要看"忽略输入框"的判据。
+       */
+      const hit = (commandId: string, ignoreEditable = false): boolean => {
+        const shortcut = shortcuts[commandId] ?? null;
+        return shortcut !== null && matches(event, shortcut, { platform, editable: ignoreEditable ? false : editable });
+      };
+      const fire = (commandId: string): void => {
+        event.preventDefault();
+        keyActionsRef.current[commandId]?.();
       };
 
       // 速查浮层自己开着时，Ctrl+/ 是关掉它；其余情况只有主界面才响应
-      if (openKeymap !== null && matches(event, openKeymap, context)) {
+      if (hit("open-keymap")) {
         if (!keymapOpen && overlayOpenRef.current) return;
         event.preventDefault();
         setKeymapOpen(!keymapOpen);
         return;
       }
-      // Ctrl+K 不在这里：它归 <CommandPaletteHost> 管（命令面板 / 「对话」搜索的入口）。
-      // 两个地方各挂一份 = 一次按键开两层，谁先谁后取决于监听顺序，这种 bug 极难复现。
       /**
        * Ctrl+Home / Ctrl+End：滚到这段对话的头 / 尾。
        *
@@ -1183,17 +1469,35 @@ export function App(): React.JSX.Element {
        * 焦点在输入框里时**不拦**：Ctrl+Home/Ctrl+End 在那儿是"光标到开头/结尾"，
        * 是用户在编辑草稿时真要用的原生行为，抢走等于把正在打的字弄乱。
        */
-      if (!context.editable) {
-        const toTop = parseShortcut("Ctrl+Home");
-        const toEnd = parseShortcut("Ctrl+End");
-        if (toTop !== null && matches(event, toTop, context)) {
-          event.preventDefault();
-          scrollTo(0);
+      if (!editable) {
+        if (hit("scroll-to-start")) {
+          fire("scroll-to-start");
           return;
         }
-        if (toEnd !== null && matches(event, toEnd, context)) {
-          event.preventDefault();
-          scrollToEnd();
+        if (hit("scroll-to-end")) {
+          fire("scroll-to-end");
+          return;
+        }
+      }
+      /**
+       * Esc 停生成。这条不看 isEditableElement：停生成恰恰要在焦点躺在输入框里时按。
+       *
+       * 有草稿时让给 composer——那里 Esc 是「清草稿」，比停生成更靠里，
+       * 这条分层是既有约定（e2e/keys.spec.ts「输入框有草稿时 Esc 先清空草稿」钉着它）。
+       */
+      if (hit("stop-generation", true)) {
+        if (sendingFor === null || sendingFor !== sessionId || overlayOpenRef.current || draftRef.current !== "") return;
+        fire("stop-generation");
+        return;
+      }
+      /**
+       * 其余全局键：浮层开着时一个都不响应（否则会在设置上面再叠一层，一次 Esc 关两层）。
+       * Ctrl+K 不在这里：它归 <CommandPaletteHost> 管，两个地方各挂一份 = 一次按键开两层。
+       */
+      if (overlayOpenRef.current) return;
+      for (const commandId of APP_KEY_COMMANDS) {
+        if (hit(commandId)) {
+          fire(commandId);
           return;
         }
       }
@@ -1201,7 +1505,7 @@ export function App(): React.JSX.Element {
 
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [keymapOpen, scrollTo, scrollToEnd]);
+  }, [keymapOpen, overrides, sendingFor, sessionId]);
 
   /**
    * 深链（hibot://）落到界面动作。
@@ -2335,7 +2639,15 @@ export function App(): React.JSX.Element {
           />
         ) : null}
         {/* tabIndex=-1：只做程序化聚焦的落点（打开抽屉时焦点进这里，读屏才会念出「Bot 列表」） */}
-        <aside className="sidebar" aria-label="Bot 列表" ref={sidebarRef} tabIndex={-1}>
+        <aside
+          className="sidebar"
+          aria-label="Bot 列表"
+          ref={sidebarRef}
+          tabIndex={-1}
+          // Ctrl+B 收起（宽窗才看得见效果）。内联而不是加 class：这一轮没给样式表，
+          // 而 .sidebar 的 display:flex 优先级高于 [hidden]，只能走内联
+          style={sidebarCollapsed ? { display: "none" } : undefined}
+        >
           <div className="sidebar__title">
             <span>Bot</span>
             {agents.length === 0 ? null : <span className="sidebar__count">{agents.length}</span>}
@@ -2970,17 +3282,7 @@ export function App(): React.JSX.Element {
             offline={conn === "offline"}
             onClose={closeTasks}
             onUseExample={useTaskExample}
-            onStop={(id) => {
-              setStoppingTasks((prev) => new Set(prev).add(id));
-              void client.stopTask(id).catch(() => {
-                // 停止失败（任务刚好自己结束了也算）：交给下一轮列表把状态纠正过来
-                setStoppingTasks((prev) => {
-                  const next = new Set(prev);
-                  next.delete(id);
-                  return next;
-                });
-              });
-            }}
+            onStop={stopOneTask}
           />
         </PanelBoundary>
       ) : null}

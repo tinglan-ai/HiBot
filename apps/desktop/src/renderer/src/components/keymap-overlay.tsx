@@ -4,18 +4,20 @@ import { keepFocusInside, useDialogFocus } from "../hooks/use-dialog-focus.js";
 import { formatShortcutText, type Platform } from "../lib/keys.js";
 import {
   KEY_COMMANDS,
+  KEY_GROUPS,
   getOverrides,
   shortcutText,
   subscribeOverrides,
+  type KeyGroup,
   type KeyOverrides,
 } from "../lib/keymap.js";
 
 /**
  * 一条快捷键说明。
  *
- * 只列**真的能按**的键：文档《03-交互》§5 里还有 A/D 批准拒绝、Ctrl+R 重试等规划项，
- * 它们没有实现，写进速查浮层等于教用户按一个没反应的键。
- * 所以这张表跟着代码走，不跟着文档抄。
+ * 只列**真的能按**的键：文档《03-交互》§5 里还有 A/D 批准拒绝、Ctrl+R 重试、Ctrl+F 会话内查找
+ * 等规划项，它们没有实现，写进速查浮层等于教用户按一个没反应的键。
+ * 所以这张表跟着代码走，不跟着文档抄：命令行全部由 lib/keymap 的注册表生成。
  */
 export interface KeymapEntry {
   readonly label: string;
@@ -46,8 +48,8 @@ export const KEYMAP_STATIC_GROUPS: readonly KeymapGroup[] = [
       { label: "唤起同事候选（群里打一个 @）", shortcuts: ["@"] },
       { label: "在候选里上下移动", shortcuts: ["ArrowUp", "ArrowDown"] },
       { label: "选中候选 / 收起候选", shortcuts: ["Enter", "Esc"] },
-      // 虚拟化之后屏外的消息不在 DOM 里，原生 Home/End 到不了首尾，只能靠这两个键
-      { label: "滚到这段对话的开头 / 结尾", shortcuts: ["Ctrl+Home", "Ctrl+End"] },
+      // 「滚到这段对话的开头 / 结尾」不在这里了：它已经是注册表里的两条命令（固定不可改），
+      // 由 keymapGroups 按组生成——手写一份会和注册表里那份漂移
     ],
   },
   {
@@ -70,24 +72,13 @@ export const KEYMAP_STATIC_GROUPS: readonly KeymapGroup[] = [
 ];
 
 /**
- * 速查表里全局组的行序（每行是一到多条命令的 id）。
- *
- * 为什么不是直接遍历 KEY_COMMANDS：那四颗直达键在**速查表**里要并成一行
- * （并排记比记四次好扫读，也不至于把整张表撑出滚动条），而在**改键界面**里
- * 它们必须各占一行（要逐个改）。所以"表怎么摆"是这里的排版决定，
- * 键本身仍然全部来自注册表——用户改过的键照样立刻反映出来。
+ * 一行：一到多条命令的 id，外加没有单一命令名可借用时的那句人话。
  */
-const GLOBAL_ROWS: readonly (readonly string[])[] = [
-  ["open-palette"],
-  ["open-sessions", "open-tasks", "open-approvals", "open-settings-direct"],
-  ["open-settings"],
-  ["new-session"],
-  // 外壳级的键（preload 里接管）也进表：速查表的意义是"我把想按的键都忘了"，
-  // 漏掉一条真能按的键，用户会以为它不存在
-  ["new-window"],
-  ["toggle-theme"],
-  ["open-keymap"],
-];
+interface RegistryRow {
+  readonly ids: readonly string[];
+  /** 多条命令并成一行时的说明。单命令留空，直接借 KEY_COMMANDS 里的 label */
+  readonly label?: string;
+}
 
 /**
  * 四颗直达键那一行没有单一命令名可借用，单独给它一句。
@@ -98,36 +89,90 @@ const GLOBAL_ROWS: readonly (readonly string[])[] = [
 const DIRECT_ROW_LABEL = "直达：对话 / 任务 / 需要你 / 设置";
 
 /**
- * 全局组：从注册表生成。
+ * 速查表里各组的行序（每行是一到多条命令的 id）。
+ *
+ * 为什么不是直接遍历 KEY_COMMANDS：那四颗直达键、字号三连在**速查表**里要并成一行
+ * （并排记比记四次好扫读，也不至于把整张表撑出滚动条），而在**改键界面**里
+ * 它们必须各占一行（要逐个改）。所以"表怎么摆"是这里的排版决定，
+ * 键本身仍然全部来自注册表——用户改过的键照样立刻反映出来。
+ */
+const REGISTRY_ROWS: Readonly<Record<KeyGroup, readonly RegistryRow[]>> = {
+  global: [
+    { ids: ["open-palette"] },
+    { ids: ["open-sessions", "open-tasks", "open-approvals", "open-settings-direct"], label: DIRECT_ROW_LABEL },
+    { ids: ["open-settings"] },
+    { ids: ["new-session"] },
+    // 外壳级的键（preload 里接管）也进表：速查表的意义是"我把想按的键都忘了"，
+    // 漏掉一条真能按的键，用户会以为它不存在
+    { ids: ["new-window"] },
+    { ids: ["toggle-theme"] },
+    { ids: ["open-search"] },
+    { ids: ["toggle-sidebar"] },
+    { ids: ["open-keymap"] },
+    { ids: ["font-larger", "font-smaller", "font-reset"], label: "字号：放大 / 缩小 / 恢复默认" },
+  ],
+  chat: [
+    { ids: ["next-session", "prev-session"], label: "上一个 / 下一个对话" },
+    { ids: ["focus-composer"] },
+    { ids: ["copy-last-reply"] },
+    { ids: ["export-session"] },
+    { ids: ["stop-generation"] },
+    // 虚拟化之后屏外的消息不在 DOM 里，原生 Home/End 到不了首尾，只能靠这两条命令
+    { ids: ["scroll-to-start", "scroll-to-end"], label: "滚到这段对话的开头 / 结尾" },
+  ],
+  approval: [{ ids: ["open-approvals-center"] }],
+  tasks: [{ ids: ["stop-running-task"] }],
+};
+
+/**
+ * 手写条目的键帽：不是注册表命令的那些（Enter / Tab / Esc / @），没有"改成别的键"这回事。
+ * 它们与注册表生成的行在同一个组里，排在命令行之后——先看"能改的"，再看"原生的"。
+ */
+function staticEntriesOf(title: string): readonly KeymapEntry[] {
+  return KEYMAP_STATIC_GROUPS.find((group) => group.title === title)?.entries ?? [];
+}
+
+/**
+ * 一组里由注册表生成的行。
  *
  * 为什么必须是生成的：用户改过键之后，速查表还写着出厂默认，等于教他按一个没反应的键。
  * 这里与命令面板宿主读的是同一份注册表，所以"能按的键"与"表上写的键"永远同源。
  */
-function globalEntries(overrides: KeyOverrides): KeymapEntry[] {
+function registryEntries(group: KeyGroup, overrides: KeyOverrides): KeymapEntry[] {
   /**
    * 表里的写法（Ctrl+K）而不是显示写法：平台差异交给渲染那一步的 formatShortcutText，
    * 同一份数据在 Mac 上只格式化一次，与手写三组走同一条路。
    */
   const textOf = (commandId: string): string => shortcutText(overrides, commandId, "other") ?? "—";
-
-  const entries: KeymapEntry[] = GLOBAL_ROWS.map((ids) => {
+  return REGISTRY_ROWS[group].map((row) => {
+    const first = row.ids[0];
     const label =
-      ids.length === 1
-        ? (KEY_COMMANDS.find((command) => command.id === ids[0])?.label ?? ids[0] ?? "")
-        : DIRECT_ROW_LABEL;
-    return { label, shortcuts: ids.map(textOf) };
+      row.label ??
+      (first === undefined ? "" : (KEY_COMMANDS.find((command) => command.id === first)?.label ?? first));
+    return { label, shortcuts: row.ids.map(textOf) };
   });
-  /**
-   * Esc 不在注册表里：它是弹层自己的行为（useDialogFocus），没有可改的余地。
-   * 但它确实能按，速查表漏掉它比漏掉一条命令更让人困惑——补在最后。
-   */
-  entries.push({ label: "关闭最上层的浮层", shortcuts: ["Esc"] });
-  return entries;
 }
 
-/** 四组：全局（注册表生成）+ 对话 / 审批 / 任务（手写） */
+/**
+ * Esc 不在注册表里：它是弹层自己的行为（useDialogFocus），没有可改的余地。
+ * 但它确实能按，速查表漏掉它比漏掉一条命令更让人困惑——补在全局组最后。
+ */
+const ESC_ENTRY: KeymapEntry = { label: "关闭最上层的浮层", shortcuts: ["Esc"] };
+
+/**
+ * 四组：每组的命令行由注册表生成，原生键保持手写。
+ *
+ * 以前只有全局组是生成的，另外三组整组手写——于是"对话"组里那两条滚动的键
+ * 与注册表里同名的命令各写一份，改一处忘一处。现在键这一列全部来自注册表。
+ */
 export function keymapGroups(overrides: KeyOverrides): readonly KeymapGroup[] {
-  return [{ title: "全局", entries: globalEntries(overrides) }, ...KEYMAP_STATIC_GROUPS];
+  return KEY_GROUPS.map((group) => ({
+    title: group.title,
+    entries:
+      group.id === "global"
+        ? [...registryEntries("global", overrides), ESC_ENTRY]
+        : [...registryEntries(group.id, overrides), ...staticEntriesOf(group.title)],
+  }));
 }
 
 /**

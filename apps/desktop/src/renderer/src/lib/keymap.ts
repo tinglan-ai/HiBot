@@ -124,6 +124,60 @@ export const KEY_COMMANDS: readonly KeyCommand[] = [
     customizable: true,
   },
   {
+    /**
+     * 「对话」面板是唯一能按内容搜历史消息的地方（顶栏那颗按钮、命令面板里那条上下文动作
+     * 走的都是它），所以"搜索"这条命令做的就是把那个面板打开并把光标放进搜索框。
+     * 键用《03-交互》§5.1 的原案 Ctrl+Shift+F（全系统"查找"的手势），外壳的默认菜单里没有它。
+     */
+    id: "open-search",
+    label: "按内容搜索对话",
+    group: "global",
+    defaultShortcut: "Ctrl+Shift+F",
+    customizable: true,
+  },
+  {
+    /**
+     * 左边那栏 Bot 列表折叠/展开。《03-交互》§5.1 给的就是 Ctrl+B——VSCode 同一颗键做同一件事，
+     * 用户的手已经记住了，换成别的反而要多学一次。
+     */
+    id: "toggle-sidebar",
+    label: "折叠 / 展开左边的 Bot 列表",
+    group: "global",
+    defaultShortcut: "Ctrl+B",
+    customizable: true,
+  },
+  {
+    /*
+     * 字号三连：Ctrl+Alt + 那三颗"缩放键"。
+     *
+     * 为什么不是设计稿里的 Ctrl+= / Ctrl+- / Ctrl+0：外壳没设自己的应用菜单，Electron 于是
+     * 挂着默认菜单（File/Edit/View/Window），其中 View 一栏自带 Zoom In / Zoom Out /
+     * Actual Size 的加速键，正是这三颗。原生菜单的加速键在渲染器之前就被吃掉，
+     * 注册表里写它们的结果是"按下去页面缩放了、我们这条命令一次都没跑"，而且改键也救不回来
+     * （改掉之后原生缩放照样在）。加一个 Ctrl+Alt 避开：字母键上的 Ctrl+Alt 才会与 AltGr
+     * 撞车，符号键不会。
+     */
+    id: "font-larger",
+    label: "放大字号",
+    group: "global",
+    defaultShortcut: "Ctrl+Alt+=",
+    customizable: true,
+  },
+  {
+    id: "font-smaller",
+    label: "缩小字号",
+    group: "global",
+    defaultShortcut: "Ctrl+Alt+-",
+    customizable: true,
+  },
+  {
+    id: "font-reset",
+    label: "字号恢复默认",
+    group: "global",
+    defaultShortcut: "Ctrl+Alt+0",
+    customizable: true,
+  },
+  {
     id: "open-keymap",
     label: "打开 / 关闭这张速查表",
     group: "global",
@@ -131,6 +185,70 @@ export const KEY_COMMANDS: readonly KeyCommand[] = [
     customizable: false,
     // 说清楚"为什么这里没有改按钮"：换掉它就等于换掉唯一能看见键位清单的入口
     fixedReason: "由 App 直接监听，固定不可改：新手用户迷路时，这张表本身要有一个不会被动过的入口",
+  },
+  {
+    /**
+     * 上一个 / 下一个对话用 Ctrl+Tab / Ctrl+Shift+Tab：《03-交互》§5.3 的「列表与导航」，
+     * 也是浏览器与编辑器里切标签的通用手势；外壳的默认菜单里没有这两颗（有的话才要另选）。
+     * 它们在输入框里也照样生效——带 Ctrl 的组合不会被 isEditableElement 那条规则挡掉。
+     */
+    id: "next-session",
+    label: "下一个对话",
+    group: "chat",
+    defaultShortcut: "Ctrl+Tab",
+    customizable: true,
+  },
+  {
+    id: "prev-session",
+    label: "上一个对话",
+    group: "chat",
+    defaultShortcut: "Ctrl+Shift+Tab",
+    customizable: true,
+  },
+  {
+    /**
+     * 跳到输入框。《03-交互》没写这条，选 Ctrl+L：它是浏览器里「把光标放进可输入处」的那颗键，
+     * 而本应用没有地址栏，这颗键在本进程里没有别的占用。
+     * 不用裸 /：§5.2 里那个键是「在输入框开头唤起技能与命令列表」，两个动作抢一颗键会打架。
+     */
+    id: "focus-composer",
+    label: "把光标放进输入框",
+    group: "chat",
+    defaultShortcut: "Ctrl+L",
+    customizable: true,
+  },
+  {
+    /**
+     * 《03-交互》§5.2 的原案。Ctrl+C 是系统复制（默认菜单 Edit 一栏占着），
+     * 加 Shift 才是「复制这条回复」。
+     */
+    id: "copy-last-reply",
+    label: "复制最后一条回复",
+    group: "chat",
+    defaultShortcut: "Ctrl+Shift+C",
+    customizable: true,
+  },
+  {
+    /** 《03-交互》§5.2 的原案：导出本来就在「对话」面板的每一行上，这里给它一颗键 */
+    id: "export-session",
+    label: "把当前对话导出成 Markdown",
+    group: "chat",
+    defaultShortcut: "Ctrl+Shift+E",
+    customizable: true,
+  },
+  {
+    /**
+     * 停止生成。《03-交互》§5.2 给的就是 Esc——它与「有草稿时 Esc 清草稿」分层：
+     * 草稿优先（输入框自己的局部约定），没草稿且正在生成才停，见 App.tsx 里那处判断。
+     *
+     * 可改，但录制器录不进裸 Esc（shortcutFromEvent 要求带修饰键），所以改掉之后要回到 Esc
+     * 得走这一行的「恢复默认」。不做成不可改：想把它挪到带修饰键的组合上是合理诉求。
+     */
+    id: "stop-generation",
+    label: "停止正在生成的回复",
+    group: "chat",
+    defaultShortcut: "Esc",
+    customizable: true,
   },
   {
     id: "scroll-to-start",
@@ -147,6 +265,31 @@ export const KEY_COMMANDS: readonly KeyCommand[] = [
     defaultShortcut: "Ctrl+End",
     customizable: false,
     fixedReason: "固定不可改：输入框里的 Ctrl+End 是「光标到结尾」的原生行为，这条键必须跟着原样放行",
+  },
+  {
+    /*
+     * 审批中心。《03-交互》§5.4 的原案；与 Ctrl+3 是**两条命令**而不是一条带两个键，
+     * 理由和 Ctrl+, 与 Ctrl+4 那对一样：能单独改掉其中一颗，另一颗保持原样。
+     */
+    id: "open-approvals-center",
+    label: "跳到审批中心",
+    group: "approval",
+    defaultShortcut: "Ctrl+Shift+A",
+    customizable: true,
+  },
+  {
+    /**
+     * 停止正在跑的任务。《03-交互》§5.4 给的是 Ctrl+.（任务详情里那颗停止键的键盘版）。
+     *
+     * 只有**恰好一条**在跑时直接停它；0 条或多条时打开任务中心——猜"用户想停哪一条"在
+     * 多条同时跑的时候一定会猜错，猜错的代价是掐掉别的活儿。所以这条命令的行为在
+     * 面板里说得清：一条就停，不然就把选择权交回去。
+     */
+    id: "stop-running-task",
+    label: "停止正在跑的任务（有多条时打开任务中心）",
+    group: "tasks",
+    defaultShortcut: "Ctrl+.",
+    customizable: true,
   },
 ];
 

@@ -47,14 +47,16 @@ describe("KeymapSettings", () => {
     expect(html).toContain('data-testid="keymap-reset-all"');
   });
 
-  it("按四组分，但只渲染有命令的那几组（空分组比少一组更让人困惑）", () => {
+  it("按四组分，且只渲染有命令的那几组（空分组比少一组更让人困惑）", () => {
     const populated = ["global", "chat", "approval", "tasks"].filter((group) =>
       KEY_COMMANDS.some((command) => command.group === group),
     );
     const html = render();
+    // 渲染出来的组数等于"有命令的组数"：写死 4 就测不出那条过滤，写死 2 又会在加命令时误报
     expect(html.match(/data-testid="keymap-settings-group"/g)).toHaveLength(populated.length);
-    // 现在只有全局与对话有命令：审批 / 任务里的 Tab、Enter、Esc 是原生行为，不是可注册命令
-    expect(populated).toEqual(["global", "chat"]);
+    // 四组现在都有可注册的命令（审批：跳到审批中心；任务：停止正在跑的任务），
+    // 所以这条同时钉住"四组都能改"——某组只剩原生键时 populate 会少一个，这里立刻红
+    expect(populated).toEqual(["global", "chat", "approval", "tasks"]);
   });
 
   it("每个可改的命令都有「改」与「恢复默认」，并显示当前键", () => {

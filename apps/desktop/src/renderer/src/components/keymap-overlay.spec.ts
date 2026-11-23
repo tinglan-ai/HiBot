@@ -79,7 +79,7 @@ describe("KeymapOverlay", () => {
     }
   });
 
-  it("全局组来自注册表：七行（四颗直达键并成一行）外加 Esc", () => {
+  it("全局组来自注册表：直达键与字号各并成一行，末尾补 Esc", () => {
     const entries = groups().find((group) => group.title === "全局")?.entries ?? [];
     // 速查表里四颗直达键并成一行：并排记比记四次好扫读，也不会把表撑出滚动条
     expect(entries.map((entry) => entry.label)).toEqual([
@@ -89,15 +89,22 @@ describe("KeymapOverlay", () => {
       "新建一个对话",
       "开一扇新窗口",
       "切换浅色 / 深色",
+      "按内容搜索对话",
+      "折叠 / 展开左边的 Bot 列表",
       "打开 / 关闭这张速查表",
+      "字号：放大 / 缩小 / 恢复默认",
       "关闭最上层的浮层",
     ]);
     expect(entries[1]?.shortcuts).toEqual(["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"]);
+    // 三档字号共用一行，键各自独立（各自能改）
+    expect(entries[9]?.shortcuts).toEqual(["Ctrl+Alt+=", "Ctrl+Alt+-", "Ctrl+Alt+0"]);
   });
 
-  it("注册表里每条全局命令都在表上：漏一条等于少告诉用户一个能按的键", () => {
-    const written = shortcutsOf("全局");
-    for (const command of KEY_COMMANDS.filter((item) => item.group === "global")) {
+  it("注册表里每条命令都在表上（四组都算）：漏一条等于少告诉用户一个能按的键", () => {
+    // 分组标题与 KeyGroup 一一对应（keymapGroups 就是按 KEY_GROUPS 生成的四组）
+    const titles: Record<string, string> = { global: "全局", chat: "对话", approval: "审批", tasks: "任务" };
+    for (const command of KEY_COMMANDS) {
+      const written = shortcutsOf(titles[command.group] ?? "");
       expect(written, command.id).toContain(command.defaultShortcut);
     }
   });
@@ -137,7 +144,8 @@ describe("KeymapOverlay", () => {
     const html = render("other");
     // Ctrl+N / Ctrl+1..4 / Ctrl+Shift+P 已经做了（见上面那条），这里只剩真正的规划项。
     // 规划项一旦实装就必须从这份名单里删掉，否则这条守卫会变成"别让新功能上表"的反向锁。
-    for (const planned of ["Ctrl+R", "Ctrl+Shift+C"]) {
+    // Ctrl+Shift+C（复制最后一条回复）与 Ctrl+Shift+E（导出 Markdown）已经实装，从名单里删掉
+    for (const planned of ["Ctrl+R", "Ctrl+F", "Ctrl+J", "F11"]) {
       expect(html, planned).not.toContain(planned);
     }
   });

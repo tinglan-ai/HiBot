@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseShortcut } from "./keys.js";
 import {
   KEY_COMMANDS,
+  KEY_GROUPS,
   KEYMAP_STORAGE_KEY,
   NO_OVERRIDES,
   applyOverride,
@@ -110,6 +111,57 @@ describe("KEY_COMMANDS", () => {
     expect(altW).not.toBeNull();
     if (altW === null) return;
     expect(setOverride(NO_OVERRIDES, "new-window", altW)).toEqual({ ok: false, reason: "locked" });
+  });
+
+  it("M2 出口标准第 4 条：注册表里 ≥25 条，且每条都真有一个能解析的键", () => {
+    // 这是验收口径本身，不是凑数：速查表只列真的能按的键，所以"表里有几条"等于"有几条能按"
+    expect(KEY_COMMANDS.length).toBeGreaterThanOrEqual(25);
+    const resolved = resolveShortcuts(NO_OVERRIDES);
+    for (const command of KEY_COMMANDS) {
+      expect(resolved[command.id], command.id).not.toBeNull();
+    }
+  });
+
+  it("四组都有命令：一组只有标题、下面什么都没有，比少一组更让人困惑", () => {
+    for (const group of KEY_GROUPS) {
+      expect(KEY_COMMANDS.filter((command) => command.group === group.id).length, group.id).toBeGreaterThan(0);
+    }
+  });
+
+  it("默认键不踩外壳（Electron 默认菜单）的加速键：那些键在渲染器之前就被吃掉了", () => {
+    /*
+     * 外壳没有设自己的应用菜单，于是挂着 Electron 的默认菜单（File/Edit/View/Window）。
+     * View 一栏自带 Reload / Zoom In / Zoom Out / Actual Size / Full Screen / DevTools 的加速键，
+     * Window 一栏自带 Close / Minimize。原生加速键抢在渲染器之前，注册表里写它们的结果是
+     * "按下去原生动作生效、我们这条命令一次都没跑"，而且改键也救不回来。
+     * 这条守卫钉住"别再往这些键上绑命令"——字号三连因此用的是 Ctrl+Alt + 同样那三颗。
+     */
+    const reserved = ["Ctrl+0", "Ctrl+-", "Ctrl+=", "Ctrl+Shift+R", "Ctrl+R", "Ctrl+W", "Ctrl+M", "Ctrl+Shift+I", "F11"]
+      .map((text) => ({ text, shortcut: parseShortcut(text) }))
+      .filter((item) => item.shortcut !== null);
+    for (const command of KEY_COMMANDS) {
+      const own = parseShortcut(command.defaultShortcut);
+      expect(own, command.id).not.toBeNull();
+      if (own === null) continue;
+      for (const item of reserved) {
+        const other = item.shortcut;
+        if (other === null) continue;
+        const same =
+          own.key === other.key && own.ctrl === other.ctrl && own.alt === other.alt && own.shift === other.shift;
+        expect(same, `${command.id}：${command.defaultShortcut} 与外壳的 ${item.text} 撞了`).toBe(false);
+      }
+    }
+  });
+
+  it("停止生成是 Esc：可改，但录制器录不进裸 Esc——回到它要走「恢复默认」", () => {
+    const command = KEY_COMMANDS.find((item) => item.id === "stop-generation");
+    expect(command?.defaultShortcut).toBe("Esc");
+    // 不做成不可改：想把它挪到别的组合上是合理诉求，改掉之后这一行的「恢复默认」负责回到 Esc
+    expect(command?.customizable).toBe(true);
+    expect(parseShortcut("Esc")).toEqual({ key: "escape", ctrl: false, alt: false, shift: false });
+    expect(
+      shortcutFromEvent({ key: "Escape", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }),
+    ).toEqual({ ok: false, reason: "needs-modifier" });
   });
 
   it("命令 id 与命令面板的动作 id 对得上（两处说的是一件事）", () => {
