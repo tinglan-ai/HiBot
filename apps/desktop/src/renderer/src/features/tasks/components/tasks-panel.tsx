@@ -21,6 +21,7 @@ import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { DelayedSkeleton, EmptyState, ErrorState } from "../../../components/feedback.js";
 import { ToolCommandIcon } from "../../../components/ui/icons.js";
+import { taskTitle } from "../lib/task-title.js";
 import {
   commandHead,
   groupTasks,
@@ -377,6 +378,11 @@ export function TasksPanel({
     const stoppingNow = isStopping && task.status === "running";
     const expanded = task.id === openId;
     const timeline = taskTimeline(task);
+    /*
+     * 标题说人话：命令原文（`node -e "..."` 那种）是给人核对的证据，不是标题。
+     * 认不出来的命令会原样返回截断后的原文——宁可长，也不编。
+     */
+    const title = taskTitle(task.command);
     return (
       <li className="job" data-testid="job-item" key={task.id}>
         <div className="job__row">
@@ -387,7 +393,13 @@ export function TasksPanel({
           <span className="job__status" data-testid="job-status">
             {stoppingNow ? "停止中…" : TASK_STATUS_LABEL[task.status]}
           </span>
-          <span className="job__kind">后台任务</span>
+          {/*
+            title 属性挂完整命令：标题被截断、或用了一个笼统的说法时，
+            鼠标停一下就还能拿到"它到底跑了什么"。
+          */}
+          <span className="job__kind" data-testid="job-title" title={task.command}>
+            {title === "" ? "后台任务" : title}
+          </span>
           <span className="job__bot">{task.agentName ?? "HiBot"}</span>
           <span className="job__time">
             {task.status === "running" ? "已跑 " : "耗时 "}
@@ -397,7 +409,8 @@ export function TasksPanel({
         {/*
           命令降为预览块：它是"这条任务在跑什么"的证据，不是标题。
           单独一行 + 顶部细提示行（命令 / 输出字节与退出码），
-          标题位留给「后台任务」，卡片头因此只剩身份与状态。
+          标题位留给上面那句人话标题（taskTitle），卡片头因此只剩"我是谁、跑到哪了"。
+          title 属性与详情里的完整命令保证原文一个字都没少——用户核对时还得靠它。
         */}
         <div className="job__preview">
           <div className="job__preview-head">
