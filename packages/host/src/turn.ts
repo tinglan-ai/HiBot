@@ -595,6 +595,45 @@ export async function resumeTurn(
  *
  * 停在 suspended 时不发 message.completed：这条消息还没说完，续跑时才收尾。
  */
+/**
+ * 限流/网关不可用时的重试节奏（毫秒）。
+ *
+ * 为什么这么短：这是**交互式对话**，用户就坐在那儿看着"正在输入"。
+ * 600 + 1500 = 2.1 秒的额外等待还在"网络有点慢"的心理预算内；
+ * 再长（比如跟着网关说的 Retry-After 等 60 秒）就该让他自己决定要不要等，
+ * 而不是让界面假装还在忙。
+ *
+ * 为什么只重试两次：三次都撞 429 说明今天这一路就是不通，再试只是把同一笔钱
+ * 花第四遍。真正的兜底是用户点「重新生成」——那时他自己知道该等一会儿。
+ */
+const RETRY_BACKOFF_MS: readonly number[] = [600, 1_500];
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 跑一轮，遇到限流/5xx **且什么都没产出**时退避重试。
+ *
+ * 只有"一个字都没吐、也没调过工具"才能重来：已经产出的内容再重试会让用户
+ * 看到两份回复，而第二份是在他刚读完第一份之后凭空冒出来的。
+ */
+async function streamRoundWithRetry(deps: RunTurnDeps, state: TurnState): Promise<RoundResult> {
+  let round = await streamRound(deps, state, { quiet: true });
+  for (const wait of RETRY_BACKOFF_MS) {
+    if (!round.failed || round.error?.retryable !== true) break;
+    if (round.text !== "" || round.calls.length > 0) break;
+    if (state.signal.aborted) break;
+    deps.logger.warn("网关限流或不可用，等一下再试", {
+      sessionId: state.sessionId,
+      code: round.error.code,
+      waitMs: wait,
+    });
+    await sleep(wait);
+    if (state.signal.aborted) break;
+    round = await streamRound(deps, state, { quiet: true });
+  }
+  return round;
+}
+
 async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed: boolean }> {
   while (state.remainingRounds > 0) {
     if (state.signal.aborted) break;
@@ -621,7 +660,7 @@ async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed:
 
     state.remainingRounds -= 1;
 
-    const round = await streamRound(deps, state);
+    const round = await streamRoundWithRetry(deps, state);
     /**
      * 网关报错：这一轮没说完，直接结束整个回合，**不要**走 finishTurn。
      *
@@ -630,7 +669,18 @@ async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed:
      * 用户对着一个空气泡再也点不动「重新生成」。错误已经通过 error 事件与红字
      * 告诉用户了，这里只需要把状态留成"未完成"。
      */
-    if (round.failed) return { failed: true };
+    if (round.failed) {
+      // 重试用完了（或者这条错误本来就不该重试）：现在才亮红字，且只亮一次
+      if (round.error !== null) {
+        deps.bus.emit({
+          type: "error",
+          code: round.error.code,
+          message: round.error.message,
+          retryable: round.error.retryable,
+        });
+      }
+      return { failed: true };
+    }
     if (round.calls.length === 0 || state.signal.aborted) break;
 
     // 必须先回传 assistant 的 tool_calls，再给 tool 结果；否则下一轮上下文不完整
@@ -679,10 +729,19 @@ async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed:
 }
 
 /** 发一次模型请求，把流式事件写库并发出去；返回这一轮的正文与工具调用。 */
+/** 一次流式回合的结果。`error` 只在收到网关错误事件时非空。 */
+interface RoundResult {
+  text: string;
+  calls: ToolCallPayload[];
+  failed: boolean;
+  error: { code: string; message: string; retryable: boolean } | null;
+}
+
 async function streamRound(
   deps: RunTurnDeps,
   state: TurnState,
-): Promise<{ text: string; calls: ToolCallPayload[]; failed: boolean }> {
+  options?: { quiet?: boolean },
+): Promise<RoundResult> {
   const { messages, bus } = deps;
   let textPartId: string | null = null;
   let reasoningPartId: string | null = null;
@@ -697,6 +756,8 @@ async function streamRound(
    * 用户再也无法重新生成这条消息。这是"假成功"，比报错更有害。
    */
   let failed = false;
+  /** 最后一次错误事件的内容：重试时要用 retryable 判断能不能再来一次，最终失败时也要拿它亮红字 */
+  let errorInfo: { code: string; message: string; retryable: boolean } | null = null;
   const pending = new Map<number, { id: string; name: string; args: string }>();
 
   for await (const event of untilAborted(
@@ -761,18 +822,26 @@ async function streamRound(
         if (state.signal.aborted) break;
         // 这一轮不能算"说完了"：driveTurn 据此跳过 finishTurn
         failed = true;
+        errorInfo = { code: event.code, message: event.message, retryable: event.retryable };
         deps.logger.warn("模型返回错误", {
           sessionId: state.sessionId,
           code: event.code,
           retryable: event.retryable,
           detail: event.message,
         });
-        bus.emit({
-          type: "error",
-          code: event.code,
-          message: event.message,
-          retryable: event.retryable,
-        });
+        /**
+         * quiet 时不亮红字：`driveTurn` 会拿这个错误去退避重试，
+         * 中间那两次不该在界面上闪一下红条——用户看到的是"红了一下又好了"，
+         * 比干脆不说更让人不安。最终失败时由 driveTurn 统一亮一次。
+         */
+        if (options?.quiet !== true) {
+          bus.emit({
+            type: "error",
+            code: event.code,
+            message: event.message,
+            retryable: event.retryable,
+          });
+        }
         break;
       case "done":
       default:
@@ -783,7 +852,7 @@ async function streamRound(
   const calls = [...pending.entries()]
     .toSorted(([a], [b]) => a - b)
     .map(([, c]) => ({ id: c.id, name: c.name, arguments: c.args }));
-  return { text: roundText, calls, failed };
+  return { text: roundText, calls, failed, error: errorInfo };
 }
 
 /**
