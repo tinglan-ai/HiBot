@@ -34,6 +34,7 @@ import { describeApproval } from "./approval-info.js";
 import { BudgetBlockedError } from "./budget.js";
 import { mergeSummary, summarizeTurn } from "./session-summary.js";
 import { isToolDisabled } from "./policy.js";
+import { explainModelError } from "./model-error.js";
 
 export interface RunTurnInput {
   sessionId: string;
@@ -246,6 +247,13 @@ interface TurnState {
   recentTools: string[];
   /** 还能再发几次模型请求。续跑时从断点里接着数 */
   remainingRounds: number;
+  /**
+   * 这一轮有没有被模型的最大长度掐断（网关回 finish_reason=length）。
+   *
+   * 收尾时它决定 message.completed 带不带 truncated：界面据此告诉用户
+   * "这条没写完"，否则被截断的回复和正常结束长得一模一样。
+   */
+  truncated: boolean;
   usage: { input: number; output: number; cached?: number };
   /**
    * 这一轮创建的后台任务。
@@ -424,6 +432,7 @@ export async function runAssistantTurn(
     requested: new Set<string>(),
     recentTools: collectRecentTools(history),
     remainingRounds: MAX_TOOL_ROUNDS,
+    truncated: false,
     usage: { input: 0, output: 0 },
     taskIds: stepLog.taskIds,
     stepLog,
@@ -542,6 +551,7 @@ export async function resumeTurn(
     requested: new Set(journal.requestedTools),
     recentTools: collectRecentTools(deps.messages.listBySession(journal.sessionId, RESUME_HISTORY_LIMIT)),
     remainingRounds: journal.remainingRounds,
+    truncated: false,
     // usage 不跨进程累加：重启前那几轮的数字没存进断点，如实只报续跑之后的
     usage: { input: 0, output: 0 },
     taskIds: stepLog.taskIds,
@@ -754,6 +764,13 @@ async function streamRound(
   let reasoningPartId: string | null = null;
   let roundText = "";
   /**
+   * 这一轮的正文片段是不是已经挪进 reasoning 了（见 tool_call_start）。
+   *
+   * 只挪一次：一轮里可能连调几个工具，第一个 tool_call_start 就已经把"这轮是干活"
+   * 说清楚了，后面再来几次不该再动任何片段。
+   */
+  let narrationMovedToReasoning = false;
+  /**
    * 本轮是否收到过网关的错误事件。
    *
    * 必须记下来：openai 兼容适配器遇到 500/429 时是 **yield 一个 error 事件**、
@@ -810,6 +827,41 @@ async function streamRound(
       }
       case "tool_call_start": {
         pending.set(event.index, { id: event.id, name: event.name, args: "" });
+        /**
+         * 工具轮里的"旁白"不是回答。
+         *
+         * 真机抓到的是「I'll read the file first.」：模型在发起工具调用之前先说一句，
+         * 这句话被当成正文落库，最终回答就长成「I'll read the file first.counter.txt 原来是 41…」
+         * ——中英混排、语义断裂。而 tool_call_start 到达这一刻就能确定"这一轮要干活，
+         * 所以刚才那句是预告不是结论"，于是把**本轮新建的正文片段**改成 reasoning：
+         * 界面上它收进「思考过程」（message.completed 之后重拉历史就能看见），正文干净。
+         *
+         * 只动本轮新建的那一个片段，有两个前提都在这里写明：
+         * - textPartId 每轮都从 null 重新开始，它只可能是这一轮刚建出来的片段，
+         *   上一次回答的正文按构造就够不着；
+         * - 只有"这一轮已经有文字"（roundText 非空）时才改。已经在别的轮里写过内容的
+         *   片段不存在这个分支里，所以"已经被写过别的正文"的片段不会被误伤。
+         * 改完把 textPartId 置空：工具执行之后模型再补的说明会开一个新片段，仍然是正文
+         * （这正是提示词要求的那种写法：先干活，再一次性说明结果）。
+         */
+        if (!narrationMovedToReasoning && textPartId !== null && roundText !== "") {
+          const movedPartId = textPartId;
+          messages.setPartKind(movedPartId, "reasoning");
+          /**
+           * 还要通知界面一声：这段文字是**先按 text 流出去**的（那会儿还不知道要调工具），
+           * 现在定稿成 reasoning。message.part.completed 就是"这个片段定稿了、它是哪一类"
+           * 的那一帧——不发的话，正在看的人要切走再切回来才看到干净的正文。
+           */
+          bus.emit({
+            type: "message.part.completed",
+            sessionId: state.sessionId,
+            messageId: state.messageId,
+            partId: movedPartId,
+            kind: "reasoning",
+          });
+          narrationMovedToReasoning = true;
+          textPartId = null;
+        }
         break;
       }
       case "tool_call_delta": {
@@ -824,16 +876,24 @@ async function streamRound(
         state.usage.output += event.outputTokens;
         if (event.cachedTokens !== undefined) state.usage.cached = event.cachedTokens;
         break;
-      case "error":
+      case "error": {
         // 用户点了停止时 provider 也会以中止收场，那不是故障，别弹红字吓人
         if (state.signal.aborted) break;
         // 这一轮不能算"说完了"：driveTurn 据此跳过 finishTurn
         failed = true;
-        errorInfo = { code: event.code, message: event.message, retryable: event.retryable };
+        /**
+         * 给用户看的话在这里换一次，两条出口（这里与 driveTurn 的最终红字）用的是
+         * 同一个 errorInfo，不会出现"重试中的那句和最终那句不一样"。
+         * 只有上下文超限这种网关原文完全没法照做的情况才换（见 model-error.ts），
+         * 判不出来就是原文。
+         */
+        const explained = explainModelError(event.message);
+        errorInfo = { code: event.code, message: explained.message, retryable: event.retryable };
         deps.logger.warn("模型返回错误", {
           sessionId: state.sessionId,
           code: event.code,
           retryable: event.retryable,
+          // 日志留网关原文：给人看的那句是翻译过的，排障要的是它到底说了什么
           detail: event.message,
         });
         /**
@@ -845,12 +905,20 @@ async function streamRound(
           bus.emit({
             type: "error",
             code: event.code,
-            message: event.message,
+            message: explained.message,
             retryable: event.retryable,
           });
         }
         break;
+      }
       case "done":
+        /**
+         * finish_reason=length 是"被掐断"的**唯一**证据：内容本身看不出区别，
+         * 界面上也就和正常结束一模一样。记进回合状态，收尾时由
+         * message.completed 带一个 truncated 标记出去（只在 length 时带）。
+         */
+        if (event.finishReason === "length") state.truncated = true;
+        break;
       default:
         break;
     }
@@ -929,6 +997,8 @@ function finishTurn(deps: RunTurnDeps, state: TurnState): void {
     sessionId: state.sessionId,
     messageId: state.messageId,
     usage,
+    // 被 length 掐断时只说这一次：可选字段，正常结束就整个不出现（缺省即 false）
+    ...(state.truncated ? { truncated: true } : {}),
   });
 }
 
@@ -1133,6 +1203,8 @@ async function runOneTool(
       summary,
       truncated: result.truncated ?? false,
     });
+    // 工具产出的图：落成这张工具卡后面的 attachment 片段（见 appendImageAttachment）
+    appendImageAttachment(deps, ctx, result, toolArgs);
     /**
      * 这一步的登记就放在这里——"工具调用已经有结果"的那一刻，而且是它唯一的一处。
      *
@@ -1534,6 +1606,80 @@ function writtenFiles(toolName: string, result: ToolResult): Array<{ path: strin
     files.push({ path, bytes });
   }
   return files;
+}
+
+/** 一段 attachment 片段的内容（存成 JSON 字符串，渲染器按 kind 分别处理）。 */
+interface ImageAttachment {
+  kind: "image";
+  /** 内容寻址的本地 blob 路径（/v1/blobs/<sha256>） */
+  url: string;
+  /** 提示词前 60 字：图还在加载、或者读屏时要知道它画的是什么 */
+  alt?: string;
+  /** 工作区里的绝对路径（有就给，方便用户直接去拿文件） */
+  path?: string;
+}
+
+/**
+ * 工具结果里的图 → 一条 attachment 片段。
+ *
+ * 这是 attachment 的**唯一写入点**（片段契约见 packages/protocol 的 partKind）。
+ * 位置就是这里：这张工具卡刚刚结束、片段顺序 = 渲染顺序，所以图紧跟在卡片后面。
+ *
+ * 判定只认结构化字段：结果内容能解析成 JSON、且 imageUrl 以 "/v1/blobs/" 开头。
+ * 解析失败、没有这个字段、或者给的是任意外链，就什么都**不加**——不猜"那个字段
+ * 大概是张图"，也不让工具结果决定界面去请求哪个远端地址。
+ */
+function appendImageAttachment(deps: RunTurnDeps, ctx: ToolCallContext, result: ToolResult, toolArgs: unknown): void {
+  const attachment = imageAttachmentOf(result, toolArgs);
+  if (attachment === null) return;
+  const part = deps.messages.appendPart({
+    messageId: ctx.messageId,
+    kind: "attachment",
+    content: JSON.stringify(attachment),
+  });
+  /**
+   * 还要发一条事件：attachment 没有专属事件，历史又只在重开会话/断线重连时才重拉，
+   * 只写库的话用户得切走再切回来才看得见图。delta 一次带完整内容（不是流式）。
+   */
+  deps.bus.emit({
+    type: "message.part.delta",
+    sessionId: ctx.sessionId,
+    messageId: ctx.messageId,
+    partId: part.id,
+    kind: "attachment",
+    delta: part.content,
+  });
+}
+
+/** 附件片段的内容。判不出就是 null（宁可少一张图，也不编一张不存在的图）。 */
+function imageAttachmentOf(result: ToolResult, toolArgs: unknown): ImageAttachment | null {
+  if (result.isError === true) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.content);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const fields = parsed as Record<string, unknown>;
+  const url = fields["imageUrl"];
+  if (typeof url !== "string" || !url.startsWith("/v1/blobs/")) return null;
+  const alt = promptOf(toolArgs);
+  const path = fields["path"];
+  return {
+    kind: "image",
+    url,
+    ...(alt === "" ? {} : { alt }),
+    ...(typeof path === "string" && path !== "" ? { path } : {}),
+  };
+}
+
+/** 生图工具的提示词（alt 的来源）。按码点取前 60 个，切在 emoji 中间不会留半个字。 */
+function promptOf(toolArgs: unknown): string {
+  if (typeof toolArgs !== "object" || toolArgs === null) return "";
+  const value = (toolArgs as Record<string, unknown>)["prompt"];
+  if (typeof value !== "string") return "";
+  return Array.from(value.trim()).slice(0, 60).join("");
 }
 
 /**

@@ -81,6 +81,13 @@ export const MessageCompleted = z.object({
       cachedTokens: z.number().int().nonnegative().optional(),
     })
     .nullable(),
+  /**
+   * 这条回复被模型的最大长度上限截断了（网关回 finish_reason=length）。
+   *
+   * 可选、缺省即 false：旧宿主不报这个字段，界面不能因为少一个字段就崩，
+   * 也不能把"没报"当成"正常结束"以外的东西——它只是多一行提示，不改变消息本身。
+   */
+  truncated: z.boolean().optional(),
 });
 
 /**

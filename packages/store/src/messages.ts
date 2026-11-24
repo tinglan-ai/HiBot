@@ -359,6 +359,17 @@ export function createMessagesRepo(db: Db) {
     },
 
     /**
+     * 改片段类型。
+     *
+     * 只给"工具轮里的旁白"用：同一轮里既有正文又有工具调用时，那段文字是过程不是回答，
+     * 落库时归到 reasoning（见 host 的 streamRound）。片段内容不动——它还是模型当初
+     * 吐出来的那几个字，只是展示位置从正文挪进「思考过程」。
+     */
+    setPartKind(partId: string, kind: PartKind): void {
+      runStatement(db, "UPDATE message_parts SET kind = ? WHERE id = ?", kind, partId);
+    },
+
+    /**
      * 会话历史（含片段），按 seq 正序。
      *
      * beforeSeq 是"只看到这一条为止"的截断点（**含这一条**）。两个调用方都要它：

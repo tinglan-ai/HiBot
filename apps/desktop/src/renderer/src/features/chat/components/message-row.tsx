@@ -340,6 +340,17 @@ export function MessageRow({
           </button>
         ) : null}
 
+        {/*
+          被最大长度掐断：灰字一行，不是错误条——这不是故障，只是它还没写完。
+          role="status" 让读屏在这行出现时念一遍（polite），否则视障用户看到的
+          仍然是一条"正常结束"的回复，和这次要修的毛病一模一样。
+        */}
+        {message.truncated === true ? (
+          <p className="msg__truncated" data-testid="msg-truncated" role="status">
+            这条回复被模型的最大长度截断了，可以让它接着写。
+          </p>
+        ) : null}
+
         {/* 流式光标：回合结束就消失，E2E 靠 .caret 归零判断"回完了" */}
         {streaming ? <span className="caret" aria-hidden="true" /> : null}
       </div>

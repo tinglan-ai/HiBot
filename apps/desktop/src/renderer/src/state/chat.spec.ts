@@ -549,6 +549,43 @@ describe("待发消息（排队中的话）", () => {
   });
 });
 
+describe("宿主的定稿结论", () => {
+  it("message.part.completed 改片段类型：工具轮里的旁白从正文挪进思考过程", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: created("m40", "assistant") });
+    state = chatReducer(state, {
+      type: "event",
+      event: ev("message.part.delta", {
+        sessionId: "s1",
+        messageId: "m40",
+        partId: "p40",
+        kind: "text",
+        delta: "I'll read the file first.",
+      }),
+    });
+    // 流式时只能按 text 发出去：那会儿还不知道模型要调工具
+    expect(messageText(state.messages[0]!)).toBe("I'll read the file first.");
+
+    state = chatReducer(state, {
+      type: "event",
+      event: ev("message.part.completed", { sessionId: "s1", messageId: "m40", partId: "p40", kind: "reasoning" }),
+    });
+    // 定稿成 reasoning：正文干净，那句话进「思考过程」
+    expect(messageText(state.messages[0]!)).toBe("");
+    expect(state.messages[0]?.parts[0]?.kind).toBe("reasoning");
+  });
+
+  it("message.completed 的 truncated 只标那一条", () => {
+    let state = chatReducer(initialChatState, { type: "event", event: created("m41", "assistant") });
+    state = chatReducer(state, { type: "event", event: created("m42", "assistant") });
+    state = chatReducer(state, {
+      type: "event",
+      event: ev("message.completed", { sessionId: "s1", messageId: "m41", usage: null, truncated: true }),
+    });
+    expect(state.messages.find((m) => m.id === "m41")?.truncated).toBe(true);
+    expect(state.messages.find((m) => m.id === "m42")?.truncated).toBeUndefined();
+  });
+});
+
 /** 2026-01-02 09:05 本地时间：气泡上的时间是"几点说的"，按本地时钟显示 */
 const QUEUED_AT = new Date(2026, 0, 2, 9, 5).getTime();
 
