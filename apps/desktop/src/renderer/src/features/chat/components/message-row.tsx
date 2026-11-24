@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
 import { Markdown } from "../../../components/markdown.js";
-import { type MessageView } from "../../../lib/client.js";
+import { blobUrl, type MessageView, type PartView } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
 import { delegationAriaLabel, delegationLabel } from "../../../lib/delegation-label.js";
 import {
   messageReasoning,
   messageText,
+  parseImageAttachment,
   parseToolCard,
   PENDING_STATUS_LABEL,
+  type ImageAttachment,
   type PendingMessage,
 } from "../../../state/chat.js";
 import { BotAvatar } from "../../bots/components/bot-avatar.js";
@@ -100,6 +102,81 @@ function takeCodePoints(text: string, max: number): { value: string; used: numbe
   const points = Array.from(text);
   if (points.length <= max) return { value: text, used: points.length, cut: false };
   return { value: points.slice(0, max).join(""), used: max, cut: true };
+}
+
+/**
+ * 一张 Bot 生成的图，带「复制路径」。
+ *
+ * 复制状态只活在这一张图上：一条回复里可能有好几张图，各自点各自的效果才对
+ * （提到 MessageRow 上就只有一粒状态，点第二张会让第一张也显示"已复制"）。
+ *
+ * 不新做浮层：图下面一行小字就是全部交互，点图不开大图（聊天窗口滚动里的
+ * 浮层要处理焦点陷阱、Esc、点外部关闭，为一个"看看大图"不值当）。
+ */
+function AttachmentImage({ image }: { image: ImageAttachment }): React.JSX.Element {
+  const [copyFeedback, setCopyFeedback] = useState<{ ok: boolean } | null>(null);
+  const path = image.path;
+
+  useEffect(() => {
+    if (copyFeedback === null) return;
+    const timer = setTimeout(() => setCopyFeedback(null), COPY_FEEDBACK_MS);
+    return () => clearTimeout(timer);
+  }, [copyFeedback]);
+
+  const copyPath = async (fullPath: string): Promise<void> => {
+    setCopyFeedback({ ok: await copyText(fullPath) });
+  };
+
+  return (
+    <figure className="msg__attachment" data-testid="msg-attachment">
+      {/*
+        alt 用宿主给的提示词（模型当时写的那句），比"图片"有用得多；
+        给不出来时才退回一句固定说明——alt 空着读屏会直接跳过这张图。
+        loading="lazy"：长会话里滚上来的历史图不该在首屏一起下载。
+      */}
+      <img
+        className="msg__attachment-image"
+        src={blobUrl(image.url)}
+        alt={image.alt ?? "Bot 生成的图片"}
+        loading="lazy"
+      />
+      {/*
+        只有知道文件在哪儿时才给动作：宿主没给 path 时先复制一个"猜出来的路径"
+        等于骗用户去资源管理器里找一个不存在的地方。
+      */}
+      {path === null ? null : (
+        <figcaption className="msg__attachment-meta">
+          <button
+            type="button"
+            className="msg__attachment-action"
+            data-testid="msg-attachment-copy"
+            title={path}
+            onClick={() => void copyPath(path)}
+          >
+            {copyFeedback === null ? "复制路径" : copyFeedback.ok ? "已复制" : "复制失败"}
+          </button>
+        </figcaption>
+      )}
+    </figure>
+  );
+}
+
+/**
+ * 一个附件片段：认得出是图就画图，认不出就把原文摆出来。
+ *
+ * 退化发生在**片段**这一层：认不出的一张图只赔上它自己，整条消息照常显示。
+ * 反过来（整条消息渲染失败）会让一段几百字的回复因为末尾一张坏图而凭空消失。
+ */
+function AttachmentPart({ part }: { part: PartView }): React.JSX.Element {
+  const image = parseImageAttachment(part.content);
+  if (image === null) {
+    return (
+      <div className="msg__body msg__text" data-testid="msg-attachment-text">
+        {part.content}
+      </div>
+    );
+  }
+  return <AttachmentImage image={image} />;
 }
 
 export function MessageRow({
@@ -221,6 +298,11 @@ export function MessageRow({
   const body: React.JSX.Element[] = [];
   let rest = folded ? FOLD_KEEP_CHARS : Number.POSITIVE_INFINITY;
   for (const part of message.parts) {
+    // 附件排在折叠预算之前：折叠折的是"太长没读完的文字"，一张已经生成的图没有"只看一半"
+    if (part.kind === "attachment") {
+      body.push(<AttachmentPart key={part.id} part={part} />);
+      continue;
+    }
     if (rest <= 0) break;
     if (part.kind === "tool_call") {
       const card = parseToolCard(part.content);

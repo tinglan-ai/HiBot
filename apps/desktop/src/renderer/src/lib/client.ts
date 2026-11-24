@@ -242,6 +242,10 @@ export interface HibotClient {
   testProvider(providerId: string | null): Promise<ModelTestResult>;
   /** 某个网关能看到的模型清单。refresh = true 绕过宿主缓存（用户点「刷新」） */
   listProviderModels(providerId: string, refresh?: boolean): Promise<ProviderModels>;
+  /** 生图网关配置。与对话网关分开的一份，密钥同样只有尾号 */
+  getImageSettings(): Promise<ImageSettings>;
+  /** 保存后返回最新配置；apiKey 省略 = 沿用已存的密钥 */
+  saveImageSettings(input: SaveImageSettingsInput): Promise<ImageSettings>;
   /**
    * 订阅事件流；返回取消函数。
    *
@@ -256,6 +260,35 @@ export interface HibotClient {
     onError: (message: string) => void,
     onOpen?: (info: { restarted: boolean }) => void,
   ): () => void;
+}
+
+/**
+ * 生图网关配置（GET / PUT /v1/settings/image）。
+ *
+ * 与对话网关是**两份配置**：地址/模型/尺寸各一套，生图填错了不影响聊天，反过来也一样。
+ * 密钥同样只有尾号回来，明文不出宿主进程。
+ *
+ * TODO(lead 合并)：后端把这两个类型加进 @hibot/protocol 之后换过去——这里先按接口契约
+ * 写一份最小的，免得渲染器为了一个类型等一轮合并（两套形状是否一致，合并时对一次）。
+ */
+export type ImageSize = "1k" | "2k" | "4k";
+
+export interface ImageSettings {
+  /** 地址、模型、尺寸、密钥齐全且密钥解得开才算配置完成 */
+  configured: boolean;
+  baseURL: string;
+  model: string;
+  size: ImageSize;
+  /** 明文密钥的后 4 位；未配置时为 null */
+  keyTail: string | null;
+}
+
+export interface SaveImageSettingsInput {
+  baseURL: string;
+  model: string;
+  size: ImageSize;
+  /** 不传 = 不改密钥。传了就覆盖（旧密文会被删除） */
+  apiKey?: string;
 }
 
 export interface PartView {
@@ -382,6 +415,17 @@ export function currentClient(): HibotClient | null {
  */
 export function avatarUrl(id: string, size: AvatarSize): string {
   return `${window.hibot.origin}/v1/avatars/${encodeURIComponent(id)}?size=${size}`;
+}
+
+/**
+ * Bot 生成的图片地址。
+ *
+ * 片段里给的 url 是**相对宿主**的路径（/v1/blobs/<sha256>），渲染器里拿到的是
+ * "http://127.0.0.1:<port>" 这个 origin。与 avatarUrl 同一个取法：读 preload 注入的
+ * window.hibot，不在调用点多传一层 origin（多传一层就多一次传错的机会）。
+ */
+export function blobUrl(path: string): string {
+  return `${window.hibot.origin}${path}`;
 }
 
 /**
@@ -785,6 +829,12 @@ export function createClient(origin: string, token: string): HibotClient {
     json<ProviderModels>(
       `/v1/settings/providers/${encodeURIComponent(providerId)}/models${refresh ? "?refresh=1" : ""}`,
     ),
+
+    // 生图：另一份网关配置，与上面这些对话网关互不影响
+    getImageSettings: () => json<ImageSettings>("/v1/settings/image"),
+
+    saveImageSettings: (input) =>
+      json<ImageSettings>("/v1/settings/image", { method: "PUT", body: JSON.stringify(input) }),
 
     saveModelSettings: (input) =>
       json<ModelSettings>("/v1/settings/model", { method: "PUT", body: JSON.stringify(input) }),
