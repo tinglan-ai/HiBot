@@ -113,6 +113,15 @@ const REQUIRE_ALWAYS = new Set(["delete_path"]);
 const CONTROL_TOOLS = new Set(["invoke_ui_element", "set_ui_value"]);
 
 /**
+ * 生图：**每一张都要人点头，而且不提供"记住"**。
+ *
+ * 理由就一个字：钱。和其他工具不同，它没有必要"做对"才花钱——参数再正确，
+ * 点一次就是真扣一次款；而"记住"会让用户为一次点头付出无限次扣款的代价。
+ * 档位也不放宽：只读档连 fs.write/net.outbound 都没有，decide 会在能力位那一关直接拒。
+ */
+const COST_TOOL = "generate_image";
+
+/**
  * 一点就不可撤销的控件名（ADR-0009 §安全边界第 1 条）。
  *
  * ADR 原文写的是"点击位置落在『删除/确认支付』等文本附近 40px 内 → 强制二次确认"——
@@ -364,6 +373,18 @@ export function decide(input: DecideInput): Decision {
         : `要${label}「${win ?? "这个窗口"}」`,
       ruleId: closing ? "tool.window_close" : "tool.window_control",
       grantScope: closing ? null : "exact_args",
+    };
+  }
+
+  if (tool.name === COST_TOOL) {
+    // 理由里写清是哪一档：用户要知道自己这一下点的是最大那张还是默认那张
+    const size = stringArg(args, "size") ?? "1k";
+    const label = size === "2k" ? "2K" : size === "4k" ? "4K" : "1K";
+    candidate ??= {
+      verdict: "ask",
+      reason: `要生成一张图（${label}），每次都会真的花钱`,
+      ruleId: "tool.generate_image",
+      grantScope: null,
     };
   }
 

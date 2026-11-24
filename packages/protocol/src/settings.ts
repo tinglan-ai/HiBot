@@ -67,6 +67,60 @@ export const SaveProviderInput = z.object({
 });
 export type SaveProviderInput = z.infer<typeof SaveProviderInput>;
 
+/**
+ * 生图尺寸档。
+ *
+ * 只给三档、不给像素值：网关收的是 "1024x1024" 这种串，而用户想的是"要多大"。
+ * 换算在宿主做（image-provider.ts），界面与协议只用这三档。
+ */
+export const IMAGE_SIZES = ["1k", "2k", "4k"] as const;
+export type ImageSize = (typeof IMAGE_SIZES)[number];
+
+/**
+ * 生图配置（设置 → 生图）。
+ *
+ * 和对话网关**分开存**（<dataDir>/image.json）：生图是另一个网关，它没有
+ * chat/completions，而对话网关没有 images/generations——把两者混在一份配置里，
+ * 用户改坏一处会同时废掉聊天和画图。
+ *
+ * 同样只有 keyTail：明文密钥一步都不出宿主进程（《10-工程/05》§3）。
+ */
+export const ImageSettings = z.object({
+  /** 地址、模型、密钥三者齐全且密钥解得开才算配置完成 */
+  configured: z.boolean(),
+  baseURL: z.string(),
+  model: z.string(),
+  size: z.enum(IMAGE_SIZES),
+  /** 明文密钥的后 4 位；未配置时为 null */
+  keyTail: z.string().nullable(),
+});
+export type ImageSettings = z.infer<typeof ImageSettings>;
+
+export const SaveImageSettingsInput = z.object({
+  /**
+   * 和网关配置用同一条地址规则：只认 http/https。
+   *
+   * "能不能真解析成 URL"由宿主再判一次（protocol 这一层没有 URL 全局——它要给渲染器用，
+   * 不许拉 dom/node 的类型进来）。两道检查各自有各自的理由，不是重复。
+   */
+  baseURL: httpUrl,
+  model: z.string().min(1).max(200),
+  size: z.enum(IMAGE_SIZES),
+  /**
+   * 不传 = 不改密钥。传了就覆盖（旧密文文件会被删除）。
+   *
+   * 空串与纯空白都算**非法**（400），不当成"不改"：这一版没有"删掉密钥"的入口，
+   * 把"清空输入框"当成 no-op，用户会以为自己已经清掉了，而旧 Key 其实还在用。
+   */
+  apiKey: z
+    .string()
+    .min(1)
+    .max(4000)
+    .refine((v) => v.trim() !== "", { message: "API Key 不能只有空格" })
+    .optional(),
+});
+export type SaveImageSettingsInput = z.infer<typeof SaveImageSettingsInput>;
+
 /** 设置页的网关列表：条目已脱敏，且逐条标好了是不是默认。 */
 export const ProviderList = z.object({
   providers: z.array(ProviderSettings),

@@ -49,10 +49,10 @@ describe("鉴权", () => {
    * `PUT /v1/budget`（改花钱上限）。
    *
    * 所以这里不枚举具体路径，而是**从 app.routes 里把所有 /v1 路由取出来**逐个打一遍：
-   * 以后谁再往中间件上面挂路由，这条会立刻红。健康检查与头像读取是两个已知豁免，
-   * 显式列出来而不是"跳过所有 GET"，免得将来多一条豁免没人发现。
+   * 以后谁再往中间件上面挂路由，这条会立刻红。健康检查、头像读取、生图结果读取是
+   * 三个已知豁免，显式列出来而不是"跳过所有 GET"，免得将来多一条豁免没人发现。
    */
-  it("无令牌访问任意 /v1 路由一律 401（健康检查与头像读除外）", async () => {
+  it("无令牌访问任意 /v1 路由一律 401（健康检查、头像与生图结果读除外）", async () => {
     const { app } = makeHost();
     const exempt = ["/v1/health"];
     const routes = app.routes
@@ -66,10 +66,22 @@ describe("鉴权", () => {
     for (const route of routes) {
       if (exempt.includes(route.path)) continue;
       if (route.path.startsWith("/v1/avatars/")) continue;
+      // 生图结果：<img src> 带不了令牌，和头像同一个理由（见下面那条单独的用例）
+      if (route.path.startsWith("/v1/blobs/")) continue;
       const res = await app.request(route.path, { method: route.method });
       if (res.status !== 401) leaked.push(`${route.method} ${route.path} → ${res.status}`);
     }
     expect(leaked, "这些路由在鉴权中间件之前注册了（无令牌可访问）").toEqual([]);
+  });
+
+  /**
+   * 免鉴权的那条必须回 404，不能回 401：`<img src="/v1/blobs/xxx">` 是浏览器自己发的请求，
+   * 带不了令牌——401 会让界面上所有生图变成一个破图标。
+   */
+  it("生图结果读免鉴权：未知 id 是 404，不是 401", async () => {
+    const { app } = makeHost();
+    const res = await app.request("/v1/blobs/x");
+    expect(res.status).toBe(404);
   });
 });
 

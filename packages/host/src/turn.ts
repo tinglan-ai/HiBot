@@ -11,6 +11,7 @@ import {
   selectToolsFor,
   tierRank,
   toOpenAiTools,
+  type ImageGenerator,
   type JobService,
   type MemoryHandle,
   type PermissionTier,
@@ -137,6 +138,8 @@ export interface RunTurnDeps {
    * 不传 = 没有记忆服务，记忆工具会明说"宿主没提供"，不假装写成功。
    */
   memory?: (agentId: string | null) => MemoryHandle | null;
+  /** 生图（另一个网关）。不传 = 生图工具报"宿主没提供"，不会假装画了一张 */
+  images?: ImageGenerator;
   /**
    * 公司策略（M4）。给的是"现读一次"的函数而不是快照：
    * 唯一要求是"策略变更 1 分钟内生效"，现读天然满足，也不用管失效。
@@ -1384,6 +1387,7 @@ async function runOneTool(
       jobs: deps.jobs,
       outsideApproved,
       ...(memoryHandle === null ? {} : { memory: memoryHandle }),
+      ...(deps.images === undefined ? {} : { images: deps.images }),
     });
     const createdTaskId = recordBackgroundTask(deps, ctx, tool.name, parsed.data, result);
     if (createdTaskId !== null) ctx.onTaskCreated(createdTaskId);

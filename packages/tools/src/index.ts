@@ -14,6 +14,7 @@ export { invokeUiElementTool, setUiValueTool, CONTROL_TOOLS } from "./builtin-co
 export { sendHotkeyTool, windowControlTool, HOTKEY_TOOLS } from "./builtin-hotkey.js";
 export { rememberTool, recallMemoryTool, forgetTool, MEMORY_TOOLS } from "./builtin-memory.js";
 export { requestToolsTool, REQUEST_TOOLS_NAME } from "./builtin-request.js";
+export { generateImageTool, IMAGE_TOOLS } from "./builtin-image.js";
 export {
   writeFileTool,
   editFileTool,

@@ -37,6 +37,7 @@ import { createEventBus } from "./events.js";
 import { createSummaryMockProvider } from "./group-summary.js";
 import { createLogger, type Logger } from "./logger.js";
 import { createModelCatalog } from "./model-catalog.js";
+import { createImageProvider } from "./image-provider.js";
 import { createModelRuntime } from "./model-runtime.js";
 import { createMemorySecretBox, createSecretStore, type SecretBox } from "./secrets.js";
 import { recordSettledJob } from "./tasks.js";
@@ -50,6 +51,9 @@ export type { ModelRuntime } from "./model-runtime.js";
 export { buildApp } from "./app.js";
 export { runTurn } from "./turn.js";
 export { AvatarValidationError, createAvatarStore, type AvatarStore } from "./avatars.js";
+export { createBlobStore, type BlobStore } from "./blobs.js";
+export { ImageGenError, createImageProvider, type ImageProvider } from "./image-provider.js";
+export { EMPTY_IMAGE_CONFIG, readImageConfig, writeImageConfig, type ImageConfig } from "./image-config.js";
 
 export interface HostHandle {
   readonly origin: string;
@@ -292,6 +296,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   });
   // 头像 blob 跟数据目录走：内容寻址，备份时整目录拷贝即可
   const avatars = createAvatarStore(join(dataDir, "blobs"));
+  // 生图走另一个网关（它没有 chat/completions）。密钥仍在同一个 SecretStore 里
+  const image = createImageProvider({ dataDir, secrets });
   /**
    * 长期记忆（《10-架构/03》§5）：一个 Bot 一个 Markdown 文件，跟数据目录走。
    *
@@ -316,6 +322,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     agents,
     personaVersions,
     avatars,
+    image,
     memory,
     messages,
     approvals,
