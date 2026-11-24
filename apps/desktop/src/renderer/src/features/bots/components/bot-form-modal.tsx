@@ -11,7 +11,6 @@ import {
   type BotFormValues,
   type BotTier,
   DEFAULT_BOT_TIER,
-  PERSONA_TEMPLATES,
   personaSummary,
   validateBotForm,
 } from "../../../lib/agents.js";
@@ -21,8 +20,10 @@ import { errorText } from "../../../lib/error.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { ErrorState } from "../../../components/feedback.js";
 import { AvatarPicker } from "../avatar/avatar-picker.js";
+import { PRESET_PERSONAS, type BotPreset } from "../presets.js";
 import { ModelNameField } from "../../settings/components/model-name-field.js";
 import { PersonaEditor } from "./persona-editor.js";
+import { PresetStrip } from "./preset-strip.js";
 
 /**
  * Bot 表单弹层的目标：新建，或者编辑某一个 Bot。
@@ -31,6 +32,9 @@ import { PersonaEditor } from "./persona-editor.js";
  * 但提交的接口和标题不同，混成一个可空 Agent 会让每处调用点自己猜现在是什么模式。
  */
 export type BotFormTarget = { mode: "create" } | { mode: "edit"; agent: AgentSummary };
+
+/** 点模板之前草稿里是什么。只这三项会被模板改掉，撤销也就只还原这三项 */
+type PresetSnapshot = { name: string; persona: string; avatar: string | null };
 
 /**
  * 档位强弱直接按 BOT_TIER_OPTIONS 的顺序（只读 → 工作区 → 完全）。
@@ -97,6 +101,12 @@ export function BotFormModal({
   const [avatar, setAvatar] = useState<string | null>(initialAvatar);
   // 一打开就满屏红字太凶：动过手才显示校验
   const [dirty, setDirty] = useState(false);
+  /**
+   * 刚点过模板的那句提示，和"填之前是什么"。
+   *
+   * undo 为 null = 点之前名字和人格都是空的：没有可还原的内容，就别摆一个点了没反应的按钮。
+   */
+  const [presetNote, setPresetNote] = useState<{ text: string; undo: PresetSnapshot | null } | null>(null);
   const [status, setStatus] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
   const [busy, setBusy] = useState(false);
   // 关弹层前要确认的两种"会丢东西"：放弃草稿、被恢复覆盖
@@ -135,6 +145,41 @@ export function BotFormModal({
     form.tier !== initialForm.tier ||
     providerId !== (editing?.providerId ?? null) ||
     modelOverride.trim() !== (editing?.model ?? "");
+
+  /**
+   * 点一个模板：名字、人格、头像一起进草稿，但不提交——点错了还能改，关掉也不会凭空多一只 Bot。
+   *
+   * 已经有内容时照样覆盖，并把旧值记下来给「撤销」。三种做法里只有这个不让人丢字：
+   * "只在空着时才填"在用户敲了半个名字时就成了点了没反应；"先问一句"在最顺手的一步上刹一脚。
+   */
+  function applyPreset(preset: BotPreset): void {
+    const previous: PresetSnapshot = { name: form.name, persona: form.persona, avatar };
+    const hadText = previous.name.trim() !== "" || previous.persona.trim() !== "";
+    setForm((f) => ({ ...f, name: preset.name, persona: preset.persona }));
+    setAvatar(`preset:${preset.avatar}`);
+    setDirty(true);
+    setPresetNote({ text: "已填入模板，可以直接改。", undo: hadText ? previous : null });
+  }
+
+  /** 撤销 = 把点模板之前那三项还回去。没记到旧值（本来就是空的）就什么都不做 */
+  function undoPreset(): void {
+    if (presetNote === null || presetNote.undo === null) return;
+    const previous = presetNote.undo;
+    setForm((f) => ({ ...f, name: previous.name, persona: previous.persona }));
+    setAvatar(previous.avatar);
+    setPresetNote({ text: "已还原点模板前的名字和人格。", undo: null });
+  }
+
+  /**
+   * 用户自己动手了就收回模板那条提示。
+   *
+   * 它是"刚填进去"的通知，不是常驻状态；更要紧的是：留着「撤销」，
+   * 用户点下去会连他填完模板后敲的字一起回滚，那才是真的丢字。
+   */
+  function touched(): void {
+    setDirty(true);
+    setPresetNote(null);
+  }
 
   /**
    * 关弹层前的闸门。
@@ -346,6 +391,36 @@ export function BotFormModal({
             : "改名、换头像、调档位，改完点保存。人格历史里能找回之前的设定。"}
         </p>
 
+        {/*
+          只有新建时给「从模板开始」：编辑时换人设等于把这位同事的经验清零，
+          那里留「人格模板」那一排（只换人格）就够了。
+        */}
+        {editing === null ? (
+          <PresetStrip
+            onPick={applyPreset}
+            status={
+              presetNote === null ? null : (
+                <div className="preset-strip__status">
+                  {/* role=status 只包这句话：「撤销」是按钮，塞进活区里读屏会把它当成一条通知念一半 */}
+                  <p className="preset-strip__note" role="status" data-testid="bot-preset-note">
+                    {presetNote.text}
+                  </p>
+                  {presetNote.undo === null ? null : (
+                    <button
+                      type="button"
+                      className="preset-strip__undo"
+                      onClick={undoPreset}
+                      data-testid="bot-preset-undo"
+                    >
+                      撤销
+                    </button>
+                  )}
+                </div>
+              )
+            }
+          />
+        ) : null}
+
         <section className="bot-form__section" aria-labelledby="bot-section-identity">
           <header className="bot-form__section-head">
             <h3 className="bot-form__section-title" id="bot-section-identity">身份</h3>
@@ -362,7 +437,7 @@ export function BotFormModal({
               placeholder="例如 小助、文案张、老周"
               value={form.name}
               onChange={(event) => {
-                setDirty(true);
+                touched();
                 setForm((f) => ({ ...f, name: event.target.value }));
               }}
               data-testid="bot-name"
@@ -377,11 +452,11 @@ export function BotFormModal({
               avatar={avatar}
               emoji={form.emoji}
               onAvatarChange={(next) => {
-                setDirty(true);
+                touched();
                 setAvatar(next);
               }}
               onEmojiChange={(emoji) => {
-                setDirty(true);
+                touched();
                 setForm((f) => ({ ...f, emoji }));
               }}
             />
@@ -396,25 +471,31 @@ export function BotFormModal({
           <div className="settings__field">
             {/* 人格已经不是单个 textarea 了（两个视图），label 用 span + 分组语义，不再 htmlFor */}
             <span className="settings__label">人格</span>
-            <div className="bot-templates">
-              {PERSONA_TEMPLATES.map((t) => (
-                <button
-                  key={t.label}
-                  type="button"
-                  className="btn btn--ghost btn--sm"
-                  // 模板只是起点：填进去之后还能接着改，所以直接覆盖 textarea 的值
-                  onClick={() => setForm((f) => ({ ...f, persona: t.text }))}
-                  data-testid="bot-template"
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
+            {/*
+              新建时的模板入口是上面那条「从模板开始」（名字 + 人格 + 头像一起填），
+              这里只留给编辑：改一位已有同事的说话方式时，不该连它的名字一起换掉。
+            */}
+            {editing === null ? null : (
+              <div className="bot-templates">
+                {PRESET_PERSONAS.map((t) => (
+                  <button
+                    key={t.label}
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    // 模板只是起点：填进去之后还能接着改，所以直接覆盖 textarea 的值
+                    onClick={() => setForm((f) => ({ ...f, persona: t.text }))}
+                    data-testid="bot-template"
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <PersonaEditor
               value={form.persona}
               baseline={initialForm.persona}
               onChange={(next) => {
-                setDirty(true);
+                touched();
                 setForm((f) => ({ ...f, persona: next }));
               }}
               // 说话式只出草稿：改写结果回到 form.persona，用户点保存才真正落库
