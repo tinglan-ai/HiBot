@@ -3,8 +3,9 @@ import type { AgentSummary, SessionSummary } from "@hibot/protocol";
 import { type HibotClient } from "../../lib/client.js";
 import { errorText } from "../../lib/error.js";
 import { keyLabel, validateModelForm } from "../../lib/settings.js";
-import { PERSONA_TEMPLATES, validateBotForm } from "../../lib/agents.js";
+import { validateBotForm } from "../../lib/agents.js";
 import { AVATAR_PRESETS } from "../bots/avatar/presets.js";
+import { PRESET_PERSONAS } from "../bots/presets.js";
 import { BotAvatar } from "../bots/components/bot-avatar.js";
 import { ModelNameField } from "../settings/components/model-name-field.js";
 import { DelayedSkeleton, ErrorState } from "../../components/feedback.js";
@@ -559,7 +560,7 @@ export function OnboardingWizard({
               <div className="settings__field">
                 <span className="settings__label">人格</span>
                 <div className="bot-templates">
-                  {PERSONA_TEMPLATES.map((template) => (
+                  {PRESET_PERSONAS.map((template) => (
                     <button
                       key={template.label}
                       type="button"

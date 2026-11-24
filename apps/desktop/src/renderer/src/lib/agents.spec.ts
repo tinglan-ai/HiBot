@@ -3,7 +3,6 @@ import {
   BOT_EMOJIS,
   BOT_TIER_OPTIONS,
   DEFAULT_BOT_TIER,
-  PERSONA_TEMPLATES,
   personaSummary,
   validateBotForm,
   type BotFormValues,
@@ -97,12 +96,4 @@ describe("人格历史摘要", () => {
   });
 });
 
-describe("人格模板", () => {
-  it("四个模板，文字都在 60–120 字之间", () => {
-    expect(PERSONA_TEMPLATES).toHaveLength(4);
-    for (const t of PERSONA_TEMPLATES) {
-      expect(t.text.length).toBeGreaterThanOrEqual(60);
-      expect(t.text.length).toBeLessThanOrEqual(120);
-    }
-  });
-});
+// 人格模板的断言搬去 features/bots/presets.spec.ts：模板数据现在只有那一份，校验跟着它走。
