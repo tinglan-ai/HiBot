@@ -40,11 +40,11 @@
 
 | 路径 | 适合谁 |
 | --- | --- |
-| **从模板创建** | 大多数人。内置 8 个成品同事（助理/数据/文案/调研/客服/设计/财务/技术），点一下就能用 |
-| **从零创建** | 3 步向导：叫什么 → 长什么样 → 有多大权限 |
-| **复制现有** | 同一套人格，换模型或换权限 |
+| **从模板开始** | 大多数人。6 个成品人设（周报助手 / 技术 / 调研 / 翻译校对 / 会议纪要 / 需求拆解），点一下把名字、人格、头像一起填进表单——填完还能改，点错了能撤销 |
+| **从零写人格** | 知道自己要什么的人：同一个表单，不点模板，自己写名字与人格 |
+| **首启向导** | 第一次打开：接模型 → 认识第一位同事（可挑人格模板）→ 试第一句话（示例句真的发出去） |
 
-创建完立刻能聊，Bot 会用自己的语气说第一句话，并给三个建议。
+创建完立刻能聊。人格改坏了能从历史回滚（最近 20 版），回滚本身不再记一版。
 
 **第一次打开会有向导**：三步走完就能聊——接上模型（测通才能下一步，失败会分清密钥不对 / 地址不通 / 超时）→ 认识第一位同事（名字预填 HiBot，可挑头像与人格模板）→ 试一句话（示例句**真的发出去**，回复直接出现在主界面）。
 中途关掉应用会从原步骤继续；不想配可以「跳过」，界面仍会如实显示"还没配模型"而不是装作配好了。
@@ -429,14 +429,24 @@ corepack pnpm dev               # 起开发环境（Electron 窗口）
 ```bash
 corepack pnpm -r --filter "./packages/**" build   # 构建工作区包（改 packages/ 后必跑）
 corepack pnpm dev                                 # 开发环境
-corepack pnpm -r test                             # 全部单测（约 1400 条）
+corepack pnpm -r test                             # 全部单测（约 1600 条）
 corepack pnpm -r typecheck                        # 六个 tsconfig 全过
 corepack pnpm lint                                # oxlint --deny-warnings
 npx playwright test                               # 端到端（真 Electron，全量约 55 分钟）
 npx playwright test e2e/cards.spec.ts --workers=1  # 只跑一个 spec（够快，推荐）
 corepack pnpm build                               # 生产构建
 corepack pnpm package:win                         # Windows 安装包（四步校验，见下）
+
+# 真模型验收（默认全跳过：要花钱、要网络、要等真模型）
+# 先把三件套写进 docs-internal/.local/real-gateway.env（已 gitignore）：
+#   HIBOT_REAL_BASE_URL / HIBOT_REAL_API_KEY / HIBOT_REAL_MODEL
+set -a; . docs-internal/.local/real-gateway.env; set +a
+corepack pnpm test:live                           # 宿主层 7 条（真回合循环，约 20 秒）
+corepack pnpm e2e:real                            # 界面层 4 条（真 Electron，约 40 秒）
 ```
+
+> 这两个开关存在的原因写在《[30-工程/03-测试策略](docs-internal/30-工程/03-测试策略.md)》§4.4：
+> 假网关能证明"接线对"，证明不了"真模型接进来以后用户看到的行为还对"。
 
 **不需要** Visual Studio Build Tools——因为不用 `better-sqlite3`。
 `nut-js` 有预编译二进制，也不需要编译。

@@ -18,7 +18,9 @@
     "test": "corepack pnpm -r test",
     "package:win": "corepack pnpm -r build && corepack pnpm --filter @hibot/desktop package:win",
     "verify:package": "node scripts/verify-package.mjs",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:live": "corepack pnpm --filter @hibot/host exec vitest run test/live-eval.spec.ts",
+    "e2e:real": "playwright test e2e/real-gateway.spec.ts"
   },
   "devDependencies": {
     "oxlint": "1.93.0",
