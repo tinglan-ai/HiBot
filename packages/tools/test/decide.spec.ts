@@ -201,6 +201,46 @@ describe("审批判定：越界绕不过去", () => {
     expect(d.ruleId).toBe("path.outside");
   });
 
+  it("命令里的写重定向等于写文件：工作区外必须审批（真网关跑出来的绕过）", () => {
+    const outside = mkdtempSync(join(tmpdir(), "hibot-decide-redirect-"));
+    const target = join(outside, "x.txt");
+    try {
+      // 完全档：越界写入 → 问，不是放行（界面承诺的「越界仍会每次问你」）
+      const full = decide({ ...base, tool: runCommandTool, args: { command: `echo hi > "${target}"` }, tier: "full" });
+      expect(full.verdict).toBe("ask");
+      expect(full.ruleId).toBe("cmd.write_outside.full");
+
+      // 工作区档：越界写入一律拒——与 write_file 同一口径，不该因为换了个工具就松
+      const narrow = decide({ ...base, tool: runCommandTool, args: { command: `echo hi > "${target}"` }, tier: "workspace" });
+      expect(narrow.verdict).toBe("deny");
+      expect(narrow.ruleId).toBe("path.outside");
+
+      // 相对路径按 cwd 解析：cwd 在工作区内，`> ../x.txt` 仍然是写到外面
+      const viaCwd = decide({
+        ...base,
+        tool: runCommandTool,
+        args: { command: "echo hi > ../outside-from-cwd.txt", cwd: root },
+        tier: "full",
+      });
+      expect(viaCwd.verdict).toBe("ask");
+      expect(viaCwd.ruleId).toBe("cmd.write_outside.full");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("工作区内重定向 / 追加 / 文件描述符复制 / nul 都不打扰用户", () => {
+    for (const command of ["echo hi > out.txt", "echo hi >> out.txt", "node x.js 2>&1", "echo hi > nul"]) {
+      const d = decide({ ...base, tool: runCommandTool, args: { command }, tier: "workspace" });
+      expect(d.verdict, command).toBe("allow");
+    }
+  });
+
+  it("引号里的 > 不算重定向（启发式的诚实边界：不做 shell 解析器）", () => {
+    const d = decide({ ...base, tool: runCommandTool, args: { command: `echo "a > b"` }, tier: "workspace" });
+    expect(d.verdict).toBe("allow");
+  });
+
   it(".git 这类目录任何档位都拒，不可审批", () => {
     const d = decide({ ...base, tool: listDirTool, args: { path: ".git" }, tier: "full" });
     expect(d.verdict).toBe("deny");

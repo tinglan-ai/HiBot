@@ -161,6 +161,61 @@ function pathArgs(args: unknown): string[] {
 }
 
 /**
+ * 命令里的**写重定向目标**（`>` / `>>`）。
+ *
+ * 为什么非要有这一条：`pathArgs` 只看 `path` / `cwd` 两个字段，所以
+ * `echo hello > D:/别处/x.txt` 在「完全」档下会被直接放行——而用户在界面上读到的
+ * 承诺是「越界仍会每次问你」。这不是理论问题：真网关跑 live eval 时，模型在需要
+ * 写工作区外文件的那一轮**自己改用了 shell 重定向**，审批卡一次都没弹，文件真的写出来了。
+ *
+ * 它和 `RECURSIVE_DELETE` 是同一档诚实度的**启发式**，不是 shell 解析器：
+ * 引号里的 `>`、变量拼出来的路径、`powershell -c "..."` 里的重定向都看不到。
+ * 真正的边界仍靠档位与系统权限；这里只负责让最常见的那种写法至少问一次。
+ */
+function writeRedirectionTargets(command: string): string[] {
+  const out: string[] = [];
+  let quote: '"' | "'" | null = null;
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch !== ">") continue;
+
+    // 2>&1 / >&2 是文件描述符复制，不是写文件
+    const next = command[i + 1] ?? "";
+    if (next === "&") continue;
+    // >>（追加）与 > 一视同仁；跳过连续的 >
+    let cursor = i + 1;
+    while (command[cursor] === ">") cursor += 1;
+    while (command[cursor] === " ") cursor += 1;
+
+    // 目标可以带引号（"D:/a b.txt"），也可以裸写
+    const quoteChar = command[cursor];
+    if (quoteChar === '"' || quoteChar === "'") {
+      const end = command.indexOf(quoteChar, cursor + 1);
+      if (end > cursor) out.push(command.slice(cursor + 1, end));
+      i = end > cursor ? end : i;
+      continue;
+    }
+
+    let end = cursor;
+    while (end < command.length && !/[\s|&;()<>]/.test(command[end] ?? "")) end += 1;
+    const target = command.slice(cursor, end);
+    // nul / /dev/null 是黑洞，不是路径；空串与只含 > 的写法也 skip
+    if (target !== "" && !/^(?:nul|NUL|\/dev\/null)$/.test(target)) out.push(target);
+    i = end - 1;
+  }
+  return out;
+}
+
+/**
  * 审批判定：给定工具、参数、档位、工作区，输出 allow / ask / deny。
  * **全程确定性，不调模型**——同一条命令今天问明天也问，行为可复现、可测。
  */
@@ -220,6 +275,18 @@ export function decide(input: DecideInput): Decision {
           break;
         }
       }
+    }
+
+    // ③b 写重定向的目标：与 path 参数同等对待（相对路径按 cwd 解析，没有 cwd 才按工作区）
+    const cwd = stringArg(args, "cwd");
+    const base = cwd === null ? workspaceRoot : resolveInWorkspace(workspaceRoot, cwd);
+    for (const rawTarget of writeRedirectionTargets(cmd)) {
+      const abs = resolveInWorkspace(base, rawTarget);
+      if (hitsDenyDir(abs)) return deny(`这个目录不允许访问：${abs}`, "path.deny_dir");
+      if (isInside(workspaceRoot, abs)) continue;
+      if (isSystemDir(abs)) return deny(`系统目录不允许访问：${abs}`, "path.system");
+      if (tier !== "full") return deny(`路径越出工作区，需要「完全」档：${abs}`, "path.outside");
+      candidate ??= ask(`这条命令要往工作区外写文件：${abs}`, "cmd.write_outside.full");
     }
   }
 

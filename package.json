@@ -10,13 +10,13 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "dev": "pnpm -r --filter \"./packages/**\" build && pnpm --filter @hibot/desktop dev",
-    "dev:host": "pnpm --filter @hibot/host build && node packages/host/dist/cli.mjs",
-    "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
+    "dev": "corepack pnpm -r --filter \"./packages/**\" build && corepack pnpm --filter @hibot/desktop dev",
+    "dev:host": "corepack pnpm --filter @hibot/host build && node packages/host/dist/cli.mjs",
+    "build": "corepack pnpm -r build",
+    "typecheck": "corepack pnpm -r typecheck",
     "lint": "oxlint --deny-warnings .",
-    "test": "pnpm -r test",
-    "package:win": "pnpm -r build && pnpm --filter @hibot/desktop package:win",
+    "test": "corepack pnpm -r test",
+    "package:win": "corepack pnpm -r build && corepack pnpm --filter @hibot/desktop package:win",
     "verify:package": "node scripts/verify-package.mjs",
     "test:e2e": "playwright test"
   },
