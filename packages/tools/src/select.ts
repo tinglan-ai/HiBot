@@ -46,6 +46,20 @@ const SCREEN_INTENT =
 const MEMORY_INTENT =
   /记住|记为|记一下|记下来|记忆|还记得|你记得|忘掉|忘了那条|删掉那条|以后都|从现在起|\b(?:remember|memorize|recall|forget)\b/iu;
 
+/**
+ * 生图意图：用户说"画一张…""配个图""做个海报"的时候。
+ *
+ * 为什么不塞进常驻工具集：generate_image **每次调用都花钱**。常驻意味着模型在
+ * 任何一轮都可能顺手画一张——用户只是问"这个按钮长什么样"，账上就多几毛钱。
+ * 所以它只在这一轮的话里真的出现生图词时才投喂。
+ *
+ * 中文侧收的是只有生图才会出现的词（画、图片、海报、配图、生图、头像、壁纸、封面）；
+ * 单字"画"会误命中"动画/漫画/笔画"，但那些语境下多给一个工具只花几百 token，
+ * 而漏给一个"画个logo"代价是用户得把需求重说一遍。和写意图同一条取舍。
+ */
+const IMAGE_INTENT =
+  /画|图片|图像|插画|海报|配个?图|生成图|生图|头像|壁纸|logo|封面|示意图|\b(?:draw|drawing|image|picture|photo|poster|illustration|logo)\b/iu;
+
 /** request_tools 单次上限，和工具参数 schema 保持一致。 */
 const MAX_REQUESTED_TOOLS = 20;
 
@@ -81,6 +95,7 @@ export function selectTools(input: SelectInput, all: readonly ToolDefinition[]):
   if (EXEC_INTENT.test(input.text)) groups.add("exec");
   if (SCREEN_INTENT.test(input.text)) groups.add("screen");
   if (MEMORY_INTENT.test(input.text)) groups.add("memory");
+  if (IMAGE_INTENT.test(input.text)) groups.add("image");
 
   const byName = new Map<string, ToolDefinition>();
   for (const tool of all) byName.set(tool.name, tool);

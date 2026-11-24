@@ -26,6 +26,7 @@ import { createJobService, type PermissionTier } from "@hibot/tools";
 import { buildApp } from "../src/app.js";
 import { createAvatarStore } from "../src/avatars.js";
 import { createEventBus } from "../src/events.js";
+import { createImageProvider } from "../src/image-provider.js";
 import { createLogger } from "../src/logger.js";
 import { createModelCatalog, type ModelCatalog } from "../src/model-catalog.js";
 import { createModelRuntime, type ModelRuntime } from "../src/model-runtime.js";
@@ -48,6 +49,10 @@ export interface HostOptions {
   modelCatalog?: ModelCatalog;
   /** 【仅测试】让 GET /v1/agents 的前 N 次请求返回 500（假空态用例） */
   agentsFailures?: number;
+  /**
+   * 生图网关的替身。**不给就一律抛错**：测试里一次都不许真的打到生图网关（一张图是真钱）。
+   */
+  imageFetch?: typeof fetch;
   /**
    * 复用已有的库而不是新开一份。
    *
@@ -94,6 +99,19 @@ export function makeHost(options: HostOptions = {}) {
     }
   });
   const avatars = createAvatarStore(join(dataDir, "blobs"));
+  /**
+   * 生图：**测试里一次都不许真的打到网关**（一张图是真钱）。
+   * 设置接口不发请求，所以这条假 fetch 只会在"有人不小心让测试真去生图"时炸出来。
+   */
+  const image = createImageProvider({
+    dataDir,
+    secrets,
+    fetchImpl:
+      options.imageFetch ??
+      (async () => {
+        throw new Error("测试里不许真的调生图网关");
+      }),
+  });
   // 记忆跟数据目录走（与真实宿主一致）：一份 makeHost 一个独立的记忆目录，
   // 模拟重启时复用同一个 dataDir 就能看到"记忆还在"
   const memory = createMemoryService(dataDir);
@@ -107,6 +125,7 @@ export function makeHost(options: HostOptions = {}) {
     agents,
     personaVersions,
     avatars,
+    image,
     memory,
     messages,
     approvals,
@@ -152,6 +171,7 @@ export function makeHost(options: HostOptions = {}) {
     logger,
     jobs,
     avatars,
+    image,
     db,
     workspaceRoot,
     dataDir,

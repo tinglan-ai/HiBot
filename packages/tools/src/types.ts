@@ -31,7 +31,17 @@ export type Capability =
  * 不按"危险程度"或"输出大小"分，因为分组的唯一用途是决定这一轮给不给它；
  * 同一组的工具在模型眼里是同一类活，必须一起出现才可用。
  */
-export type ToolGroup = "read" | "write" | "exec" | "jobs" | "search" | "meta" | "screen" | "memory";
+export type ToolGroup =
+  | "read"
+  | "write"
+  | "exec"
+  | "jobs"
+  | "search"
+  | "meta"
+  | "screen"
+  | "memory"
+  /** 生图。单独一组：它要花钱，只能在用户真的说了"画一张"的那一轮出现 */
+  | "image";
 
 /** 档位 → 允许的能力位。硬编码常量，不做成配置——配置化的权限矩阵必然被改错。 */
 const READONLY_CAPS: ReadonlySet<Capability> = new Set(["fs.read", "fs.list", "ui.notify", "ui.inspect"]);
@@ -153,6 +163,20 @@ export interface MemoryHandle {
   list(): Array<{ content: string; category: MemoryCategoryName; pinned: boolean; updatedAt: number }>;
 }
 
+/** 生图尺寸档。像素值由宿主换算（它才知道网关要什么格式） */
+export type ImageSize = "1k" | "2k" | "4k";
+
+/**
+ * 生图能力。宿主实现真正的网关调用，工具只负责落盘与回话。
+ *
+ * 由宿主注入而不是工具自己去联网：地址、密钥、超时都在宿主那一侧，
+ * 工具连"网关是谁"都不需要知道（也就没法把密钥读出来）。
+ * 失败一律抛错，message 已经是给用户看的人话（哪一步不行、要不要等）。
+ */
+export interface ImageGenerator {
+  generate(input: { prompt: string; size: ImageSize }): Promise<{ bytes: Buffer; path?: string }>;
+}
+
 export interface ToolContext {
   /** 工作区根。所有相对路径以此为基准，越界要审批 */
   workspaceRoot: string;
@@ -171,6 +195,8 @@ export interface ToolContext {
   jobs?: JobService;
   /** 这个 Bot 的记忆。没有它时记忆类工具直接报"宿主没提供"，不假装写成功 */
   memory?: MemoryHandle;
+  /** 生图。没有它时生图工具直接报"宿主没提供"，不假装画了一张 */
+  images?: ImageGenerator;
 }
 
 export interface ToolDefinition<TInput = unknown> {

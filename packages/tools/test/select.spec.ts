@@ -75,6 +75,40 @@ describe("selectTools：意图关键词", () => {
   });
 });
 
+describe("selectTools：生图意图", () => {
+  it("说了'画一张'就投 generate_image（中英文都认）", () => {
+    for (const text of [
+      "帮我画一只猫",
+      "画一张海报",
+      "给这篇文章配个图",
+      "生图：赛博朋克城市夜景",
+      "给我做个 logo",
+      "generate an image of a red fox",
+      "draw a cat sitting on a keyboard",
+      "make a poster for the launch",
+    ]) {
+      expect(names(selectTools(input({ text }), ALL_TOOLS)), text).toContain("generate_image");
+    }
+  });
+
+  it("没提生图就不投——它每次调用都花钱，不能常驻", () => {
+    for (const text of [
+      "看看工作区里有什么文件",
+      "跑一下测试",
+      "帮我把这个文件改一下",
+      "今天天气怎么样",
+      "记住我喜欢用 pnpm",
+    ]) {
+      expect(names(selectTools(input({ text }), ALL_TOOLS)), text).not.toContain("generate_image");
+    }
+  });
+
+  it("生图意图不会把常规只读工具挤掉", () => {
+    const got = names(selectTools(input({ text: "帮我画一只猫" }), ALL_TOOLS));
+    expect(got).toEqual(expect.arrayContaining(["read_file", "list_dir", "search_files", REQUEST_TOOLS_NAME]));
+  });
+});
+
 describe("selectTools：后台任务", () => {
   it("有活在跑就投 jobs 类和执行类", () => {
     const got = names(selectTools(input({ text: "在吗", hasLiveJobs: true }), ALL_TOOLS));
@@ -137,11 +171,11 @@ describe("selectTools：档位过滤", () => {
   });
 
   it("完全档 + 全类意图时给全量", () => {
-    // 文本要覆盖**每一类**意图：写、执行、屏幕。少一类，那个组就不会出现——
-    // 这条用例的价值正是"四类意图都在时一个工具都不漏"，不是"随便一句话给全量"。
+    // 文本要覆盖**每一类**意图：写、执行、屏幕、记忆、生图。少一类，那个组就不会出现——
+    // 这条用例的价值正是"所有意图都在时一个工具都不漏"，不是"随便一句话给全量"。
     const got = names(
       selectTools(
-        input({ text: "改代码并跑测试，点一下那个按钮，顺便记住这件事", tier: "full", hasLiveJobs: true }),
+        input({ text: "改代码并跑测试，点一下那个按钮，画一张海报，顺便记住这件事", tier: "full", hasLiveJobs: true }),
         ALL_TOOLS,
       ),
     );

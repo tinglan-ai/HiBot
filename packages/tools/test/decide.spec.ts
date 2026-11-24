@@ -6,6 +6,7 @@ import { readFileTool, runCommandTool, listDirTool } from "../src/builtin.js";
 import { deletePathTool } from "../src/builtin-write.js";
 import { invokeUiElementTool, setUiValueTool } from "../src/builtin-control.js";
 import { sendHotkeyTool, windowControlTool } from "../src/builtin-hotkey.js";
+import { generateImageTool } from "../src/builtin-image.js";
 import { decide } from "../src/decide.js";
 import { fingerprint } from "../src/fingerprint.js";
 
@@ -388,6 +389,43 @@ describe("审批判定：快捷键与窗口（CU-3）", () => {
       decide({ ...base, tool: windowControlTool, args: { window: "记事本", action: "activate" }, tier: "readonly" })
         .verdict,
     ).toBe("deny");
+  });
+});
+
+describe("审批判定：生图（花钱）", () => {
+  it("工作区档与完全档都要问，且不提供记住", () => {
+    for (const tier of ["workspace", "full"] as const) {
+      const d = decide({ ...base, tool: generateImageTool, args: { prompt: "画一只猫" }, tier });
+      expect(d.verdict, tier).toBe("ask");
+      // 记住 = 以后每次生成都不再问，也就是"点一次头，扣无数次款"
+      expect(d.grantScope, tier).toBeNull();
+      expect(d.ruleId).toBe("tool.generate_image");
+      expect(d.reason).toContain("1K");
+      expect(d.reason).toContain("花钱");
+    }
+  });
+
+  it("理由里写清用户点的是哪一档，别让人以为永远是 1K", () => {
+    const d = decide({ ...base, tool: generateImageTool, args: { prompt: "画一只猫", size: "4k" }, tier: "workspace" });
+    expect(d.verdict).toBe("ask");
+    expect(d.reason).toContain("4K");
+  });
+
+  it("只读档直接拒：没有写盘与出网能力，连审批机会都不给", () => {
+    const d = decide({ ...base, tool: generateImageTool, args: { prompt: "画一只猫" }, tier: "readonly" });
+    expect(d.verdict).toBe("deny");
+  });
+
+  it("哪怕指纹命中历史授权也照样问（grantScope 为 null 时永远不查授权）", () => {
+    const d = decide({
+      ...base,
+      tool: generateImageTool,
+      args: { prompt: "画一只猫" },
+      tier: "workspace",
+      fingerprint: "fp-1",
+      grants: ["fp-1"],
+    });
+    expect(d.verdict).toBe("ask");
   });
 });
 

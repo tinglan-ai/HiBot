@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { join } from "node:path";
 import { Hono } from "hono";
 import {
   API_PREFIX,
@@ -20,6 +21,7 @@ import {
   RewritePersonaInput,
   RewritePersonaResult,
   RollbackPersonaInput,
+  SaveImageSettingsInput,
   SaveModelSettingsInput,
   SavePermissionInput,
   SaveProviderInput,
@@ -55,6 +57,8 @@ import { createResumeRoutes, TASK_RESUMABLE } from "./routes/resume.js";
 import { createTaskStepsRoutes } from "./routes/task-steps.js";
 import { createTransferRoutes } from "./routes/transfer.js";
 import { AvatarValidationError, type AvatarStore } from "./avatars.js";
+import { createBlobStore } from "./blobs.js";
+import type { ImageProvider } from "./image-provider.js";
 import { readGlobalTier, writeGlobalTier } from "./config.js";
 import type { EventBus } from "./events.js";
 import { ModelCatalogError, type ModelCatalog } from "./model-catalog.js";
@@ -142,6 +146,13 @@ export interface BuildAppOptions {
   dbVersion?: number;
   /** 头像 blob。测试可以不注入；不注入时头像接口整体不挂载 */
   avatars?: AvatarStore;
+  /**
+   * 生图（另一个网关）。不注入时生图设置接口整体不挂载。
+   *
+   * 和 avatars 一样可选：一半的单测与 CLI 不需要生图，为了它们都得造一份临时密钥库
+   * 不值得。但 blob 读取接口总是挂载——它是纯文件读，没有配置可讲。
+   */
+  image?: ImageProvider;
   /**
    * 长期记忆（《10-架构/03》§5）。不注入时记忆工具会明说"宿主没提供"，接口整体不挂载。
    *
@@ -261,6 +272,22 @@ function safeModelErrorDetail(message: string): string {
     .replace(/Bearer\s+[^\s"']+/gi, "Bearer ***")
     .replace(/\bsk-[A-Za-z0-9_-]{4,}/g, "sk-***")
     .slice(0, 200);
+}
+
+/**
+ * 地址能不能真的解析成 URL。
+ *
+ * 协议层的正则只保证"以 http(s):// 开头、没有空格"，而 `https://%` 这种东西也满足它。
+ * 宿主拿不准的地址不该一路存进配置：用户会在点了"生成"之后等一分钟才看到失败。
+ */
+function isParseableUrl(value: string): boolean {
+  try {
+    // 解析成功还不够：协议必须是 http(s)，否则 fetch 会去走 file:/data: 之类
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 /** 导出件里说话人的标签。用户一侧固定是「你」，助手一侧用 Bot 当前的名字 */
@@ -535,6 +562,16 @@ export function buildApp(options: BuildAppOptions): Hono {
     avatars,
   } = options;
 
+  /** 生图：没注入就是 null，设置与生图工具都按"没这东西"降级 */
+  const image = options.image ?? null;
+  /**
+   * 生图结果的 blob（内容寻址，和头像同一个思路但分开一个目录）。
+   *
+   * 总是有一个实例：读接口只认 64 位 hex 的 id、只读文件，没有配置可讲；
+   * 不注入生图时它读到的只是"目录里什么都没有"，回 404——这比"接口时有时无"好排查。
+   */
+  const imageBlobs = createBlobStore(join(options.dataDir, "blobs-images"));
+
   /**
    * 【仅测试】GET /v1/agents 还要失败几次。
    *
@@ -692,6 +729,13 @@ export function buildApp(options: BuildAppOptions): Hono {
      * 这里显式放行而不是把整条 /v1/* 放开，避免以后新增 GET 时被顺手带出去。
      */
     if (c.req.method === "GET" && c.req.path.startsWith(`${API_PREFIX}/avatars/`)) return next();
+    /**
+     * 生图结果的读取同样豁免，理由一模一样：<img src> 带不了 Authorization 头。
+     *
+     * 敢免鉴权的前提也一样：id 是内容的 sha256（256 位，猜不出来），接口只读、
+     * 只回 image/png，宿主只监听 127.0.0.1。生成/配置接口仍然要令牌。
+     */
+    if (c.req.method === "GET" && c.req.path.startsWith(`${API_PREFIX}/blobs/`)) return next();
     if (c.req.header("authorization") !== `Bearer ${token}`) {
       return c.json(makeProblem("UNAUTHORIZED", { detail: "缺少或错误的访问令牌。" }), 401);
     }
@@ -853,6 +897,8 @@ export function buildApp(options: BuildAppOptions): Hono {
       awaitApproval,
       budgetStatus: budgetGate,
       policy: currentPolicy,
+      // 生图工具用的网关（另一个网关，不是对话那条）
+      ...(image === null ? {} : { images: image }),
       // 记忆按 Bot 分：工具不知道"我是谁的记忆"，这里按这次调用的 agentId 绑一个给它
       ...(memoryService === null
         ? {}
@@ -1327,6 +1373,25 @@ export function buildApp(options: BuildAppOptions): Hono {
       });
     });
   }
+
+  /**
+   * 生图结果。免鉴权（理由见上面那条中间件豁免），Content-Type 固定 image/png，
+   * 缓存一年且 immutable：内容寻址意味着同一个 id 的内容永远不会变。
+   *
+   * 「不命中就 404」而不是 401/500：这张图可能被清理过，界面据 404 换成占位图，
+   * 而不是弹一条"访问令牌不对"——那会把一个过期链接错报成配置问题。
+   */
+  app.get(`${API_PREFIX}/blobs/:id`, (c) => {
+    const bytes = imageBlobs.get(c.req.param("id"));
+    if (bytes === null) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这张图。" }), 404);
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        "content-type": "image/png",
+        "cache-control": "public, max-age=31536000, immutable",
+      },
+    });
+  });
 
   app.get(`${API_PREFIX}/events`, (c) => {
     /**
@@ -2626,6 +2691,57 @@ export function buildApp(options: BuildAppOptions): Hono {
       source: globalTierSource,
     } satisfies PermissionSettings);
   });
+
+  // ── 生图（设置 → 生图）────────────────────────────────────
+  // 生图走**另一个**网关：对话网关没有 /images/generations，这个网关的模型也不能聊天。
+  // 两个接口同样只有 keyTail：明文密钥一步都不出宿主进程。
+
+  if (image !== null) {
+    app.get(`${API_PREFIX}/settings/image`, (c) => c.json(image.settings()));
+
+    /**
+     * 保存生图配置。
+     *
+     * apiKey 省略 = 不改密钥（改地址/模型/尺寸时不该逼用户把 Key 再输一遍）。
+     * 空串与纯空白由 protocol 挡住 → 400：那几乎总是"聚焦后没填就提交"，
+     * 当成"不改"会让用户以为自己清掉了密钥，而实际上旧 Key 还在用。
+     */
+    app.put(`${API_PREFIX}/settings/image`, async (c) => {
+      const parsed = SaveImageSettingsInput.safeParse(await c.req.json().catch(() => ({})));
+      if (!parsed.success) {
+        return c.json(
+          makeProblem("VALIDATION_FAILED", {
+            detail: "地址要以 http:// 或 https:// 开头且能解析，模型名不能为空，尺寸只能是 1k、2k 或 4k。",
+            context: { issues: parsed.error.issues },
+          }),
+          400,
+        );
+      }
+      // 协议层只卡"长得像 http(s) URL"，这里再卡一次"真的能解析"：拼出来是
+      // `${baseURL}/images/generations`，解析不了的地址到生图那一刻才炸，那时用户已经等了一分钟
+      if (!isParseableUrl(parsed.data.baseURL)) {
+        return c.json(
+          makeProblem("VALIDATION_FAILED", {
+            detail: "这个地址解析不了，检查一下是不是写全了（含域名）。",
+          }),
+          400,
+        );
+      }
+      try {
+        const saved = image.save(parsed.data);
+        // 只记地址、模型、档位与尾号：明文密钥连日志都不进
+        logger.info("生图配置已更新", { baseURL: saved.baseURL, model: saved.model, size: saved.size, keyTail: saved.keyTail });
+        return c.json(saved);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        logger.warn("生图配置没能写进 image.json", { detail });
+        return c.json(
+          makeProblem("INTERNAL", { detail: "没能保存生图配置（写不进数据目录），设置没有变化。" }),
+          500,
+        );
+      }
+    });
+  }
 
   // ── 模型设置 ────────────────────────────────────────────────
   // 三个接口都不返回明文密钥：界面只能看到"配没配"和尾号（《05》§3）。

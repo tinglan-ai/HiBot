@@ -35,6 +35,8 @@ export const TOOL_ACTION_LABELS: Readonly<Record<string, string>> = {
   set_ui_value: "填输入框",
   send_hotkey: "发快捷键",
   window_control: "管窗口",
+  // 要花钱的一次调用：标题上写清"这是画图"，用户点头前才知道自己在为一张图付钱
+  generate_image: "生成图片",
 };
 
 /** 没登记的工具（插件、自定义）给通用动词，不猜它在干什么。 */
@@ -70,6 +72,7 @@ const TOOL_NOUNS: Readonly<Record<string, string>> = {
   set_ui_value: "填输入框",
   send_hotkey: "发快捷键",
   window_control: "管窗口",
+  generate_image: "画图",
 };
 
 /**
@@ -103,6 +106,8 @@ const TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
   set_ui_value: ["name", "window"],
   send_hotkey: ["keys", "window"],
   window_control: ["window"],
+  // prompt 就是"要画什么"：「生成图片 · 一只雪地里的橘猫」比「生成图片」能核对得多
+  generate_image: ["prompt"],
 };
 
 /** 其余工具（读文件、删路径、列目录…）取路径，再退到窗口标题 */
