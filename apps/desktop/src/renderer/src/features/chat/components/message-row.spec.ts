@@ -1,0 +1,127 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { MessageView, PartView } from "../../../lib/client.js";
+import { MessageRow } from "./message-row.js";
+
+/**
+ * 对话流里的图片附件（M4 生图）。
+ *
+ * 这个仓库没有 jsdom：组件测试就是直接调组件函数，把元素树静态渲染成 HTML 再读。
+ * 够验三件事——图有没有出来、src 是不是拼上了宿主 origin、认不出的片段有没有退化成纯文本。
+ *
+ * window 要先补上：图地址由 lib/client.ts 的 blobUrl 拼 origin，与 avatarUrl 同一个取法
+ * （preload 注入的 window.hibot）。这里只补渲染真正用到的那一个字段，不为单测引 jsdom。
+ */
+const globals = globalThis as unknown as { window?: unknown };
+globals.window = { hibot: { origin: "http://127.0.0.1:4321", token: "t", platform: "win32" } };
+
+/** 一个形状合法的 blob 路径：64 位 sha256 十六进制 */
+const BLOB = `/v1/blobs/${"a".repeat(64)}`;
+
+const attachment = (content: string): PartView => ({ id: "p-att", kind: "attachment", content });
+
+const textPart = (content: string): PartView => ({ id: "p-text", kind: "text", content });
+
+function message(parts: PartView[]): MessageView {
+  return {
+    id: "m1",
+    sessionId: "s1",
+    role: "assistant",
+    authorAgentId: null,
+    delegation: null,
+    // 固定时刻：日期分隔的文案与"今天/昨天"无关，这里不验它
+    createdAt: Date.UTC(2026, 10, 24, 13, 45),
+    parts,
+  };
+}
+
+function render(parts: PartView[]): string {
+  return renderToStaticMarkup(
+    createElement(MessageRow, {
+      message: message(parts),
+      streaming: false,
+      botName: "HiBot",
+      author: null,
+      posInSet: 1,
+      setSize: 1,
+    }),
+  );
+}
+
+describe("消息里的图片附件", () => {
+  it("合法片段渲染成 img：src = 宿主 origin + 相对路径，alt 用宿主给的提示词", () => {
+    const content = JSON.stringify({ kind: "image", url: BLOB, alt: "一只在窗台上晒太阳的橘猫" });
+    const html = render([attachment(content)]);
+
+    expect(html).toContain("<img");
+    expect(html).toContain(`src="http://127.0.0.1:4321${BLOB}"`);
+    expect(html).toContain('alt="一只在窗台上晒太阳的橘猫"');
+    // 长会话里滚上来的历史图不该在首屏一起下载
+    expect(html).toContain('loading="lazy"');
+    // 认得出的图不该再露出一段 JSON
+    expect(html).not.toContain("msg-attachment-text");
+  });
+
+  it("没有 alt 时用一句固定说明兜底：alt 空着读屏会直接跳过这张图", () => {
+    const html = render([attachment(JSON.stringify({ kind: "image", url: BLOB }))]);
+
+    expect(html).toContain("<img");
+    expect(html).toContain('alt="Bot 生成的图片"');
+  });
+
+  it("坏 JSON：不出 img、不抛，原文按纯文本摆出来", () => {
+    let html = "";
+    expect(() => {
+      html = render([attachment("{\"kind\":\"image\", url:")]);
+    }).not.toThrow();
+
+    expect(html).not.toContain("<img");
+    expect(html).toContain('data-testid="msg-attachment-text"');
+  });
+
+  it("空 content：不出 img、不抛", () => {
+    let html = "";
+    expect(() => {
+      html = render([attachment("")]);
+    }).not.toThrow();
+
+    expect(html).not.toContain("<img");
+  });
+
+  it("kind 不是 image（别的附件类型）：不出 img，退回纯文本", () => {
+    const html = render([attachment(JSON.stringify({ kind: "file", url: BLOB, name: "报告.pdf" }))]);
+
+    expect(html).not.toContain("<img");
+    expect(html).toContain('data-testid="msg-attachment-text"');
+    expect(html).toContain("报告.pdf");
+  });
+
+  it("url 不是 /v1/blobs/ 前缀（外链、file:）：不出 img —— 拼 origin 只拼接我们自己发的东西", () => {
+    const html = render([attachment(JSON.stringify({ kind: "image", url: "https://evil.example/a.png" }))]);
+
+    expect(html).not.toContain("<img");
+    expect(html).toContain('data-testid="msg-attachment-text"');
+  });
+
+  it("有 path 时给「复制路径」，没有 path 时不给按钮：不猜一个用户找不到的位置", () => {
+    const withPath = render([
+      attachment(JSON.stringify({ kind: "image", url: BLOB, path: "D:\\work\\hibot\\out\\cat.png" })),
+    ]);
+    expect(withPath).toContain('data-testid="msg-attachment-copy"');
+    expect(withPath).toContain("复制路径");
+
+    const withoutPath = render([attachment(JSON.stringify({ kind: "image", url: BLOB }))]);
+    expect(withoutPath).not.toContain('data-testid="msg-attachment-copy"');
+  });
+
+  it("文字与图共存时两样都在：一张图不该顶掉同一段正文", () => {
+    const html = render([
+      textPart("画好了："),
+      attachment(JSON.stringify({ kind: "image", url: BLOB, alt: "夜里的城市" })),
+    ]);
+
+    expect(html).toContain("画好了：");
+    expect(html).toContain("<img");
+  });
+});

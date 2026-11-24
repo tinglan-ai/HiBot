@@ -25,6 +25,7 @@ import {
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
 import { ErrorState } from "../../../components/feedback.js";
 import { ModelNameField } from "./model-name-field.js";
+import { ImageSection } from "../sections/image-section.js";
 import { NotifySection } from "../sections/notify-section.js";
 import { PermissionSection } from "../sections/permission-section.js";
 import { PolicySection } from "../sections/policy-section.js";
@@ -446,6 +447,14 @@ export function SettingsPanel({
               )}
             </label>
           </div>
+
+          {/*
+            生图（M4）：**不放进上面那张网关表单**。
+            它是另一份网关配置（地址/模型/尺寸各自一套），混进网关列表里，
+            用户会以为改这里等于改了聊天用的那个网关。紧跟在网关表单后面，
+            是因为两者都是"配接入"，但它自己是一张卡、自己一个保存按钮。
+          */}
+          <ImageSection client={client} />
 
           {/*
             外观（M2-HIB-101/102）：独立一段。

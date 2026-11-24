@@ -341,3 +341,57 @@
 
 /* 用户气泡悬停时复制按钮也要在白底之外可见：它在 head 行，不受影响 */
 .msg--user .msg__copy { border-color: var(--color-border); }
+
+/* ---------- 生图附件 ---------- */
+/*
+ * 一张图 + 一行小字。上限 512px：宽窗口下正文列能到八九百，
+ * 图铺满整行会把"回复的一部分"读成"整条回复"。
+ */
+.msg__attachment {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+  margin: 2px 0;
+}
+
+.msg__attachment-image {
+  display: block;
+  /* min() 而不是写死 512：窄窗下它必须跟着正文一起变窄，不能横向撑出滚动条 */
+  max-width: min(100%, 512px);
+  height: auto;
+  border: 1px solid color-mix(in srgb, var(--color-border) 88%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+}
+
+/* 暗色下深色图会跟背景粘成一块：描边提亮一档，图才有边 */
+[data-theme="dark"] .msg__attachment-image {
+  border-color: color-mix(in srgb, var(--n-0) 14%, transparent);
+  background: var(--color-raised);
+}
+
+.msg__attachment-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 动作比正文再轻一档：它是"顺手能做的事"，不该跟图抢注意力 */
+.msg__attachment-action {
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: none;
+  background: none;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-2xs);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.msg__attachment-action:hover { color: var(--color-text-secondary); text-decoration: underline; }
+.msg__attachment-action:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }

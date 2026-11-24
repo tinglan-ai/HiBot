@@ -438,6 +438,56 @@ export function parseToolCard(content: string): ToolCard | null {
   }
 }
 
+/**
+ * 对话流里的图片附件（kind === "attachment" 的片段内容）。
+ *
+ * 片段 content 是一段 JSON：`{"kind":"image","url":"/v1/blobs/<sha256>","alt":"…","path":"…"}`。
+ * alt / path 都是可选的，宿主给不出来时就不给——这里不编默认值，由渲染那层决定说什么。
+ */
+export interface ImageAttachment {
+  /** 相对宿主的路径，形如 /v1/blobs/<64 位 sha256> */
+  url: string;
+  /** 提示词前 60 字，用作 alt；没有就是 null */
+  alt: string | null;
+  /** 工作区里的绝对路径（「复制路径」用）；没有就是 null */
+  path: string | null;
+}
+
+/**
+ * 只有宿主自己的 blob 路径才算图片。
+ *
+ * 前缀必须钉死：片段来自模型输出，若它给一个 http(s):// 或 file:// 的地址，
+ * 拼上 origin 之后界面就会去拉一个我们没打算拉的东西（外链图片、本地文件）。
+ */
+const BLOB_PATH_PREFIX = "/v1/blobs/";
+
+/**
+ * 解析附件片段。返回 null = "这不是一张我们能显示的图"，调用方据此退化成纯文本。
+ *
+ * 坏 JSON、别的 kind、别的前缀、缺 url……一律返回 null 而不是抛：一条坏片段
+ * 只能让它自己退化，不能让整条消息从界面上消失（那是数据损坏看起来像丢消息）。
+ */
+export function parseImageAttachment(content: string): ImageAttachment | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  // as: JSON.parse 的结果本来就没有形状，下面每个字段逐个按 typeof 收窄
+  const record = parsed as Record<string, unknown>;
+  if (record.kind !== "image") return null;
+  const url = record.url;
+  // 长度要大于前缀：光一个目录路径换来的是一张必然 404 的 broken image
+  if (typeof url !== "string" || !url.startsWith(BLOB_PATH_PREFIX) || url.length === BLOB_PATH_PREFIX.length) {
+    return null;
+  }
+  const alt = typeof record.alt === "string" && record.alt.trim() !== "" ? record.alt : null;
+  const path = typeof record.path === "string" && record.path.trim() !== "" ? record.path : null;
+  return { url, alt, path };
+}
+
 /** 一条还没送出去的消息在界面上的样子（§4.4） */
 export type PendingStatus = "queued" | "sending" | "failed";
 
