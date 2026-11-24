@@ -302,11 +302,39 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         return { ...state, lastSeq: e.seq, approvals: state.approvals.filter((a) => a.id !== e.approvalId) };
       }
 
+      if (e.type === "message.part.completed") {
+        /**
+         * 片段定稿：宿主可能改过它的类型。
+         *
+         * 工具轮里的旁白就是这样：流式时只能按 text 发出去（那会儿还不知道模型要调工具），
+         * 宿主在 tool_call_start 到达时把它归成 reasoning，再用这一帧把结论带过来。
+         * 认不出的 partId 什么都不改（切会话瞬间的迟到帧）。
+         */
+        return {
+          ...state,
+          lastSeq: e.seq,
+          messages: state.messages.map((m) =>
+            m.id === e.messageId
+              ? { ...m, parts: m.parts.map((p) => (p.id === e.partId ? { ...p, kind: e.kind } : p)) }
+              : m,
+          ),
+        };
+      }
+
       if (e.type === "message.completed") {
         // 兜底清掉这条消息作者的"正在输入"：false 帧若因断线丢了，指示器会永久挂着
         const authorAgentId = state.messages.find((m) => m.id === e.messageId)?.authorAgentId ?? null;
+        /**
+         * 被最大长度截断的标记：只落在这条消息上，让它在正文下面说一句"没写完"。
+         * 旧宿主不带这个字段（可选），undefined 与 false 一样按"正常结束"处理。
+         */
+        const messages =
+          e.truncated === true
+            ? state.messages.map((m) => (m.id === e.messageId ? { ...m, truncated: true } : m))
+            : state.messages;
         return {
           ...state,
+          messages,
           lastSeq: e.seq,
           error: null,
           typingAgentIds:

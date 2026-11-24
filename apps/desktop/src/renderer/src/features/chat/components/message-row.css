@@ -311,6 +311,19 @@
 .msg__fold:hover { text-decoration: underline; }
 .msg__fold:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 
+/*
+ * 截断提示（finish_reason=length）。
+ *
+ * 刻意做成灰字而不是错误条：回复本身是好的，只是没写完，红的会让人以为出故障了。
+ * 与正文同宽、小一号字，跟着 .msg__content 的排版走，不另起一套视觉。
+ */
+.msg__truncated {
+  margin: 6px 0 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
 /* 流式光标 */
 .caret {
   width: 6px;

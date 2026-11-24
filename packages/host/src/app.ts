@@ -599,6 +599,21 @@ export function buildApp(options: BuildAppOptions): Hono {
     "你是一个跑在用户自己电脑上的 AI 同事。说话直接、具体，少说客套话；不确定的事先说清楚不确定在哪。";
 
   /**
+   * 工具轮旁白规则。
+   *
+   * 真机抓到模型在发起工具调用前先说一句「I'll read the file first.」，这句话被当成
+   * 正文落库，最终回答就成了「I'll read the file first.counter.txt 原来是 41…」。
+   * 落库那边有兜底（turn.ts 把这种旁白归到 reasoning），但"先别让它说"更省事：
+   * 一句规则几乎零成本，也省掉一段用户要白读的思考过程。
+   *
+   * 规则写在系统提示的**最后一行**，而不是某个具体调用点：首跑、续跑、群聊补跑、
+   * 断点续跑四条路都经过 composeSystemPrompt（systemPromptFor 是它外面唯一的一层），
+   * 以前四条路各拼一次系统提示，漏一条就是这么漏出来的。
+   */
+  const TOOL_NARRATION_RULE =
+    "调用工具之前不要输出预告或旁白（例如「我先读一下文件」）。需要说明就在工具执行之后一次性说明结果。";
+
+  /**
    * 系统提示 = Bot 人格 + 全局规则。
    * 人格在前：模型对开头的身份设定更敏感；规则在后，作为底线覆盖人格里的小任性。
    */
@@ -614,7 +629,8 @@ export function buildApp(options: BuildAppOptions): Hono {
      * 后者不能由前者是否填写来决定。
      */
     const identity = persona === "" ? `你叫「${name}」。${DEFAULT_PERSONA}` : `你叫「${name}」。${persona}`;
-    return base ? `${identity}\n\n${base}` : identity;
+    const composed = base ? `${identity}\n\n${base}` : identity;
+    return `${composed}\n\n${TOOL_NARRATION_RULE}`;
   }
 
   /**
