@@ -58,7 +58,9 @@ describe("消息里的图片附件", () => {
     expect(html).toContain(`src="http://127.0.0.1:4321${BLOB}"`);
     expect(html).toContain('alt="一只在窗台上晒太阳的橘猫"');
     // 长会话里滚上来的历史图不该在首屏一起下载
-    expect(html).toContain('loading="lazy"');
+    // 不加 lazy：虚拟滚动已经把屏幕外的行挡掉了，而 lazy 依赖 IntersectionObserver
+    // 的触发（无头/不绘制的环境里不来），图就永远不加载
+    expect(html).not.toContain("loading=");
     // 认得出的图不该再露出一段 JSON
     expect(html).not.toContain("msg-attachment-text");
   });

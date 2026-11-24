@@ -311,6 +311,14 @@ async function driveTurn(win: Page, budgetMs: number): Promise<number> {
 }
 
 test.describe("真模型 + 计算机操作", () => {
+  /**
+   * 允许重试一次，理由是一条**已知的环境抖动**，不是它的断言松：
+   * 计算器是 UWP 应用，机器忙（并行跑 E2E、模型在流）时会被系统挂起/回收，
+   * 于是出现「四个键都点成功了、模型也答对了，但最后去读显示器时 CalculatorApp
+   * 已经不在了」——失败信息里的 `MISS procs=…` 一眼能看出来。
+   * Playwright 会把这种运行报成 flaky（不是 pass），所以它没有被藏起来。
+   */
+  test.describe.configure({ retries: 1 });
   test.skip(
     !CONFIGURED,
     "没有 HIBOT_REAL_BASE_URL / HIBOT_REAL_API_KEY / HIBOT_REAL_MODEL，跳过真模型计算机操作用例",

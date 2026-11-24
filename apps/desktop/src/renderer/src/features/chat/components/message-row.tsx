@@ -132,14 +132,14 @@ function AttachmentImage({ image }: { image: ImageAttachment }): React.JSX.Eleme
       {/*
         alt 用宿主给的提示词（模型当时写的那句），比"图片"有用得多；
         给不出来时才退回一句固定说明——alt 空着读屏会直接跳过这张图。
-        loading="lazy"：长会话里滚上来的历史图不该在首屏一起下载。
+
+        **刻意不加 loading="lazy"**：消息流本身是虚拟滚动的（屏幕外的行根本不渲染），
+        真正被挂出来的图都在视口里，lazy 省不下什么；反过来它会让图依赖
+        IntersectionObserver 的触发——在没有合成/绘制的环境（HIBOT_HEADLESS=1 下跑
+        E2E 就是这样）里那一步永远不来，图一直是 naturalWidth=0。
+        这是被 e2e/image-gen.spec.ts 真抓到的一回：接口 200、PNG 合法、浏览器就是不解码。
       */}
-      <img
-        className="msg__attachment-image"
-        src={blobUrl(image.url)}
-        alt={image.alt ?? "Bot 生成的图片"}
-        loading="lazy"
-      />
+      <img className="msg__attachment-image" src={blobUrl(image.url)} alt={image.alt ?? "Bot 生成的图片"} />
       {/*
         只有知道文件在哪儿时才给动作：宿主没给 path 时先复制一个"猜出来的路径"
         等于骗用户去资源管理器里找一个不存在的地方。

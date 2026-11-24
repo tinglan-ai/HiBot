@@ -133,6 +133,18 @@ test("上传图片：裁剪确认后生成 blob，界面显示的是上传图", 
     await expect(win.locator("[data-testid=avatar-picker] img")).toBeVisible();
     const src = await win.locator("[data-testid=avatar-picker] img").getAttribute("src");
     expect(src).toContain("/v1/avatars/");
+    // 光 src 对不算数：**图必须真被浏览器解码出来**。2026-11-24 之前这里只断言字符串，
+    // 而 CSP 的 img-src 没放行宿主 origin（渲染器是 file:// 载入的，'self' 不含 127.0.0.1），
+    // 于是上传头像在真机上一直是裂图——src 完全正确，图却从来没显示过。
+    await expect
+      .poll(
+        async () =>
+          await win
+            .locator("[data-testid=avatar-picker] img")
+            .evaluate((el: HTMLImageElement) => el.naturalWidth),
+        { timeout: 10_000 },
+      )
+      .toBeGreaterThan(0);
 
     await win.locator("[data-testid=bot-save]").click();
     await expect(win.locator("[data-testid=bot-form]")).toHaveCount(0);

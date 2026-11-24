@@ -13,6 +13,7 @@ import type {
   GrantSummary,
   GroupSummaryResponse,
   HealthResponse,
+  ImageSettings,
   ImportResult,
   MessageDelegation,
   ModelSettings,
@@ -23,6 +24,7 @@ import type {
   ProviderList,
   RewritePersonaInput,
   ProviderSettings,
+  SaveImageSettingsInput,
   SaveModelSettingsInput,
   SaveProviderInput,
   SearchHit,
@@ -33,6 +35,14 @@ import type {
   UpdateAgentInput,
   UsageResponse,
 } from "@hibot/protocol";
+
+/**
+ * 生图配置的类型对外仍然从 client 取（界面只认这一层）。
+ *
+ * 定义只有 @hibot/protocol 那一份；这里 re-export 而不是各写一份形状，
+ * 免得某天宿主加了字段、界面还在用影子类型。
+ */
+export type { ImageSettings, ImageSize, SaveImageSettingsInput } from "@hibot/protocol";
 import { parseDomainEvent } from "./event-parse.js";
 import { classifyProbe, PROBE_INTERVAL_MS, PROBE_TIMEOUT_MS, shouldProbe } from "./health-probe.js";
 
@@ -262,34 +272,10 @@ export interface HibotClient {
   ): () => void;
 }
 
-/**
- * 生图网关配置（GET / PUT /v1/settings/image）。
- *
- * 与对话网关是**两份配置**：地址/模型/尺寸各一套，生图填错了不影响聊天，反过来也一样。
- * 密钥同样只有尾号回来，明文不出宿主进程。
- *
- * TODO(lead 合并)：后端把这两个类型加进 @hibot/protocol 之后换过去——这里先按接口契约
- * 写一份最小的，免得渲染器为了一个类型等一轮合并（两套形状是否一致，合并时对一次）。
+/*
+ * 生图网关配置的类型现在只有一份：@hibot/protocol 的 ImageSettings / SaveImageSettingsInput
+ * （上面按 type 导入）。之前这里临时写过一份最小形状，合并时已删——两套形状迟早漂开。
  */
-export type ImageSize = "1k" | "2k" | "4k";
-
-export interface ImageSettings {
-  /** 地址、模型、尺寸、密钥齐全且密钥解得开才算配置完成 */
-  configured: boolean;
-  baseURL: string;
-  model: string;
-  size: ImageSize;
-  /** 明文密钥的后 4 位；未配置时为 null */
-  keyTail: string | null;
-}
-
-export interface SaveImageSettingsInput {
-  baseURL: string;
-  model: string;
-  size: ImageSize;
-  /** 不传 = 不改密钥。传了就覆盖（旧密文会被删除） */
-  apiKey?: string;
-}
 
 export interface PartView {
   id: string;

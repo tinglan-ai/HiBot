@@ -143,6 +143,9 @@ const EXPECTED_NOUNS: ReadonlyArray<readonly [string, string]> = [
   ["set_ui_value", "填输入框"],
   ["send_hotkey", "发快捷键"],
   ["window_control", "管窗口"],
+  // 生图：每一条都要批准（花钱），所以必须有类别词——合并卡上是「3 个同类操作 · 画图」，
+  // 比「· 操作」有用得多
+  ["generate_image", "画图"],
   // 插件 / MCP 工具永远查不到，只能走兜底
   ["mcp__fs__remove", UNKNOWN_TOOL_NOUN],
 ];
