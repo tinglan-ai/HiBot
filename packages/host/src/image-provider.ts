@@ -25,7 +25,13 @@ const SIZE_PIXELS: Record<ImageSize, string> = {
  * 绝不能沿用对话那套 15 秒：实测这个网关 1K 一张要 60–120 秒（40 秒时还在下载 body）。
  * 240 秒是"两张慢图"的余量；再长就没意义了——那时用户早就在等一个不会来的结果。
  */
-const DEFAULT_TIMEOUT_MS = 240_000;
+/**
+ * 默认超时。**420 秒不是拍脑袋**：2026-11-25 真机实测同一张 1K 图，直连 106 秒、
+ * 走应用内 215 秒；隔一天同一台机器又能从 3 KB/s 掉到 28 KB/s。
+ * 240 秒那次只差 25 秒就会把一张已经生成好的图丢掉（网关照样计费）。
+ * 真正该兜底的是"用户能按停止"（signal 已经接上），超时只是最后一道闸。
+ */
+const DEFAULT_TIMEOUT_MS = 420_000;
 
 /** 网关报错带进界面的字数上限。错误页有时会塞一整段 HTML 模板 */
 const MAX_DETAIL_CHARS = 300;
@@ -71,7 +77,7 @@ export interface ImageProviderOptions {
   secrets: SecretStore;
   /** 测试注入 */
   fetchImpl?: typeof fetch;
-  /** 测试注入，默认 240s（见 DEFAULT_TIMEOUT_MS） */
+  /** 测试注入，默认 420s（见 DEFAULT_TIMEOUT_MS） */
   timeoutMs?: number;
   /** 测试注入；默认 <dataDir>/blobs-images */
   blobs?: BlobStore;

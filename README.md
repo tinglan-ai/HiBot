@@ -447,6 +447,8 @@ corepack pnpm package:win                         # Windows 安装包（四步�
 set -a; . docs-internal/.local/real-gateway.env; set +a
 corepack pnpm test:live                           # 宿主层 7 条（真回合循环，约 20 秒）
 corepack pnpm e2e:real                            # 界面层 4 条（真 Electron，约 40 秒）
+# 真生图网关（一次约一张图的钱，1–4 分钟）：HIBOT_IMAGE_* 三件套写在 image-gateway.env
+corepack pnpm e2e:image-real                      # 审批 → 真生成 → 对话里解码 → 工作区落文件
 ```
 
 > 这两个开关存在的原因写在《[30-工程/03-测试策略](docs-internal/30-工程/03-测试策略.md)》§4.4：

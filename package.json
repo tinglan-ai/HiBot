@@ -20,7 +20,8 @@
     "verify:package": "node scripts/verify-package.mjs",
     "test:e2e": "playwright test",
     "test:live": "corepack pnpm --filter @hibot/host exec vitest run test/live-eval.spec.ts",
-    "e2e:real": "playwright test e2e/real-gateway.spec.ts"
+    "e2e:real": "playwright test e2e/real-gateway.spec.ts",
+    "e2e:image-real": "playwright test e2e/image-real.spec.ts"
   },
   "devDependencies": {
     "oxlint": "1.93.0",

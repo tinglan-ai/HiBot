@@ -90,7 +90,9 @@ export const generateImageTool: ToolDefinition<z.infer<typeof GenerateImageInput
   description:
     "根据一段描述生成一张图片，存到工作区的 generated/ 目录，并在回复里显示。用户说「画一张…」「配个图」「做个海报/头像」时用它。" +
     "注意：**每次调用都会真的花钱**（一张图几毛到几块），所以只在用户确实要图时才调，不要为了试探或凑例子去调。" +
-    "分辨率默认用 1k（最便宜），只有用户明确要求高分辨率才用 2k 或 4k。画之前最好先用一句话把你要画的内容说清楚。",
+    "size 只是**请求值**：有的网关会忽略它（实测某网关请求 1024 实得 1254×1254、请求 2048 实得 1312×1199），" +
+    "所以**不要向用户承诺几 K 或具体宽高**，实际尺寸看返回里的 width/height。" +
+    "默认用 1k（最便宜），只有用户明确要求大图才用 2k / 4k。画之前先用一句话把要画的内容说清楚。",
   inputSchema: GenerateImageInput,
   // 图片字节来自网关（出网），落盘要写工作区（写盘）
   capabilities: ["fs.write", "net.outbound"],
@@ -98,7 +100,9 @@ export const generateImageTool: ToolDefinition<z.infer<typeof GenerateImageInput
   minTier: "workspace",
   // 生图网关一张图要 60–120 秒，宿主那边的 HTTP 超时是 240 秒：这里必须比它更松，
   // 否则工具先超时，用户拿到的是一句"工具超时"而不是"图画好了但没存下来"
-  timeoutMs: 300_000,
+  // 宿主那边的 HTTP 超时是 420 秒：工具必须比它更松，否则用户拿到的是"工具超时"
+  // 而不是"图画好了但没存下来"。而且这张图的钱已经花了。
+  timeoutMs: 480_000,
   outputBudgetChars: 500,
   async execute(input, ctx): Promise<ToolResult> {
     const images = ctx.images;
