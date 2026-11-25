@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -101,5 +101,56 @@ describe("GET /v1/blobs/:id", () => {
     const res = await host.app.request("/v1/blobs/..%2f..%2fconfig.json");
     expect(res.status).toBe(404);
     host.db.close();
+  });
+});
+
+/** 造一个"很久以前落的"文件：prune 有一小时宽限期，测试里不能等 */
+function seedImage(dir: string, bytes: Buffer, ageMs: number): string {
+  const store = createBlobStore(dir);
+  const { id } = store.put(bytes);
+  const path = join(dir, id + ".png");
+  const past = Date.now() - ageMs;
+  utimesSync(path, past / 1000, past / 1000);
+  return id;
+}
+
+describe("磁盘占用与清理", () => {
+
+  it("stats 只数 <64hex>.png：.tmp 残片与别的文件不算", () => {
+    const dir = tempDir();
+    seedImage(dir, PNG, 0);
+    writeFileSync(join(dir, "leftover.tmp"), "x");
+    writeFileSync(join(dir, "not-a-blob.png"), "x");
+
+    const stats = createBlobStore(dir).stats();
+    expect(stats.count).toBe(1);
+    expect(stats.bytes).toBe(PNG.length);
+  });
+
+  it("目录还不存在时 stats 是 0，不抛", () => {
+    expect(createBlobStore(tempDir()).stats()).toEqual({ count: 0, bytes: 0 });
+  });
+
+  it("prune 只删没被引用、且过了宽限期的图", () => {
+    const dir = tempDir();
+    const referenced = seedImage(dir, Buffer.concat([PNG, Buffer.from("1")]), 2 * 60 * 60 * 1000);
+    const orphanOld = seedImage(dir, Buffer.concat([PNG, Buffer.from("2")]), 2 * 60 * 60 * 1000);
+    const orphanYoung = seedImage(dir, Buffer.concat([PNG, Buffer.from("3")]), 1000); // 刚落盘
+
+    const result = createBlobStore(dir).prune(new Set([referenced]));
+    expect(result.deleted).toBe(1);
+    expect(result.freedBytes).toBeGreaterThan(0);
+    const left = readdirSync(dir).toSorted();
+    expect(left).toContain(referenced + ".png");
+    expect(left).toContain(orphanYoung + ".png");
+    expect(left).not.toContain(orphanOld + ".png");
+  });
+
+  it("再清一次是幂等的：没有可删的就回 0", () => {
+    const dir = tempDir();
+    seedImage(dir, PNG, 2 * 60 * 60 * 1000);
+    const store = createBlobStore(dir);
+    expect(store.prune(new Set()).deleted).toBe(1);
+    expect(store.prune(new Set())).toEqual({ deleted: 0, freedBytes: 0 });
   });
 });

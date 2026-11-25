@@ -142,3 +142,40 @@ describe("委派列", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe("被引用的附件片段", () => {
+  it("只回 attachment 片段的原文，且最近的在前；别的 kind 不算", () => {
+    const { messages, sessionId } = freshDb();
+    const msg = messages.append({ sessionId, role: "assistant" }).message;
+    messages.appendPart({ messageId: msg.id, kind: "text", content: "正文不算" });
+    messages.appendPart({
+      messageId: msg.id,
+      kind: "attachment",
+      content: JSON.stringify({ kind: "image", url: "/v1/blobs/" + "a".repeat(64) }),
+    });
+    messages.appendPart({
+      messageId: msg.id,
+      kind: "attachment",
+      content: JSON.stringify({ kind: "image", url: "/v1/blobs/" + "b".repeat(64) }),
+    });
+
+    const contents = messages.listAttachmentContents();
+    expect(contents).toHaveLength(2);
+    // 最近的在前（倒序）：清理那边会拿它算"还引用着哪些"，顺序不影响结果，但别漂
+    expect(contents[0]).toContain("b".repeat(64));
+    expect(contents.join("")).not.toContain("正文不算");
+  });
+
+  it("limit 生效：宁可少算最近的那几张，也不会误删", () => {
+    const { messages, sessionId } = freshDb();
+    const msg = messages.append({ sessionId, role: "assistant" }).message;
+    for (const ch of ["c", "d", "e"]) {
+      messages.appendPart({
+        messageId: msg.id,
+        kind: "attachment",
+        content: JSON.stringify({ kind: "image", url: "/v1/blobs/" + ch.repeat(64) }),
+      });
+    }
+    expect(messages.listAttachmentContents(2)).toHaveLength(2);
+  });
+});

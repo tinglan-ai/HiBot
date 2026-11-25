@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { MessageView, PartView } from "../../../lib/client.js";
-import { MessageRow } from "./message-row.js";
+import { AttachmentUnavailable, MessageRow } from "./message-row.js";
 
 /**
  * 对话流里的图片附件（M4 生图）。
@@ -157,5 +157,17 @@ describe("消息里的图片附件", () => {
 
     expect(html).toContain("画好了：");
     expect(html).toContain("<img");
+  });
+});
+describe("图取不到时的样子", () => {
+  it("说清「已经不在了」，而不是留一个碎图标", () => {
+    // <img onError> 那条路静态渲染走不到（没有加载过程），所以直接渲染那个兜底组件，
+    // 至少把"用户看到的那句话"钉住
+    const html = renderToStaticMarkup(createElement(AttachmentUnavailable, { alt: "夜里的城市" }));
+    expect(html).toContain('data-testid="msg-attachment-missing"');
+    expect(html).toContain("这张图已经不在了");
+    // 读屏要念出它画的是什么：role=img + aria-label 用原始的 alt
+    expect(html).toContain('role="img"');
+    expect(html).toContain('aria-label="夜里的城市"');
   });
 });

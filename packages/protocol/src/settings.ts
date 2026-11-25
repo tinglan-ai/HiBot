@@ -96,6 +96,25 @@ export const ImageSettings = z.object({
 });
 export type ImageSettings = z.infer<typeof ImageSettings>;
 
+/**
+ * 生图图片占了多少磁盘（设置 →「生图」里那行小字）。
+ *
+ * 内容寻址的图一旦落盘就没有别的路径会删它：会话删了、图重画了，旧文件还在。
+ * 把数字显示出来，用户才知道"要不要清一下"。
+ */
+export const ImageStorage = z.object({
+  count: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+});
+export type ImageStorage = z.infer<typeof ImageStorage>;
+
+/** 「清理未使用的图片」的结果：删了几张、释放多少字节。删失败的不算，如实少报。 */
+export const ImagePruneResult = z.object({
+  deleted: z.number().int().nonnegative(),
+  freedBytes: z.number().int().nonnegative(),
+});
+export type ImagePruneResult = z.infer<typeof ImagePruneResult>;
+
 export const SaveImageSettingsInput = z.object({
   /**
    * 和网关配置用同一条地址规则：只认 http/https。

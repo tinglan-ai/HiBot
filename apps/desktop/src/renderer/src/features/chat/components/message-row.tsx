@@ -113,8 +113,31 @@ function takeCodePoints(text: string, max: number): { value: string; used: numbe
  * 不新做浮层：图下面一行小字就是全部交互，点图不开大图（聊天窗口滚动里的
  * 浮层要处理焦点陷阱、Esc、点外部关闭，为一个"看看大图"不值当）。
  */
+/**
+ * 图取不到时的那一行字。
+ *
+ * 三种来源都长得一样，所以不猜是哪一种：只说「这张图已经不在了」，加一句可能的原因。
+ * 独立成一个组件是为了能在没有 jsdom 的单测里直接渲染它（<img onError> 那条路
+ * 静态渲染走不到——真正的失败态只有真机能看到）。
+ */
+export function AttachmentUnavailable({ alt }: { alt: string }): React.JSX.Element {
+  return (
+    <div className="msg__attachment-missing" data-testid="msg-attachment-missing" role="img" aria-label={alt}>
+      <span className="msg__attachment-missing-icon" aria-hidden="true" />
+      <span className="msg__attachment-missing-text">这张图已经不在了（可能被清理过，或来自另一台机器）</span>
+    </div>
+  );
+}
+
 function AttachmentImage({ image }: { image: ImageAttachment }): React.JSX.Element {
   const [copyFeedback, setCopyFeedback] = useState<{ ok: boolean } | null>(null);
+  /**
+   * 图取不到（404 / 磁盘上的文件被清理过 / 从另一台机器导入的包没带图）。
+   *
+   * 不处理的结果就是一个碎图标：用户不知道是"网断了""还没加载"还是"图没了"。
+   * 这里只在他真看到失败时才替换成一句话——**不预判**，因为大多数时候图是在的。
+   */
+  const [broken, setBroken] = useState(false);
   const path = image.path;
 
   useEffect(() => {
@@ -144,14 +167,19 @@ function AttachmentImage({ image }: { image: ImageAttachment }): React.JSX.Eleme
         比例由浏览器按属性里的宽高维持）：它的作用是让浏览器在解码之前就知道该留多大一块地方。
         没有这两个属性的话，长会话里图一解码出来，整行会突然长高，虚拟滚动就得跳一次。
       */}
-      <img
-        className="msg__attachment-image"
-        src={blobUrl(image.url)}
-        alt={image.alt ?? "Bot 生成的图片"}
-        {...(image.width === null || image.height === null
-          ? {}
-          : { width: image.width, height: image.height })}
-      />
+      {broken ? (
+        <AttachmentUnavailable alt={image.alt ?? "Bot 生成的图片"} />
+      ) : (
+        <img
+          className="msg__attachment-image"
+          src={blobUrl(image.url)}
+          alt={image.alt ?? "Bot 生成的图片"}
+          {...(image.width === null || image.height === null
+            ? {}
+            : { width: image.width, height: image.height })}
+          onError={() => setBroken(true)}
+        />
+      )}
       {/*
         只有知道文件在哪儿时才给动作：宿主没给 path 时先复制一个"猜出来的路径"
         等于骗用户去资源管理器里找一个不存在的地方。

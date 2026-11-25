@@ -11,6 +11,18 @@ import {
   type ImageFormValues,
 } from "../../../lib/settings.js";
 
+/**
+ * 磁盘占用的人话。
+ *
+ * 不用 KB 打头：一张图就 2MB 上下，KB 那三位数是噪音。
+ * 0 就是 0（不是 "0.0MB"），让人一眼看出"还没画过"。
+ */
+function formatMB(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0MB";
+  const mb = bytes / (1024 * 1024);
+  return (mb < 10 ? mb.toFixed(1) : String(Math.round(mb))) + "MB";
+}
+
 /** 还没读到配置时的空表单。密钥永远从空开始：明文不回显，留空 = 不改 */
 const EMPTY_FORM: ImageFormValues = {
   baseURL: "",
@@ -38,6 +50,13 @@ export function ImageSection({ client }: { client: HibotClient }): React.JSX.Ele
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
+  /**
+   * 图片占了多少盘。null = 还没读到（**不画成 0**：那是三个假数字里最气人的一种）。
+   * 读失败也保持 null：这段是"看得见才去清"的提示，拿不到就不显示，不弹红字打扰用户。
+   */
+  const [storage, setStorage] = useState<{ count: number; bytes: number } | null>(null);
+  const [pruning, setPruning] = useState(false);
+  const [pruneNote, setPruneNote] = useState<string | null>(null);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -59,6 +78,38 @@ export function ImageSection({ client }: { client: HibotClient }): React.JSX.Ele
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadStorage = useCallback(async (): Promise<void> => {
+    try {
+      const next = await client.getImageStorage();
+      setStorage({ count: next.count, bytes: next.bytes });
+    } catch {
+      // 读不到就不显示这一段：拿一个猜出来的数字去催用户清理，比不显示更糟
+      setStorage(null);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void loadStorage();
+  }, [loadStorage]);
+
+  async function prune(): Promise<void> {
+    setPruning(true);
+    setPruneNote(null);
+    try {
+      const result = await client.pruneImages();
+      setPruneNote(
+        result.deleted === 0
+          ? "没有可清理的图（还在用的都不会删）。"
+          : "清理了 " + result.deleted + " 张，释放 " + formatMB(result.freedBytes) + "。",
+      );
+      await loadStorage();
+    } catch (error) {
+      setPruneNote(errorText(error));
+    } finally {
+      setPruning(false);
+    }
+  }
 
   const check = validateImageForm(form);
   const errors: ImageFormErrors = check.ok ? {} : check.errors;
@@ -183,7 +234,10 @@ export function ImageSection({ client }: { client: HibotClient }): React.JSX.Ele
                 </button>
               ))}
             </div>
-            <span className="settings__hint">越大越贵：1K 够看，4K 适合要放大细看或印刷的图。</span>
+            <span className="settings__hint">
+              这是**请求值**：有的网关会忽略它（实测请求 1K 回来 1254×1254、请求 2K 回来 1312×1199），
+              实际尺寸以生成出来的图为准。越大通常越贵，1K 一般够看。
+            </span>
           </div>
 
           <label className="settings__field">
@@ -226,6 +280,39 @@ export function ImageSection({ client }: { client: HibotClient }): React.JSX.Ele
             </span>
           </div>
         </>
+      )}
+
+      {/*
+        图片存储：内容寻址的图一旦落盘就没人会删它（会话删了、图重画了，旧文件还在）。
+        数字显示出来、清理做成一次显式点击——不自动删，因为"我现在不用这张"和
+        "我以后还要看这张"只有用户知道。
+      */}
+      {storage === null ? null : (
+        <div className="settings__field" data-testid="settings-image-storage">
+          <span className="settings__label">已生成的图片</span>
+          <div className="settings__field-row">
+            <span className="settings__hint" data-testid="settings-image-storage-text">
+              {storage.count} 张 · {formatMB(storage.bytes)}
+            </span>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() => void prune()}
+              disabled={pruning || storage.count === 0}
+              data-testid="settings-image-prune"
+            >
+              {pruning ? "清理中…" : "清理未使用的图片"}
+            </button>
+          </div>
+          <span className="settings__hint">
+            只删**没有被任何对话引用**的图；还在消息里的图不会动。刚生成的图有一小时保护期。
+          </span>
+          {pruneNote === null ? null : (
+            <span className="settings__status settings__status--ok" role="status" data-testid="settings-image-prune-note">
+              {pruneNote}
+            </span>
+          )}
+        </div>
       )}
     </section>
   );

@@ -58,6 +58,7 @@ import { createTaskStepsRoutes } from "./routes/task-steps.js";
 import { createTransferRoutes } from "./routes/transfer.js";
 import { AvatarValidationError, type AvatarStore } from "./avatars.js";
 import { createBlobStore } from "./blobs.js";
+import { referencedBlobIds } from "./image-refs.js";
 import type { ImageProvider } from "./image-provider.js";
 import { readGlobalTier, writeGlobalTier } from "./config.js";
 import type { EventBus } from "./events.js";
@@ -1391,6 +1392,24 @@ export function buildApp(options: BuildAppOptions): Hono {
         "cache-control": "public, max-age=31536000, immutable",
       },
     });
+  });
+
+  /**
+   * 图占了多少盘。只统计 `<64hex>.png`——目录里的 .tmp 残片不算，免得用户
+   * 看到一个自己清不掉的数字。
+   */
+  app.get(`${API_PREFIX}/images/storage`, (c) => c.json(imageBlobs.stats()));
+
+  /**
+   * 清理**没有被任何消息引用**的图。
+   *
+   * 判定只认消息里的 attachment 片段（见 image-refs.ts）：引用中的一张都不动，
+   * 宁可盘上多留几张，也不要让某条历史消息里的图变成裂的。
+   * 刚落盘的图有 1 小时宽限期（流水线里"先落 blob、后写片段"那几十毫秒看起来像孤儿）。
+   */
+  app.post(`${API_PREFIX}/images/prune`, (c) => {
+    const referenced = referencedBlobIds(messages.listAttachmentContents());
+    return c.json(imageBlobs.prune(referenced));
   });
 
   app.get(`${API_PREFIX}/events`, (c) => {

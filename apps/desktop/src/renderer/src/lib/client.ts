@@ -13,7 +13,9 @@ import type {
   GrantSummary,
   GroupSummaryResponse,
   HealthResponse,
+  ImagePruneResult,
   ImageSettings,
+  ImageStorage,
   ImportResult,
   MessageDelegation,
   ModelSettings,
@@ -42,7 +44,13 @@ import type {
  * 定义只有 @hibot/protocol 那一份；这里 re-export 而不是各写一份形状，
  * 免得某天宿主加了字段、界面还在用影子类型。
  */
-export type { ImageSettings, ImageSize, SaveImageSettingsInput } from "@hibot/protocol";
+export type {
+  ImagePruneResult,
+  ImageSettings,
+  ImageSize,
+  ImageStorage,
+  SaveImageSettingsInput,
+} from "@hibot/protocol";
 import { parseDomainEvent } from "./event-parse.js";
 import { classifyProbe, PROBE_INTERVAL_MS, PROBE_TIMEOUT_MS, shouldProbe } from "./health-probe.js";
 
@@ -256,6 +264,10 @@ export interface HibotClient {
   getImageSettings(): Promise<ImageSettings>;
   /** 保存后返回最新配置；apiKey 省略 = 沿用已存的密钥 */
   saveImageSettings(input: SaveImageSettingsInput): Promise<ImageSettings>;
+  /** 生图图片占了多少磁盘（设置里显示「N 张 · M MB」） */
+  getImageStorage(): Promise<ImageStorage>;
+  /** 删掉没有被任何消息引用的图；返回删了几张、释放多少字节 */
+  pruneImages(): Promise<ImagePruneResult>;
   /**
    * 订阅事件流；返回取消函数。
    *
@@ -828,6 +840,10 @@ export function createClient(origin: string, token: string): HibotClient {
 
     saveImageSettings: (input) =>
       json<ImageSettings>("/v1/settings/image", { method: "PUT", body: JSON.stringify(input) }),
+
+    getImageStorage: () => json<ImageStorage>("/v1/images/storage"),
+
+    pruneImages: () => json<ImagePruneResult>("/v1/images/prune", { method: "POST" }),
 
     saveModelSettings: (input) =>
       json<ModelSettings>("/v1/settings/model", { method: "PUT", body: JSON.stringify(input) }),

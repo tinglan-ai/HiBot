@@ -395,3 +395,27 @@
 
 .msg__attachment-action:hover { color: var(--color-text-secondary); text-decoration: underline; }
 .msg__attachment-action:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+/*
+ * 图取不到时的那一块。与真实图片同一个宽度上限（512），高度小一些——
+ * 一条历史消息里「图没了」不该把整屏撑在大片空白上。
+ */
+.msg__attachment-missing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(100%, 512px);
+  padding: 12px 14px;
+  border: 1px dashed var(--color-border);
+  border-radius: 10px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.msg__attachment-missing-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+  opacity: 0.6;
+}

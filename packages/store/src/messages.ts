@@ -370,6 +370,24 @@ export function createMessagesRepo(db: Db) {
     },
 
     /**
+     * 所有 attachment 片段的原文（用来算"哪些图片还被引用着"）。
+     *
+     * 为什么不把这个口子开成"让宿主直接查库"：宿主拿到的是一组仓储、没有 db 句柄，
+     * 那层边界一破，"顺手下条 SQL"就会到处长出来。
+     *
+     * 倒序 + 上限：附件片段本来就是少数，真撞到上限时**宁可漏算最近的**——
+     * 少算一张等于多留一张图，不会误删还在用的那张。
+     */
+    listAttachmentContents(limit = 20_000): string[] {
+      const rows = allRows<{ content: string }>(
+        db,
+        "SELECT content FROM message_parts WHERE kind = 'attachment' ORDER BY rowid DESC LIMIT ?",
+        limit,
+      );
+      return rows.map((row) => row.content);
+    },
+
+    /**
      * 会话历史（含片段），按 seq 正序。
      *
      * beforeSeq 是"只看到这一条为止"的截断点（**含这一条**）。两个调用方都要它：

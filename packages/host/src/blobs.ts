@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -17,6 +26,21 @@ export interface BlobStore {
   put(bytes: Buffer): { id: string };
   /** 只接受 64 位小写 hex 的 id，其余一律 null（**路径穿越的唯一防线**就是这一行判断） */
   get(id: string): Uint8Array | null;
+  /** 磁盘占用：只统计 `<64hex>.png`，目录里的 .tmp 残片不算进去 */
+  stats(): { count: number; bytes: number };
+  /**
+   * 删掉**没有被任何消息引用**、且落盘超过 `minAgeMs` 的图。
+   *
+   * 为什么要"多久之前"：一张图先落 blob、后才由 turn 写成 attachment 片段，
+   * 中间那几十毫秒里它看起来就是"没人引用"。按年龄过滤把这段竞态挡在门外。
+   *
+   * 返回删了几张、释放多少字节；**任何一张删失败都只跳过**（杀毒软件占着句柄是常态），
+   * 不让一次清理把整个动作报成失败。
+   */
+  prune(
+    referenced: ReadonlySet<string>,
+    options?: { minAgeMs?: number; now?: number },
+  ): { deleted: number; freedBytes: number };
 }
 
 const ID_PATTERN = /^[a-f0-9]{64}$/;
@@ -57,5 +81,55 @@ export function createBlobStore(dir: string): BlobStore {
         return null;
       }
     },
+
+    stats() {
+      let count = 0;
+      let bytes = 0;
+      for (const name of listBlobFiles(dir)) {
+        try {
+          const size = statSync(join(dir, name)).size;
+          count += 1;
+          bytes += size;
+        } catch {
+          // 刚好被别的进程删了：不计入，也不算失败
+        }
+      }
+      return { count, bytes };
+    },
+
+    prune(referenced, options = {}) {
+      const minAgeMs = options.minAgeMs ?? 60 * 60 * 1000;
+      const now = options.now ?? Date.now();
+      let deleted = 0;
+      let freedBytes = 0;
+      for (const name of listBlobFiles(dir)) {
+        const id = name.slice(0, -EXT.length);
+        if (referenced.has(id)) continue;
+        const path = join(dir, name);
+        try {
+          const info = statSync(path);
+          // 刚落的图还没来得及被写进消息：再等等
+          if (now - info.mtimeMs < minAgeMs) continue;
+          rmSync(path, { force: true });
+          deleted += 1;
+          freedBytes += info.size;
+        } catch {
+          // 删不掉就跳过（被占用 / 已经被删）：统计里如实少算一张
+        }
+      }
+      return { deleted, freedBytes };
+    },
   };
+}
+
+/** 目录里所有形如 `<64hex>.png` 的文件名；目录不存在返回空（第一次生图之前就是这样） */
+function listBlobFiles(dir: string): string[] {
+  try {
+    return readdirSync(dir).filter((name) => {
+      if (!name.endsWith(EXT)) return false;
+      return ID_PATTERN.test(name.slice(0, -EXT.length));
+    });
+  } catch {
+    return [];
+  }
 }
