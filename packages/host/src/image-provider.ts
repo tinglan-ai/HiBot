@@ -31,6 +31,14 @@ const DEFAULT_TIMEOUT_MS = 240_000;
 const MAX_DETAIL_CHARS = 300;
 
 /**
+ * 用户按了「停止」时的说法。
+ *
+ * 绝不能写成"已取消，没花钱"：请求已经发出去了，网关那边**可能真的已经计费**。
+ * 说成没花钱，用户就会照着这句话反复点重画，下一次再去怪账单。
+ */
+const CANCELLED_MESSAGE = "生图被停止了（网关那边可能已经计费），这张图没有拿到，也没有存下来。";
+
+/**
  * 生图失败。message 已经是**给用户看的人话**（去哪改、要不要等），
  * 不往上抛英文堆栈：工具层会把它原样交给模型，模型再转述给用户。
  */
@@ -51,8 +59,11 @@ export interface ImageProvider {
    * 为什么 blob 在这里写而不是让工具写：工具拿不到 dataDir（它只认识工作区），
    * 而生成的图必须落在宿主的 blobs-images 下才能被 GET /v1/blobs/<id> 取到。
    * 工具侧用同一份内容算一遍 sha256 就能拼出同一个 id——内容寻址让这件事不需要额外传参。
+   *
+   * signal：用户点「停止」时由工具层传下来。接上它才算真的能停——网关一张图要一两分钟，
+   * 只断模型流的话后台还在接着传（下载 url 那一跳同样是几分钟）。
    */
-  generate(input: { prompt: string; size: ImageSize }): Promise<{ bytes: Buffer }>;
+  generate(input: { prompt: string; size: ImageSize; signal?: AbortSignal }): Promise<{ bytes: Buffer }>;
 }
 
 export interface ImageProviderOptions {
@@ -85,8 +96,19 @@ function sanitize(text: string): string {
     .slice(0, MAX_DETAIL_CHARS);
 }
 
+/**
+ * 读 body / 下载被掐断时，undici 抛的是 AbortError 或 TimeoutError。
+ *
+ * 两者都算"按时间或按人结束的"，但**都不是网关的说法**——所以不能当"网关报错"处理。
+ */
 const isTimeout = (error: unknown): boolean =>
   error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+
+/** 超时那句人话。与"被停止"分开：等 240 秒和按停止是两件事 */
+const timeoutMessage = (timeoutMs: number): string =>
+  "生图超时了：" +
+  String(Math.round(timeoutMs / 1000)) +
+  " 秒内没拿到图。这个网关一张图要一两分钟，过一会儿再试。";
 
 /** 从网关的错误体里挖出那句人话：{error:{message}} / {message} / 纯文本都见过 */
 async function gatewayMessage(res: Response): Promise<string | null> {
@@ -145,7 +167,12 @@ async function readImageBytes(
   download: (url: string) => Promise<Response>,
   timeoutMs: number,
 ): Promise<Buffer> {
-  const body: unknown = await res.json().catch(() => null);
+  // 读 body 途中被停止/超时的话，把原因放上去让调用方分辨：吞掉就变成"网关没给图"，
+  // 而那是另一回事（一个是钱可能已经花了、一个是被网关糊弄了）
+  const body: unknown = await res.json().catch((error: unknown) => {
+    if (isTimeout(error)) throw error;
+    return null;
+  });
   const rawData = typeof body === "object" && body !== null ? (body as { data?: unknown }).data : undefined;
   const data = Array.isArray(rawData) ? (rawData as unknown[]) : [];
   const first = data[0];
@@ -261,6 +288,20 @@ export function createImageProvider(options: ImageProviderOptions): ImageProvide
         throw new ImageGenError("生图网关的 API Key 读不出来了（可能换了机器或账户）。到「设置 → 生图」重新填一次。");
       }
 
+      /**
+       * 用户的停止信号与 240 秒超时合成一个：两条路都得能中断这次请求。
+       *
+       * 为什么不是各给各的：一次生图最多两个 fetch（生成 + 下载 url），
+       * 任何一个环节还拿着旧信号，用户在下载阶段按停止就依然停不下来。
+       */
+      const requested = input.signal;
+      const cancelled = (): boolean => requested?.aborted === true;
+      // 进来就已经按了停止：一次请求都不发（发出去就可能计费，别让"停止"变成"还是发出去了"）
+      if (cancelled()) throw new ImageGenError(CANCELLED_MESSAGE);
+
+      const budget = AbortSignal.timeout(timeoutMs);
+      const signal = requested === undefined ? budget : AbortSignal.any([requested, budget]);
+
       let res: Response;
       try {
         res = await doFetch(config.baseURL + "/images/generations", {
@@ -272,23 +313,33 @@ export function createImageProvider(options: ImageProviderOptions): ImageProvide
             n: 1,
             size: SIZE_PIXELS[input.size],
           }),
-          signal: AbortSignal.timeout(timeoutMs),
+          signal,
         });
       } catch (error) {
-        if (isTimeout(error)) {
-          throw new ImageGenError(
-            "生图超时了：" +
-              String(Math.round(timeoutMs / 1000)) +
-              " 秒内没拿到图。这个网关一张图要一两分钟，过一会儿再试。",
-          );
-        }
+        // 先判停止再判超时：两者都表现为 AbortError，反过来就会对按了停止的用户说
+        // "240 秒内没拿到图"——他明明是自己按的，而且钱可能已经花了
+        if (cancelled()) throw new ImageGenError(CANCELLED_MESSAGE);
+        if (isTimeout(error)) throw new ImageGenError(timeoutMessage(timeoutMs));
         const detail = error instanceof Error ? sanitize(error.message) : String(error);
         throw new ImageGenError("连不上生图网关：" + detail);
       }
 
       if (!res.ok) throw new ImageGenError(await describeFailure(res));
 
-      const bytes = await readImageBytes(res, (url) => doFetch(url, { signal: AbortSignal.timeout(timeoutMs) }), timeoutMs);
+      let bytes: Buffer;
+      try {
+        // 下载那一跳用同一个信号：图已经在传了，更得能停
+        bytes = await readImageBytes(res, (url) => doFetch(url, { signal }), timeoutMs);
+      } catch (error) {
+        if (cancelled()) throw new ImageGenError(CANCELLED_MESSAGE);
+        if (isTimeout(error)) throw new ImageGenError(timeoutMessage(timeoutMs));
+        // readImageBytes 抛的 ImageGenError 已经写好人话（空图 / 下载失败 / 没有图），原样出去
+        throw error;
+      }
+
+      // 停下之后才到手的字节不落盘：钱可能已经花了，但本地不留一张谁也不知道来历的图
+      if (cancelled()) throw new ImageGenError(CANCELLED_MESSAGE);
+
       // 存进内容寻址 blob：工具返回的 imageUrl 是 /v1/blobs/<sha256>，两边算的是同一份内容
       blobs.put(bytes);
       return { bytes };

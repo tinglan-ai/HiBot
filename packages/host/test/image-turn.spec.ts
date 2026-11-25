@@ -19,7 +19,21 @@ import {
  * 这条都会红——这也正是它存在的唯一理由。
  */
 
-const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("turn-png")]);
+/**
+ * 一张 1×1 的 PNG 头（33 字节）。真图不必有：这条要验的是"网关回来 → 头部读宽高 → attachment 带上"，
+ * 而工具只读 IHDR 里的两个数。宽高写成 1/1，好断言"没读错偏移"。
+ */
+const PNG = (() => {
+  const head = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(head, 0);
+  head.writeUInt32BE(13, 8);
+  head.write("IHDR", 12, "latin1");
+  head.writeUInt32BE(1, 16);
+  head.writeUInt32BE(1, 20);
+  head[24] = 8;
+  head[25] = 6;
+  return head;
+})();
 const API_KEY = ["sk", "test", "img", "4242"].join("-");
 
 const approvalIdOf = (text: string): string => {
@@ -109,6 +123,15 @@ describe("生图：从一句话到界面能显示的图", () => {
     const all = events.join("");
     expect(all).toContain("event: tool.call.finished");
     expect(all).toContain('"status":"ok"');
+
+    // 4) attachment 片段带上 PNG 头里的宽高：渲染器才能在图解码前把那一行留好
+    const parts = host.messages.listBySession(sessionId).find((m) => m.role === "assistant")?.parts ?? [];
+    const content = JSON.parse(parts.find((part) => part.kind === "attachment")?.content ?? "{}") as {
+      width?: number;
+      height?: number;
+    };
+    expect(content.width).toBe(1);
+    expect(content.height).toBe(1);
 
     host.db.close();
   });

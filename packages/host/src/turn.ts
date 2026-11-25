@@ -1621,6 +1621,14 @@ interface ImageAttachment {
   alt?: string;
   /** 工作区里的绝对路径（有就给，方便用户直接去拿文件） */
   path?: string;
+  /**
+   * 像素宽高（工具从 PNG 的 IHDR 读的）。
+   *
+   * 为什么要带上：渲染器拿不到宽高时只能等图解码出来才撑开那一行，
+   * 虚拟滚动就会先按"图还没来"排一遍再跳一次。读不出来就不带这两个字段。
+   */
+  width?: number;
+  height?: number;
 }
 
 /**
@@ -1670,12 +1678,24 @@ function imageAttachmentOf(result: ToolResult, toolArgs: unknown): ImageAttachme
   if (typeof url !== "string" || !url.startsWith("/v1/blobs/")) return null;
   const alt = promptOf(toolArgs);
   const path = fields["path"];
+  /**
+   * 宽高只认正整数，而且必须成对：虚拟滚动会拿它当行高用，
+   * 0、负数、小数、"1024" 这种字符串都会排出一个假的框——比不带更糟。
+   */
+  const width = pixelCount(fields["width"]);
+  const height = pixelCount(fields["height"]);
   return {
     kind: "image",
     url,
     ...(alt === "" ? {} : { alt }),
     ...(typeof path === "string" && path !== "" ? { path } : {}),
+    ...(width === null || height === null ? {} : { width, height }),
   };
+}
+
+/** 像素数：正整数才算数，其余（小数、字符串、0、负数）一律 null */
+function pixelCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
 }
 
 /** 生图工具的提示词（alt 的来源）。按码点取前 60 个，切在 emoji 中间不会留半个字。 */

@@ -441,8 +441,9 @@ export function parseToolCard(content: string): ToolCard | null {
 /**
  * 对话流里的图片附件（kind === "attachment" 的片段内容）。
  *
- * 片段 content 是一段 JSON：`{"kind":"image","url":"/v1/blobs/<sha256>","alt":"…","path":"…"}`。
- * alt / path 都是可选的，宿主给不出来时就不给——这里不编默认值，由渲染那层决定说什么。
+ * 片段 content 是一段 JSON：`{"kind":"image","url":"/v1/blobs/<sha256>","alt":"…","path":"…","width":1024,"height":1024}`。
+ * alt / path / width / height 都是可选的，宿主给不出来时就不给——这里不编默认值，
+ * 由渲染那层决定说什么（缺宽高就只是没有预留高度，图照样显示）。
  */
 export interface ImageAttachment {
   /** 相对宿主的路径，形如 /v1/blobs/<64 位 sha256> */
@@ -451,6 +452,19 @@ export interface ImageAttachment {
   alt: string | null;
   /** 工作区里的绝对路径（「复制路径」用）；没有就是 null */
   path: string | null;
+  /**
+   * 像素宽高（宿主从 PNG 头里读的）。
+   *
+   * 给 <img> 的 width/height 用：浏览器拿到这两个数就能在解码前把那一行留好，
+   * 虚拟滚动不会先按"图还没来"排一遍再跳。读不出来就是 null（旧数据也没有）。
+   */
+  width: number | null;
+  height: number | null;
+}
+
+/** 像素数：正整数才算数，其余（小数、字符串、0、负数）一律 null——假的框比没有更糟 */
+function pixelCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
 }
 
 /**
@@ -485,7 +499,11 @@ export function parseImageAttachment(content: string): ImageAttachment | null {
   }
   const alt = typeof record.alt === "string" && record.alt.trim() !== "" ? record.alt : null;
   const path = typeof record.path === "string" && record.path.trim() !== "" ? record.path : null;
-  return { url, alt, path };
+  // 宽高要么两个都是正整数，要么都不带：只对一个，撑出来的框一定是错的
+  const width = pixelCount(record.width);
+  const height = pixelCount(record.height);
+  const sized = width !== null && height !== null;
+  return { url, alt, path, width: sized ? width : null, height: sized ? height : null };
 }
 
 /** 一条还没送出去的消息在界面上的样子（§4.4） */

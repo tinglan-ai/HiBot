@@ -30,6 +30,27 @@ const GenerateImageInput = z.object({
 
 const pad2 = (n: number): string => String(n).padStart(2, "0");
 
+/**
+ * PNG 头里的像素宽高。
+ *
+ * 为什么要它：attachment 片段带上宽高，渲染器的 <img> 才能在解码之前就把那一行撑好；
+ * 否则虚拟滚动先按"图还没加载"排一遍，解码出来再跳一次。字节就在手里，不必再读盘或再下载。
+ *
+ * 布局：8 字节签名 | 4 字节块长 | 4 字节类型 "IHDR" | 4 字节宽 | 4 字节高 …
+ * 认不出就返回 null——**宁可不带，也不编一个尺寸**（错的宽高比没有更糟）。
+ */
+function pngSize(bytes: Buffer): { width: number; height: number } | null {
+  // 到第 24 字节才够读完 IHDR 里的宽高
+  if (bytes.length < 24) return null;
+  // 签名与块类型都核一遍：任意二进制（网关也可能回 JPEG）不该被当成 PNG 读出两个随机数
+  if (bytes.readUInt32BE(0) !== 0x89504e47 || bytes.readUInt32BE(4) !== 0x0d0a1a0a) return null;
+  if (bytes.toString("latin1", 12, 16) !== "IHDR") return null;
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  // 0 不是合法像素数（PNG 规范要求 ≥1）：读成 0 就当没读出来
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
 /** yyyymmdd-hhmmss（本地时间：用户在自己机器上找文件，认的是这个） */
 function timeStamp(now: Date): string {
   return (
@@ -91,9 +112,20 @@ export const generateImageTool: ToolDefinition<z.infer<typeof GenerateImageInput
     const size: ImageSize = input.size ?? "1k";
     let bytes: Buffer;
     try {
-      const generated = await images.generate({ prompt: input.prompt, size });
+      // ctx.signal 一路带到宿主：用户点「停止」时那次 fetch 才会真的被掐掉
+      const generated = await images.generate({ prompt: input.prompt, size, signal: ctx.signal });
       bytes = generated.bytes;
     } catch (error) {
+      /**
+       * 用户按了停止：文案必须诚实。
+       *
+       * 请求已经发出去了，网关那边**可能已经计费**——写成"已取消/没花钱"，
+       * 用户会以为这次白停了，下次照样点。所以这句不用"生图失败："开头：
+       * 那不是一次没花钱的失败。
+       */
+      if (ctx.signal.aborted) {
+        return { content: "生成被停止了（网关那边可能已经计费）。这张图没有拿到，也没有存下来。", isError: true };
+      }
       // 宿主的 message 已经是人话（未配置 / 401 / 429 / 超时 …），原样转述给模型
       const message = error instanceof Error ? error.message : String(error);
       return { content: "生图失败：" + message, isError: true };
@@ -135,8 +167,16 @@ export const generateImageTool: ToolDefinition<z.infer<typeof GenerateImageInput
 
     // id 与宿主的 blob 是同一套算法（sha256(内容)），所以那边存的就是这一张
     const id = createHash("sha256").update(bytes).digest("hex");
+    // 宽高给宿主拼 attachment 用；读不出来就不带这两个字段（见 pngSize）
+    const dims = pngSize(bytes);
     return {
-      content: JSON.stringify({ ok: true, imageUrl: "/v1/blobs/" + id, path: abs, bytes: bytes.length }),
+      content: JSON.stringify({
+        ok: true,
+        imageUrl: "/v1/blobs/" + id,
+        path: abs,
+        bytes: bytes.length,
+        ...(dims === null ? {} : dims),
+      }),
       // 写给界面与审计：这一轮动了哪个文件（模型只看 content）
       meta: { filesChanged: [abs] },
     };
