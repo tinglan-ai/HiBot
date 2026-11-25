@@ -133,6 +133,20 @@ export const sendHotkeyTool: ToolDefinition<z.infer<typeof SendHotkeyInput>> = {
       ctx.signal,
     );
     if (!result.ok) {
+      /**
+       * 没抢到前台就**一个键都没发**。
+       *
+       * SendKeys 只把键发给前台窗口，而 Windows 默认不许后台进程抢前台——不检查的后果
+       * 是工具回"已发送"、用户以为按了、其实什么都没发生（真机上是网易UU远程占着前台时发现的）。
+       * 这里如实报失败，并给出下一步：先 window_control 激活，或手动点一下目标窗口。
+       */
+      if (result.reason === "notforeground") {
+        const title = result.window?.title ?? input.window ?? "";
+        throw new ToolError(
+          "PATH_DENIED",
+          `没能把「${title}」切到前台，按键没有发送（可能被别的窗口占着前台）。可以先用 window_control 的 activate 激活它，或者手动点一下那个窗口再试。`,
+        );
+      }
       throw new ToolError("BAD_ARGS", `发送「${parsed.label}」时出错了：${result.detail ?? "没有更多信息"}`);
     }
     const where = target.title === "" ? "当前窗口" : `「${target.title}」`;

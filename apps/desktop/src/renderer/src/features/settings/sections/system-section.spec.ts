@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeBundle } from "./system-section.js";
+import { describeBundle, exportNote } from "./system-section.js";
 
 /** 一个 meta.counts 形状的包。counts 是唯一被 describeBundle 读的东西，其余字段摆着不走 */
 const bundle = (counts: Record<string, number>) => ({
@@ -40,5 +40,26 @@ describe("describeBundle", () => {
     expect(describeBundle(null).error).toBe("这个文件不是 HiBot 的导出包。");
     // meta 在但没有 counts：老包，摘要留空由调用方说"导入完才知道"，不能拿零冒充
     expect(describeBundle({ meta: { formatVersion: 1 } })).toEqual({ summary: "", error: null });
+  });
+});
+describe("exportNote（导出当场就要说清带没带走图）", () => {
+  it("有图时说张数", () => {
+    const json = JSON.stringify({ meta: { counts: { images: 3 }, notes: [] } });
+    expect(exportNote(json)).toBe("（含 3 张图片）");
+  });
+
+  it("有跳过时把与图有关的那句也带上（否则他要等换机器才发现）", () => {
+    const json = JSON.stringify({
+      meta: { counts: { images: 1 }, notes: ["有 1 张图没有随包导出：单张超过 8MB。", "2 条用量记录没搬"] },
+    });
+    expect(exportNote(json)).toContain("含 1 张图片");
+    expect(exportNote(json)).toContain("单张超过 8MB");
+    expect(exportNote(json)).not.toContain("用量");
+  });
+
+  it("没有图、没有相关说明时一个字都不加", () => {
+    expect(exportNote(JSON.stringify({ meta: { counts: {} } }))).toBe("");
+    expect(exportNote(JSON.stringify({ meta: { notes: ["别的表的跳过原因"] } }))).toBe("");
+    expect(exportNote("{坏 JSON")).toBe("");
   });
 });

@@ -214,6 +214,37 @@ function exportFileName(extension: string, now = new Date()): string {
  *
  * 导出只为了单测能直接调它（本目录的 spec）：这是纯函数，口径只该有一份。
  */
+/**
+ * 导出成功时那句附注：带走了几张图、有没有图被跳过。
+ *
+ * 为什么要在**导出这一侧**说：跳过信息本来就写在包的 `meta.notes` 里，可那是给
+ * **导入的人**看的；导出的人如果当场看不到，他会以为全都带走了，直到换机器才发现。
+ * 这里直接从刚导出的 JSON 里读，不新增接口。
+ */
+export function exportNote(json: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return "";
+  }
+  const meta = (parsed as { meta?: unknown }).meta;
+  if (typeof meta !== "object" || meta === null) return "";
+  const counts = (meta as { counts?: unknown }).counts;
+  const images =
+    typeof counts === "object" && counts !== null && typeof (counts as { images?: unknown }).images === "number"
+      ? (counts as { images: number }).images
+      : 0;
+  const rawNotes = (meta as { notes?: unknown }).notes;
+  const notes = Array.isArray(rawNotes) ? rawNotes.filter((item): item is string => typeof item === "string") : [];
+  // notes 里也有别的事（比如某张表跳过的原因），这里只要跟图有关的
+  const imageNotes = notes.filter((note) => note.includes("图"));
+  const parts: string[] = [];
+  if (images > 0) parts.push(`含 ${images} 张图片`);
+  parts.push(...imageNotes);
+  return parts.length === 0 ? "" : `（${parts.join("；")}）`;
+}
+
 export function describeBundle(raw: unknown): { summary: string; error: string | null } {
   if (typeof raw !== "object" || raw === null) return { summary: "", error: "这个文件不是 HiBot 的导出包。" };
   const meta = (raw as { meta?: unknown }).meta;
@@ -226,9 +257,12 @@ export function describeBundle(raw: unknown): { summary: string; error: string |
   };
   const artifacts = pick("taskArtifacts");
   const artifactsLine = artifacts === 0 ? "" : `、${artifacts} 个产物`;
+  // 图片只在真有的时候说：0 张时写出来等于提醒用户"你没有图"（没有信息）
+  const images = pick("images");
+  const imagesLine = images === 0 ? "" : `、${images} 张图片`;
   return {
     // 与 importSummary 同一套说法：用户在两处读到的是同一件事，措辞不该各变一套
-    summary: `${pick("bots")} 个 Bot、${pick("sessions")} 个会话、${pick("messages")} 条消息、${pick("taskRuns")} 条任务、${pick("taskSteps")} 步${artifactsLine}`,
+    summary: `${pick("bots")} 个 Bot、${pick("sessions")} 个会话、${pick("messages")} 条消息、${pick("taskRuns")} 条任务、${pick("taskSteps")} 步${artifactsLine}${imagesLine}`,
     error: null,
   };
 }
@@ -249,7 +283,13 @@ function importSummary(result: ImportResult): string {
   const steps = imported["taskSteps"] ?? 0;
   const artifacts = imported["taskArtifacts"] ?? 0;
   const skippedTotal = result.skipped.reduce((sum, row) => sum + row.count, 0);
-  const head = `已导入 ${bots} 个 Bot、${sessions} 个会话、${messages} 条消息、${tasks} 条任务、${steps} 步、${artifacts} 个产物`;
+  // 图片单独说：它不在 imported 表里（表是库里的行，图是磁盘上的文件），
+  // 混进上面那串数字会让人以为"图也算一条记录"
+  const imageLine =
+    result.images.imported > 0 || result.images.skipped > 0
+      ? `、${result.images.imported} 张图片${result.images.skipped > 0 ? `（${result.images.skipped} 张没带进来，原因见下）` : ""}`
+      : "";
+  const head = `已导入 ${bots} 个 Bot、${sessions} 个会话、${messages} 条消息、${tasks} 条任务、${steps} 步、${artifacts} 个产物${imageLine}`;
   const otherMachine =
     result.artifactPathsFromOtherMachine > 0
       ? " 任务产物路径来自另一台机器，可能对不上当前的目录。"
@@ -286,9 +326,14 @@ function DataSection(): React.JSX.Element {
     setStatus({ text: scope === "full" ? "正在导出全部数据…" : "正在导出配置…", tone: "ok" });
     try {
       const json = await client.exportBundle(scope);
+      const note = scope === "full" ? exportNote(json) : "";
       const saved = await bridge.saveExportFile({ defaultName: exportFileName("json"), content: json });
       // 取消保存不是失败：用户自己关掉了保存框，这时候报红字会让人以为导出坏了
-      setStatus(saved.saved ? { text: "已导出。包里没有密钥，换台电脑导入后要重填 API Key。", tone: "ok" } : { text: "没有保存（保存框被取消了）。", tone: "ok" });
+      setStatus(
+        saved.saved
+          ? { text: `已导出${note}。包里没有密钥，换台电脑导入后要重填 API Key。`, tone: "ok" }
+          : { text: "没有保存（保存框被取消了）。", tone: "ok" },
+      );
     } catch (error) {
       setStatus({ text: errorText(error), tone: "bad" });
     } finally {
