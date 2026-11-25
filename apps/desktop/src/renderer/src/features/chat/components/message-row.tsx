@@ -139,7 +139,19 @@ function AttachmentImage({ image }: { image: ImageAttachment }): React.JSX.Eleme
         E2E 就是这样）里那一步永远不来，图一直是 naturalWidth=0。
         这是被 e2e/image-gen.spec.ts 真抓到的一回：接口 200、PNG 合法、浏览器就是不解码。
       */}
-      <img className="msg__attachment-image" src={blobUrl(image.url)} alt={image.alt ?? "Bot 生成的图片"} />
+      {/*
+        width/height 不是用来定尺寸的（CSS 仍然 max-width: min(100%, 512px) + height: auto，
+        比例由浏览器按属性里的宽高维持）：它的作用是让浏览器在解码之前就知道该留多大一块地方。
+        没有这两个属性的话，长会话里图一解码出来，整行会突然长高，虚拟滚动就得跳一次。
+      */}
+      <img
+        className="msg__attachment-image"
+        src={blobUrl(image.url)}
+        alt={image.alt ?? "Bot 生成的图片"}
+        {...(image.width === null || image.height === null
+          ? {}
+          : { width: image.width, height: image.height })}
+      />
       {/*
         只有知道文件在哪儿时才给动作：宿主没给 path 时先复制一个"猜出来的路径"
         等于骗用户去资源管理器里找一个不存在的地方。

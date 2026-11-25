@@ -117,6 +117,38 @@ describe("消息里的图片附件", () => {
     expect(withoutPath).not.toContain('data-testid="msg-attachment-copy"');
   });
 
+  it("带宽高时 <img> 上也带：浏览器才能在解码前留好那一行，虚拟滚动不跳", () => {
+    const html = render([attachment(JSON.stringify({ kind: "image", url: BLOB, width: 1024, height: 768 }))]);
+
+    expect(html).toContain("<img");
+    expect(html).toContain('width="1024"');
+    expect(html).toContain('height="768"');
+  });
+
+  it("没有宽高就不带这两个属性（旧数据、或者宿主没读出 IHDR）", () => {
+    const html = render([attachment(JSON.stringify({ kind: "image", url: BLOB }))]);
+
+    expect(html).toContain("<img");
+    expect(html).not.toContain("width=");
+    expect(html).not.toContain("height=");
+  });
+
+  it("宽高不是正整数、或者只给一个：当没有，不给一个假的框", () => {
+    const cases: Array<Record<string, unknown>> = [
+      { width: 0, height: 1024 },
+      { width: -1024, height: 1024 },
+      { width: 1024.5, height: 768.5 },
+      { width: "1024", height: "768" },
+      { width: 1024 },
+    ];
+    for (const dims of cases) {
+      const html = render([attachment(JSON.stringify({ kind: "image", url: BLOB, ...dims }))]);
+      expect(html, JSON.stringify(dims)).toContain("<img");
+      expect(html, JSON.stringify(dims)).not.toContain("width=");
+      expect(html, JSON.stringify(dims)).not.toContain("height=");
+    }
+  });
+
   it("文字与图共存时两样都在：一张图不该顶掉同一段正文", () => {
     const html = render([
       textPart("画好了："),

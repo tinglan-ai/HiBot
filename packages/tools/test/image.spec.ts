@@ -17,8 +17,26 @@ function tempRoot(): string {
   return dir;
 }
 
-/** 一个只有 PNG 签名的小字节串：工具不解析像素，只保证"非空 + 能落盘" */
+/** 一个只有 PNG 签名的小字节串：工具不校验像素，只保证"非空 + 能落盘" */
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("body")]);
+
+/**
+ * 一个真 PNG 的头（33 字节：签名 + IHDR + CRC 位置）。
+ *
+ * 工具只读前 24 字节里的宽高，不需要像素数据也不需要 CRC——写真的头部数据就够了，
+ * 比造一张真图更省事，也不会因为"字节其实是假的"而掩盖解析错误。
+ */
+function pngHeader(width: number, height: number): Buffer {
+  const head = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(head, 0);
+  head.writeUInt32BE(13, 8); // IHDR 数据长度
+  head.write("IHDR", 12, "latin1");
+  head.writeUInt32BE(width, 16);
+  head.writeUInt32BE(height, 20);
+  head[24] = 8; // bit depth
+  head[25] = 6; // color type（RGBA）
+  return head;
+}
 
 function context(root: string, images?: ImageGenerator): ToolContext {
   const base: ToolContext = { workspaceRoot: root, tier: "workspace", signal: new AbortController().signal };
@@ -82,6 +100,85 @@ describe("generate_image：成功路径", () => {
     expect(payload.path.startsWith(join(root, "generated"))).toBe(true);
     // 工作区里除了 generated/ 不该冒出别的东西
     expect(readdirSync(root)).toEqual(["generated"]);
+  });
+});
+
+describe("generate_image：宽高（给 attachment 用）", () => {
+  it("PNG 头里的宽高写进回执：渲染器才能在解码前把那一行撑好", async () => {
+    const root = tempRoot();
+    const { images } = recorder(pngHeader(1024, 768));
+    const result = await generateImageTool.execute({ prompt: "海报" }, context(root, images));
+
+    const payload = JSON.parse(result.content) as { width?: number; height?: number; bytes: number };
+    expect(payload.width).toBe(1024);
+    expect(payload.height).toBe(768);
+    // 图本身照旧落盘（回执里多两个数字不该改变落盘那一步）
+    expect(payload.bytes).toBe(pngHeader(1024, 768).length);
+  });
+
+  it("不是 PNG / 头被截断 / 宽高是 0：不带这两个字段（宁缺勿编）", async () => {
+    const cases: Array<{ name: string; bytes: Buffer }> = [
+      { name: "只有签名", bytes: PNG },
+      { name: "被截断的签名", bytes: Buffer.from([0x89, 0x50]) },
+      { name: "JPEG", bytes: Buffer.from("ffd8ffe000104a464946", "hex") },
+      { name: "宽高是 0", bytes: pngHeader(0, 0) },
+    ];
+    for (const { name, bytes } of cases) {
+      const root = tempRoot();
+      const { images } = recorder(bytes);
+      const result = await generateImageTool.execute({ prompt: "猫" }, context(root, images));
+      const payload = JSON.parse(result.content) as Record<string, unknown>;
+      expect("width" in payload, name).toBe(false);
+      expect("height" in payload, name).toBe(false);
+    }
+  });
+});
+
+describe("generate_image：能用「停止」中断", () => {
+  it("把 ctx.signal 原样带下去：宿主据此才掐得掉那次请求", async () => {
+    const root = tempRoot();
+    const controller = new AbortController();
+    let seen: AbortSignal | undefined;
+    const images: ImageGenerator = {
+      async generate(input) {
+        seen = input.signal;
+        return { bytes: PNG };
+      },
+    };
+
+    await generateImageTool.execute(
+      { prompt: "猫" },
+      { workspaceRoot: root, tier: "workspace", signal: controller.signal, images },
+    );
+    expect(seen).toBe(controller.signal);
+  });
+
+  it("被停止时的文案说清「可能已经计费」，不粉饰成没花钱", async () => {
+    const root = tempRoot();
+    const controller = new AbortController();
+    const result = await generateImageTool.execute(
+      { prompt: "猫" },
+      {
+        workspaceRoot: root,
+        tier: "workspace",
+        signal: controller.signal,
+        images: {
+          async generate() {
+            // 真实序列：用户点停止 → ctx.signal 中断 → 宿主那边的 fetch 抛错
+            controller.abort();
+            throw new DOMException("This operation was aborted", "AbortError");
+          },
+        },
+      },
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain("生成被停止了");
+    // 钱可能已经花出去了：不能让用户以为"停了就没花钱"
+    expect(result.content).toContain("可能已经计费");
+    expect(result.content).not.toContain("没花钱");
+    // 一个字节都没拿到：不该有任何文件落盘
+    expect(readdirSync(root)).toEqual([]);
   });
 });
 

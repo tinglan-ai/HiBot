@@ -174,7 +174,13 @@ export type ImageSize = "1k" | "2k" | "4k";
  * 失败一律抛错，message 已经是给用户看的人话（哪一步不行、要不要等）。
  */
 export interface ImageGenerator {
-  generate(input: { prompt: string; size: ImageSize }): Promise<{ bytes: Buffer; path?: string }>;
+  /**
+   * signal：用户点「停止」时要真的掐掉这次请求。
+   *
+   * 不传就等于"停了也照旧传完"：生图一张图要一两分钟，网关那边既花了钱、
+   * 本地又白等——用户看到的却是"已停止"。
+   */
+  generate(input: { prompt: string; size: ImageSize; signal?: AbortSignal }): Promise<{ bytes: Buffer; path?: string }>;
 }
 
 export interface ToolContext {

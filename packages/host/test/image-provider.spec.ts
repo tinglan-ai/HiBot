@@ -46,6 +46,23 @@ function json(body: unknown, status = 200): Response {
 const b64Response = (): Response =>
   json({ created: 1, background: "opaque", data: [{ b64_json: PNG.toString("base64") }] });
 
+/**
+ * 一个"头回来了、body 永远传不完"的网关。
+ *
+ * 实测那个网关就是这样：1K 图 240 秒都还在下载 body。掐断时让流报错，
+ * 和真实网络被中断完全一样——这样"能不能停"验的是信号接线，不是假的 resolved。
+ */
+function stalledBody(signal: AbortSignal | null | undefined): Response {
+  const body = new ReadableStream<Uint8Array>({
+    start(stream) {
+      const stop = (): void => stream.error(signal?.reason ?? new DOMException("aborted", "AbortError"));
+      if (signal?.aborted === true) stop();
+      else signal?.addEventListener("abort", stop, { once: true });
+    },
+  });
+  return new Response(body, { headers: { "content-type": "application/json" } });
+}
+
 const save = (provider: Provider, apiKey?: string) =>
   provider.save({
     baseURL: BASE_URL,
@@ -144,14 +161,17 @@ describe("生图网关：失败要说人话", () => {
     expect(error.message).toContain("sk-***");
   });
 
-  it("超时说清等了多久，且不冒充成'网关坏了'", async () => {
+  it("超时说清等了多久，且不冒充成'网关坏了'也不冒充成'被停止'", async () => {
     const { provider } = harness(() => {
       const error = new Error("The operation was aborted due to timeout");
       error.name = "TimeoutError";
       throw error;
     });
     save(provider, API_KEY);
-    await expect(provider.generate({ prompt: "猫", size: "1k" })).rejects.toThrow(/超时/);
+    const error = (await provider.generate({ prompt: "猫", size: "1k" }).catch((e: unknown) => e)) as Error;
+    expect(error.message).toContain("超时");
+    // 等 240 秒和用户按停止是两件事：文案不能串
+    expect(error.message).not.toContain("被停止");
   });
 
   it("data 里既没有 b64_json 也没有 url 时不写空文件", async () => {
@@ -159,6 +179,66 @@ describe("生图网关：失败要说人话", () => {
     save(provider, API_KEY);
     await expect(provider.generate({ prompt: "猫", size: "1k" })).rejects.toThrow(/b64_json/);
     expect(readdirSync(dataDir)).not.toContain("blobs-images");
+  });
+});
+
+describe("生图：能被「停止」真的中断", () => {
+  it("已经按了停止：立刻以「被停止」结束，一次请求都不发、不落 blob", async () => {
+    const { dataDir, provider, calls } = harness(b64Response);
+    save(provider, API_KEY);
+    const controller = new AbortController();
+    controller.abort();
+
+    const error = (await provider
+      .generate({ prompt: "猫", size: "1k", signal: controller.signal })
+      .catch((e: unknown) => e)) as Error;
+
+    expect(error).toBeInstanceOf(ImageGenError);
+    expect(error.message).toContain("被停止");
+    // 钱可能已经花出去了：文案里必须留着这句，不能让用户以为"停了就没花钱"
+    expect(error.message).toContain("可能已经计费");
+    expect(calls).toHaveLength(0);
+    expect(readdirSync(dataDir)).not.toContain("blobs-images");
+  });
+
+  it("传到一半按停止：以「被停止」结束，且不落 blob（后台不再接着传）", async () => {
+    const { dataDir, provider } = harness((_url, init) => stalledBody(init?.signal));
+    save(provider, API_KEY);
+
+    const controller = new AbortController();
+    const pending = provider.generate({ prompt: "猫", size: "1k", signal: controller.signal });
+    // 请求已经发出去了（假网关挂着不回 body），此刻用户点了停止
+    const stoppedAt = Date.now();
+    controller.abort();
+
+    const error = (await pending.catch((e: unknown) => e)) as Error;
+    expect(error).toBeInstanceOf(ImageGenError);
+    expect(error.message).toContain("被停止");
+    expect(error.message).toContain("可能已经计费");
+    // 真的掐断了：必须在"被停止"这一刻就结束，而不是等那个 1 秒的假超时到点。
+    // 没有这条，"后台还在传 4 分钟"这个 bug 是验不出来的——文案一样是"被停止"。
+    expect(Date.now() - stoppedAt).toBeLessThan(500);
+    expect(readdirSync(dataDir)).not.toContain("blobs-images");
+  });
+
+  it("下载 url 那一步用的是同一个信号：停止时连下载一起掐掉", async () => {
+    const { provider, calls } = harness((url) =>
+      url.endsWith("/images/generations")
+        ? json({ data: [{ url: "https://cdn.example.com/a.png" }] })
+        : new Response(PNG, { headers: { "content-type": "image/png" } }),
+    );
+    save(provider, API_KEY);
+
+    const controller = new AbortController();
+    const { bytes } = await provider.generate({ prompt: "猫", size: "1k", signal: controller.signal });
+    expect(bytes.equals(PNG)).toBe(true);
+
+    // 下载那一跳拿到的必须是那条合并后的信号，而不是一个只认超时的
+    const downloadSignal = calls[1]?.init?.signal;
+    expect(downloadSignal).toBeInstanceOf(AbortSignal);
+    expect(downloadSignal?.aborted).toBe(false);
+    controller.abort();
+    expect(downloadSignal?.aborted).toBe(true);
   });
 });
 
