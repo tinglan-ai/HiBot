@@ -1,10 +1,14 @@
 import {
   EXPORT_FORMAT_VERSION,
+  EXPORT_MAX_BYTES,
+  EXPORT_MAX_IMAGE_BYTES,
+  EXPORT_MAX_IMAGE_TOTAL_BYTES,
   type ExportApproval,
   type ExportAuditEntry,
   type ExportBot,
   type ExportBundle,
   type ExportBundleMeta,
+  type ExportImage,
   type ExportMessage,
   type ExportProvider,
   type ExportScope,
@@ -296,9 +300,175 @@ export function buildExportBundle(input: BuildBundleInput): ExportBundle {
   return { meta, providers, bots, ui: input.ui, sessions, messages, taskRuns, approvals, audit, usage };
 }
 
+/**
+ * 消息片段里的图引用：attachment 的 content 是
+ * `{"kind":"image","url":"/v1/blobs/<sha256>","alt"?,...}`，这里只认那个 url。
+ */
+const BLOB_URL_PATTERN = /^\/v1\/blobs\/([a-f0-9]{64})$/u;
+const IMAGE_ID_PATTERN = /^[a-f0-9]{64}$/u;
+
+/** 一张候选图：id 与它在磁盘上的字节数（字节数由宿主量，这里只负责挑） */
+export interface ExportImageSize {
+  id: string;
+  bytes: number;
+}
+
+/** 一类跳过原因 + 张数："有 N 张图没有随包导出：<原因>" */
+export interface ExportImageSkipped {
+  reason: string;
+  count: number;
+}
+
+export interface ExportImageSelection {
+  /** 装得下的那些 id，顺序 = 消息顺序 */
+  take: string[];
+  /** 没装下的张数与原因（一行一类：界面上那就是一句话） */
+  skipped: ExportImageSkipped[];
+}
+
+/** "8MB" 这种给人看的量级：上限都是整数 MB，界面上不该出现 8388608 */
+const megabytes = (bytes: number): string => `${Math.floor(bytes / 1024 / 1024)}MB`;
+
+/**
+ * 包里被引用到的生图 id（按消息顺序、去重）。
+ *
+ * 只认 attachment 片段里能解析出 `/v1/blobs/<64 位 hex>` 的那种：url 是唯一稳定的引用，
+ * alt / width / path 都只是显示用的。**没被任何消息引用的 blob 不进包**——那是垃圾
+ * （会话被删了、或者生成失败留下的半截），不该跟着用户的数据一起搬。
+ *
+ * 解析不出来的一律当"不是图"：一段手改坏的 JSON 不该让整个导出失败。
+ */
+export function collectImageIds(messages: readonly ExportMessage[]): string[] {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.kind !== "attachment") continue;
+      const id = imageIdOfPart(part.content);
+      if (id === null || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+function imageIdOfPart(content: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+  const url = parsed["url"];
+  if (typeof url !== "string") return null;
+  return BLOB_URL_PATTERN.exec(url)?.[1] ?? null;
+}
+
+/**
+ * "这个包还剩多少空间能装图"（解码后的字节）。
+ *
+ * 图片进包要 base64（比原字节大 4/3），所以剩余空间按 3/4 折算。两个下限：
+ * 包已经满了（room ≤ 0）就一个字节都不再装——宁可不带图，也不能让整个导出变成 400；
+ * 包再空也不超过 40MB 的硬上限。
+ */
+export function imageBudgetFor(roomBytes: number): number {
+  return Math.max(0, Math.min(EXPORT_MAX_IMAGE_TOTAL_BYTES, Math.floor((roomBytes * 3) / 4)));
+}
+
+/**
+ * 从候选里挑出装得进包的图。
+ *
+ * 两条硬上限（解码后的字节）：单张 8MB、总量 40MB。超了就**跳过**，绝不把包搞坏：
+ * 引用它的消息片段照旧留在包里，用户看到的是一张裂图加一句为什么，
+ * 而不是"导出的文件打不开、什么都没搬走"。
+ *
+ * totalBudgetBytes 平时就是 40MB；宿主也会传一个更小的值——图片进包要 base64（大 4/3），
+ * 而包本身还有 50MB 的硬上限：空间不够时宁可不带图，也不能让整个导出变成 400。
+ */
+export function selectExportImages(
+  candidates: readonly ExportImageSize[],
+  totalBudgetBytes: number = EXPORT_MAX_IMAGE_TOTAL_BYTES,
+): ExportImageSelection {
+  const take: string[] = [];
+  let oversized = 0;
+  let overBudget = 0;
+  let used = 0;
+  for (const candidate of candidates) {
+    if (candidate.bytes > EXPORT_MAX_IMAGE_BYTES) {
+      oversized += 1;
+      continue;
+    }
+    if (used + candidate.bytes > totalBudgetBytes) {
+      overBudget += 1;
+      continue;
+    }
+    used += candidate.bytes;
+    take.push(candidate.id);
+  }
+  const skipped: ExportImageSkipped[] = [];
+  if (oversized > 0) {
+    skipped.push({ count: oversized, reason: `单张超过 ${megabytes(EXPORT_MAX_IMAGE_BYTES)}` });
+  }
+  if (overBudget > 0) {
+    skipped.push({
+      count: overBudget,
+      reason:
+        totalBudgetBytes >= EXPORT_MAX_IMAGE_TOTAL_BYTES
+          ? `图片合计超过 ${megabytes(EXPORT_MAX_IMAGE_TOTAL_BYTES)}`
+          : `包本身快到 ${megabytes(EXPORT_MAX_BYTES)} 了，剩下的空间装不下这些图`,
+    });
+  }
+  return { take, skipped };
+}
+
+/**
+ * 把图片与"有几张没带走"塞进包（纯函数：字节已经由宿主读完传进来）。
+ *
+ * 一张图都没有的时候**一个字段都不加**：没生过图的用户拿到的包和以前一模一样，
+ * 历史包与新包在形状上没有差别。
+ */
+export function attachImages(
+  bundle: ExportBundle,
+  images: readonly ExportImage[],
+  skipped: readonly ExportImageSkipped[],
+): ExportBundle {
+  if (images.length === 0 && skipped.length === 0) return bundle;
+  const notes = [...(bundle.meta.notes ?? [])];
+  for (const row of skipped) {
+    // 这句话要跟着包走：用户换台机器导入之后才知道"当时有几张图没带走"，
+    // 而不是对着一张裂图去猜为什么。
+    notes.push(`有 ${row.count} 张图没有随包导出：${row.reason}。`);
+  }
+  return {
+    ...bundle,
+    ...(images.length === 0 ? {} : { images: [...images] }),
+    meta: {
+      ...bundle.meta,
+      counts: { ...bundle.meta.counts, images: images.length },
+      ...(notes.length === 0 ? {} : { notes }),
+    },
+  };
+}
+
+/**
+ * 包里的一段 base64 → 字节；坏 base64 就是 null。
+ *
+ * `Buffer.from(text, "base64")` 会**静默丢掉非法字符**：坏串解出来是"短一截的图"，
+ * 接着哈希自然对不上，用户看到的原因就成了"内容与 id 对不上"——而真实原因是串坏了。
+ * 回写一次再比，这两种原因才分得开（导入结果里它们是两类）。
+ */
+export function decodeImageBase64(text: string): Uint8Array | null {
+  const clean = text.replace(/\s+/gu, "");
+  if (clean === "") return null;
+  const bytes = Buffer.from(clean, "base64");
+  return bytes.toString("base64") === clean ? bytes : null;
+}
+
 /** 解析结果：要么是一个能导入的包，要么是一句能直接给用户看的原因 */
 export type ParseOutcome =
-  | { ok: true; bundle: ExportBundle }
+  | { ok: true; bundle: ExportBundle; invalidImages: number }
   | { ok: false; error: string };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -410,8 +580,31 @@ export function parseImportBundle(raw: unknown): ParseOutcome {
     ui: null,
   };
 
+  /**
+   * 生图结果：协议层只认形状（id 是 64 位小写 hex、bytesBase64 是字符串）。
+   *
+   * 大小与哈希由宿主侧再判一次——那是"这张图能不能落盘"的事，不是"这个包长什么样"的事。
+   * 形状不对的条目在这里就丢掉，但**数出来**：导入结果里要能说清"有几张没进来，
+   * 是因为条目本身就是坏的"，而不是让它们静默消失（用户以为图都在）。
+   */
+  const rawImages = raw["images"];
+  const images: ExportImage[] = [];
+  let invalidImages = 0;
+  if (Array.isArray(rawImages)) {
+    for (const item of rawImages) {
+      const id = isRecord(item) ? item["id"] : undefined;
+      const bytesBase64 = isRecord(item) ? item["bytesBase64"] : undefined;
+      if (typeof id !== "string" || !IMAGE_ID_PATTERN.test(id) || typeof bytesBase64 !== "string") {
+        invalidImages += 1;
+        continue;
+      }
+      images.push({ id, bytesBase64 });
+    }
+  }
+  bundle.images = images;
+
   // config 包没有会话：这里什么都不读，剩下的字段留空
-  if (scope === "config") return { ok: true, bundle };
+  if (scope === "config") return { ok: true, bundle, invalidImages };
 
   const rawSessions = raw["sessions"];
   const rawMessages = raw["messages"];
@@ -515,7 +708,7 @@ export function parseImportBundle(raw: unknown): ParseOutcome {
       })
     : [];
 
-  return { ok: true, bundle };
+  return { ok: true, bundle, invalidImages };
 }
 
 /**

@@ -773,6 +773,7 @@ export function buildApp(options: BuildAppOptions): Hono {
       transfer: options.transfer,
       usage: options.usage,
       agents,
+      imageBlobs,
       ...(memoryService === null ? {} : { memory: memoryService }),
     }),
   );

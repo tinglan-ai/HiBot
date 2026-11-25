@@ -18,6 +18,24 @@ export const EXPORT_FORMAT_VERSION = 1;
 export const EXPORT_MAX_BYTES = 50 * 1024 * 1024;
 
 /**
+ * 一张生图结果的上限（**解码后的 PNG 字节**，不是 base64 串的长度）。
+ *
+ * 8MB：网关回的是 1024~2048 边的 PNG，正常一张 1~3MB，8MB 已经是画幅极大或者
+ * 根本不该是一张图的量级。超过就不带：带进去的结果是包大到别人打不开，而用户
+ * 真正要的是"对话还在"，不是"那张 12MB 的图也在"。
+ */
+export const EXPORT_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * 包里所有图片合计的上限（解码后的字节）。
+ *
+ * 40MB 而不是跟着 50MB 的包上限走：图片进包要 base64（4/3），40MB 的图编码后约 53MB，
+ * 已经超过 EXPORT_MAX_BYTES——所以宿主打包时还会按"这个包还剩多少空间"再收一次，
+ * 这里定义的是**硬上限**（导入端也按同一个数判）。
+ */
+export const EXPORT_MAX_IMAGE_TOTAL_BYTES = 40 * 1024 * 1024;
+
+/**
  * 导出范围。
  *
  * - `full`：Bot、会话、消息、任务、审批历史、审计、用量，全都在
@@ -117,6 +135,24 @@ export interface ExportMessagePart {
   ordinal: number;
   content: string;
   createdAt: number;
+}
+
+/**
+ * 包里的一张生图结果。
+ *
+ * 消息片段里只有一个引用（attachment 的 content 是
+ * `{"kind":"image","url":"/v1/blobs/<sha256>"}`），真正的 PNG 在这台机器的
+ * `<dataDir>/blobs-images/` 下。不带字节的话，换台机器导入后每张图都是裂的，
+ * 而界面上不会有任何提示——用户会以为图还在。
+ *
+ * id 既是文件名也是校验和：导入端必须 `sha256(bytes) === id` 才落盘，
+ * 否则包里就等于允许别人往图片目录里塞任意文件。
+ */
+export interface ExportImage {
+  /** sha256(内容) 的 64 位小写 hex */
+  id: string;
+  /** PNG 原文的 base64（JSON 装不下二进制） */
+  bytesBase64: string;
 }
 
 /**
@@ -264,6 +300,17 @@ export interface ExportBundle {
   approvals?: ExportApproval[];
   audit?: ExportAuditEntry[];
   usage?: ExportUsageDay[];
+  /**
+   * 生图结果（**只含被消息引用到的那些**：没被引用的 blob 是垃圾，不跟着数据搬）。
+   *
+   * 可选，且加它**不升 formatVersion**——和 taskRuns / replyPolicy / memory 同一条规矩：
+   * - 老导入端逐字段读包，不认识的字段直接忽略，于是旧版 HiBot 拿到新包仍然是"图裂"，
+   *   而不是整包被拒（用户至少还能把对话搬过去）；
+   * - 新导入端拿到没有这一项的老包，按空处理，不是"包坏了"。
+   *
+   * 反方向（老包 vs 新包）才是必须升版本的那种情况，这里不是。
+   */
+  images?: ExportImage[];
 }
 
 export interface ImportResult {
@@ -272,6 +319,14 @@ export interface ImportResult {
   imported: Record<string, number>;
   /** 跳过的行数与原因（例如同名 Bot 已存在） */
   skipped: { table: string; reason: string; count: number }[];
+  /**
+   * 图片的落地结果：写了几张、跳了几张。
+   *
+   * 跳过绝不回 400——包里有一张坏图不该让整次导入失败（消息照旧进库，那张图裂着）。
+   * 张数在这里，**原因在 skipped 里**（table 为 "images"，一行一类原因：
+   * 坏 base64 / 哈希不符 / 超限 / 本地已有）。
+   */
+  images: { imported: number; skipped: number };
   /**
    * 写进来的任务产物条数：它们的 `path` 全是**导出那台机器**上的绝对路径。
    *

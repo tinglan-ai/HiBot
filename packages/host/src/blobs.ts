@@ -41,10 +41,47 @@ export interface BlobStore {
     referenced: ReadonlySet<string>,
     options?: { minAgeMs?: number; now?: number },
   ): { deleted: number; freedBytes: number };
+  /**
+   * 磁盘上这张图有多大（字节）；没有就是 null。
+   *
+   * 导出要用它先按大小挑图，再决定读哪几张：一个用了半年的库里可能有几百张图，
+   * "先全读进内存再挑"是几百 MB 的峰值，而包里其实只装得下 40MB。
+   */
+  size(id: string): number | null;
+  /**
+   * 导入用：**只有内容真的哈希成这个 id 才写**。
+   *
+   * 这是内容寻址的全部前提。不校验就等于允许任何一个导出包往图片目录里塞任意文件
+   * （而那个目录里的文件会被免鉴权的 GET /v1/blobs/<id> 原样吐给浏览器）。
+   * 写盘同样是临时文件 + rename；本地已有同一张就什么都不做。
+   */
+  putVerified(id: string, bytes: Uint8Array): "written" | "exists" | "mismatch";
 }
 
-const ID_PATTERN = /^[a-f0-9]{64}$/;
+const ID_PATTERN = /^[a-f0-9]{64}$/u;
 const EXT = ".png";
+
+/**
+ * 原子写：先写临时文件再 rename。
+ *
+ * 中途崩溃不会留下一个"看起来存在、其实写了一半"的图，而半截 PNG 一旦被浏览器
+ * 缓存一年（immutable），就再也纠正不回来了。
+ */
+function writeAtomic(dir: string, path: string, bytes: Uint8Array): void {
+  mkdirSync(dir, { recursive: true });
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, bytes);
+    renameSync(tmp, path);
+  } catch (error) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      /* 清理失败不该盖住真正的磁盘错误 */
+    }
+    throw error;
+  }
+}
 
 export function createBlobStore(dir: string): BlobStore {
   return {
@@ -53,22 +90,7 @@ export function createBlobStore(dir: string): BlobStore {
       const path = join(dir, `${id}${EXT}`);
       // 已经存过同一张图就什么都不做：重复写入会把一个正在被读的文件短暂截断
       if (existsSync(path)) return { id };
-
-      mkdirSync(dir, { recursive: true });
-      const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-      try {
-        // 先写临时文件再 rename：中途崩溃不会留下一个"看起来存在、其实写了一半"的图，
-        // 而半截 PNG 一旦被浏览器缓存一年（immutable），就再也纠正不回来了
-        writeFileSync(tmp, bytes);
-        renameSync(tmp, path);
-      } catch (error) {
-        try {
-          rmSync(tmp, { force: true });
-        } catch {
-          /* 清理失败不该盖住真正的磁盘错误 */
-        }
-        throw error;
-      }
+      writeAtomic(dir, path, bytes);
       return { id };
     },
 
@@ -118,6 +140,24 @@ export function createBlobStore(dir: string): BlobStore {
         }
       }
       return { deleted, freedBytes };
+    },
+
+    size(id) {
+      if (!ID_PATTERN.test(id)) return null;
+      try {
+        return statSync(join(dir, `${id}${EXT}`)).size;
+      } catch {
+        return null;
+      }
+    },
+
+    putVerified(id, bytes) {
+      if (!ID_PATTERN.test(id)) return "mismatch";
+      if (createHash("sha256").update(bytes).digest("hex") !== id) return "mismatch";
+      const path = join(dir, `${id}${EXT}`);
+      if (existsSync(path)) return "exists";
+      writeAtomic(dir, path, bytes);
+      return "written";
     },
   };
 }
