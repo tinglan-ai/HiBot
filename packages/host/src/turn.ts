@@ -1470,7 +1470,12 @@ async function runOneTool(
     return outcome;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const outcome = finish({ content: `工具执行失败：${message}`, isError: true }, "error", "执行失败");
+    /*
+     * 卡片上那行字要写清"为什么失败"。以前这里写死「执行失败」，而三态里的状态标签
+     * 本来就是「失败」——等于卡片上只有一句同义反复，用户看不到任何能行动的信息，
+     * 原因只进了模型上下文。改成一行的失败原因（首行、截 200 字，与成功那条同一口径）。
+     */
+    const outcome = finish({ content: `工具执行失败：${message}`, isError: true }, "error", errorSummary(message));
     discardCheckpoint();
     return outcome;
   }
@@ -1812,11 +1817,14 @@ function previewArgs(raw: string): string {
   return text.length > 300 ? `${text.slice(0, 300)}…` : text;
 }
 
+/** 一行失败原因：首行 + 截 200 字。卡片只放得下一行，后面的细节留在模型侧的内容里 */
+function errorSummary(message: string): string {
+  const first = message.split("\n")[0] ?? message;
+  return first.length > 200 ? `${first.slice(0, 200)}…` : first;
+}
+
 function summarize(result: ToolResult): string {
-  if (result.isError) {
-    const first = result.content.split("\n")[0] ?? result.content;
-    return first.slice(0, 200);
-  }
+  if (result.isError) return errorSummary(result.content);
   if (result.meta?.exitCode !== undefined) return `退出码 ${result.meta.exitCode}`;
 
   // 短结果直接给原文：写文件返回的「已覆盖 notes.md（+2 −1 行）」正是用户想看的那句话，

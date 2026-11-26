@@ -320,7 +320,17 @@ function buildWinFormsScript(title: string, mirrorFile: string): string {
     "$script:btn.Location = New-Object System.Drawing.Point(20,20)",
     "$script:btn.Size = New-Object System.Drawing.Size(160,30)",
     "$script:btn.Add_Click({ $script:tb.Text = 'clicked-by-invoke' })",
+    // 灰掉的第三个控件：专门守"灰的按钮按了不会有任何效果，产品必须如实说，而不是报已点击"。
+    // 它的 Click 一旦跑了就把镜像改成 must-not-happen——用例据此证明"什么也没发生"。
+    "$script:grey = New-Object System.Windows.Forms.Button",
+    "$script:grey.AccessibleName = 'quiet-disabled'",
+    "$script:grey.Text = 'disabled-ok'",
+    "$script:grey.Enabled = $false",
+    "$script:grey.Location = New-Object System.Drawing.Point(20,110)",
+    "$script:grey.Size = New-Object System.Drawing.Size(160,30)",
+    "$script:grey.Add_Click({ $script:tb.Text = 'must-not-happen' })",
     "[void]$f.Controls.Add($script:btn)",
+    "[void]$f.Controls.Add($script:grey)",
     "[void]$f.Controls.Add($script:tb)",
     "$prev = [Fore]::GetForegroundWindow()",
     "$f.Show()",

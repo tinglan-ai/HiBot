@@ -49,6 +49,16 @@ describe("explainFailure：脚本的 reason 翻成人话", () => {
     expect(error.message).toContain("可输入");
   });
 
+  it("灰掉的控件说「按了不会有任何效果」，并指出去让它变可用", () => {
+    // 与「不支持这个动作」必须分开：那个是"控件没有这种东西"，这个是"现在不能按"，
+    // 用户要做的事完全不同（等加载完 / 先勾上前面的选项），而模型该换时机而不是换控件
+    const error = explainFailure({ ok: false, reason: "disabled", msaa: true, window: win, name: "下一步" }, hints);
+    expect(error.message).toContain("灰的");
+    expect(error.message).toContain("不会有任何效果");
+    expect(error.message).toContain("可用");
+    expect(error.message).not.toContain("不支持这个动作");
+  });
+
   it("底层抛异常时把原因带出来，不吞", () => {
     const error = explainFailure({ ok: false, reason: "failed", detail: "元素已失效" }, hints);
     expect(error.message).toContain("元素已失效");

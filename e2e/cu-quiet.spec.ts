@@ -451,6 +451,60 @@ test.describe("CU 静默操作：屏幕外窗口点/填，全程不抢前台", (
     }
   });
 
+  /*
+   * 灰掉的按钮：经典界面里最常见的状态之一（还没加载完、前面的必填项没勾）。
+   *
+   * 这条守的是一个**会骗人**的实现：MSAA 的 accDoDefaultAction 对不可用控件不报错、也不做事，
+   * 于是「按了」和「没按」在返回值上完全一样。不查 accState 就会报「已点击」而界面一动没动。
+   *
+   * 断言三件：① 连审批卡都不该弹（定位阶段就知道按不动，不该浪费用户一次点头）；
+   * ② 工具卡是「失败」且写着「灰的」；③ 靶子自己的镜像文件没变成 must-not-happen。
+   */
+  test("WinForms 界面：灰掉的按钮不许报「已点击」", async () => {
+    const pad = await startQuietWindow({ host: "winforms" });
+    try {
+      const session = await openApp(
+        script("invoke_ui_element", { window: pad.title, name: "quiet-disabled" }),
+      );
+      try {
+        await session.say("点一下那个界面里的按钮，窗口标题里含「" + pad.title + "」");
+
+        /*
+         * 审批卡照旧会弹：批准的是「AI 可以操作这个界面」，不是「这个控件现在按得动」。
+         * 控件是不是灰的只有真的定位到了才知道，而那一步在批准之后——先批后查是既有设计
+         * （敏感窗口的判定也在这一步，同一个道理）。
+         */
+        const approve = session.win.locator("[data-testid=approval-once]");
+        await expect(approve).toHaveCount(1, { timeout: 30_000 });
+        await approve.click();
+
+        // 工具卡必须是「失败」，且说的是人话（不是「已点击」）
+        await expect(session.win.locator("[data-testid=tool-card] .tool__status")).toHaveText("失败", {
+          timeout: 30_000,
+        });
+        const cards = await readCards(session.win);
+        for (const card of cards) {
+          console.log("[cu-quiet] 工具卡 " + card.name + " 状态=" + card.status + " 输出=" + card.out);
+        }
+        const failed = cards.filter((card) => card.name === "invoke_ui_element");
+        expect(failed.map((card) => card.out).join("\n")).toContain("灰的");
+        expect(failed.map((card) => card.out).join("\n"), "灰掉的按钮被报成了已点击").not.toContain("已点击");
+
+        // 什么也没发生：靶子的镜像文件不该出现 must-not-happen
+        await new Promise((done) => setTimeout(done, 1_200));
+        let mirror = "";
+        try { mirror = readFileSync(pad.mirrorPath, "utf8"); } catch { mirror = ""; }
+        expect(mirror, "灰掉的按钮居然真的被按了：镜像文件变成「" + mirror + "」").not.toBe("must-not-happen");
+
+        console.log("[cu-quiet] 汇总 用例=disabled(WinForms) 镜像文件=「" + mirror + "」");
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await pad.stop();
+    }
+  });
+
   test("WinForms 界面：点那个按钮，Click 事件真的跑了", async () => {
     const startedAt = Date.now();
     const pad = await startQuietWindow({ host: "winforms" });

@@ -109,6 +109,19 @@ export function explainFailure(result: ActOutput, hints: TargetHints): ToolError
         "BAD_ARGS",
         `「${name}」这个控件不支持这个动作——它可能只是个文字块。read_ui_tree 里标了「可点」的才能点，标了「可输入」的才能填。`,
       );
+    /*
+     * 灰掉的控件（MSAA 的 STATE_SYSTEM_UNAVAILABLE）。
+     *
+     * 这条与 nopattern 必须分开说：nopattern 是「这个控件没有这种东西」，
+     * 而 "灰" 是「它现在不能按，按了也不会有任何反应」——用户要做的动作完全不同
+     * （等它加载完 / 先勾上前面那个框），而模型也该知道换个时机而不是换个控件。
+     * 更关键的是：不判这一条就按下去，我们会报「已点击」而界面其实一动没动。
+     */
+    case "disabled":
+      return new ToolError(
+        "BAD_ARGS",
+        `「${name}」现在是灰的（不可用），按下去不会有任何效果。让它先变得可用（等加载完、先勾上依赖它的选项、或者先把窗口切到正常状态），再试。`,
+      );
     default:
       return new ToolError(
         "BAD_ARGS",
