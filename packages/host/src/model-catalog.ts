@@ -29,6 +29,15 @@ export interface ModelList {
   fetchedAt: number;
   /** true = 直接读的本地缓存，没有发网络请求 */
   fromCache: boolean;
+  /**
+   * true = 这次该问网关但没问成，回的是上一次成功拉到的清单（一定已经过时）。
+   *
+   * 与 fromCache 是两件事：fromCache 是"省了这次请求"，stale 是"请求失败了"。
+   * 只有 stale 时界面才需要解释"为什么这是旧的"。
+   */
+  stale: boolean;
+  /** 上游失败的原因（人话，已擦过密钥）。stale 为 true 时才有 */
+  staleReason?: string;
 }
 
 export type ModelCatalogErrorCode = "not_found" | "no_key" | "upstream";
@@ -422,8 +431,37 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
     return parseModels(body);
   }
 
+  /**
+   * 拉清单失败时的退路：把 TTL 过期的旧条目原样交出去，并标上 stale。
+   *
+   * 为什么值得退回旧清单：模型清单只是"帮你少打字"的辅助，而网关一次抖动
+   * （5xx、超时、被限流）会让一个**正在用的**模型名从下拉里消失——那一刻用户
+   * 唯一的出路变成"凭记忆手敲模型名"，比给一份明确标注过时、带失败原因的清单更糟。
+   *
+   * 两条边界：
+   * 1. **refresh=true 不退回**。用户点「刷新」就是要求"现在真的问一次"，
+   *    拿旧清单冒充刷新结果，正是这类提示最常犯的谎；
+   * 2. 压根没有旧条目时不退回，那种情况本来就应该 502（界面有错误态与重试）。
+   *
+   * 失败不写缓存：写进去就等于把"网关挂了"这件事记成了"这个网关只有这几个模型"。
+   */
+  function staleFallback(key: string, error: unknown, refresh: boolean): ModelList | null {
+    if (refresh) return null;
+    const cached = readCache(cachePath).entries[key];
+    if (cached === undefined) return null;
+    const reason = error instanceof Error ? error.message : String(error);
+    return {
+      models: cached.models,
+      fetchedAt: cached.fetchedAt,
+      fromCache: true,
+      stale: true,
+      staleReason: reason,
+    };
+  }
+
   return {
     async listModels(providerId, listOptions = {}) {
+      const refresh = listOptions.refresh === true;
       const config = readProvidersConfig(dataDir);
       const provider = config.providers.find((p) => p.id === providerId);
       if (provider === undefined) throw new ModelCatalogError("not_found", "找不到这个网关");
@@ -434,17 +472,24 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
       const key = cacheKeyOf(providerId, provider.baseURL, keySuffixOf(provider));
       const at = now();
 
-      if (listOptions.refresh !== true) {
+      if (!refresh) {
         const cached = readCache(cachePath).entries[key];
         if (cached !== undefined && at - cached.fetchedAt < ttlMs) {
-          return { models: cached.models, fetchedAt: cached.fetchedAt, fromCache: true };
+          return { models: cached.models, fetchedAt: cached.fetchedAt, fromCache: true, stale: false };
         }
       }
 
       const pending = inFlight.get(key);
       if (pending !== undefined) {
-        const result = await pending;
-        return { ...result, fromCache: false };
+        // 同一个飞行中请求可能失败：等它的一方也享受同一条退路，否则两条并发路径的结论会不一样
+        try {
+          const result = await pending;
+          return { ...result, fromCache: false, stale: false };
+        } catch (error) {
+          const fallback = staleFallback(key, error, refresh);
+          if (fallback !== null) return fallback;
+          throw error;
+        }
       }
 
       const flight = (async () => {
@@ -470,7 +515,11 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
       inFlight.set(key, flight);
       try {
         const result = await flight;
-        return { ...result, fromCache: false };
+        return { ...result, fromCache: false, stale: false };
+      } catch (error) {
+        const fallback = staleFallback(key, error, refresh);
+        if (fallback !== null) return fallback;
+        throw error;
       } finally {
         inFlight.delete(key);
       }

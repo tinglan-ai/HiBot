@@ -17,11 +17,26 @@ describe("模型清单文案", () => {
   it("缓存命中显示「缓存于」，刚拉的显示「刚刚获取」，都带个数", () => {
     const now = 10_000_000;
     expect(
-      modelCatalogLabel({ models: ["m-a", "m-b"], fetchedAt: now - 3 * 60_000, fromCache: true }, now),
+      modelCatalogLabel({ models: ["m-a", "m-b"], fetchedAt: now - 3 * 60_000, fromCache: true, stale: false }, now),
     ).toBe("缓存于 3 分钟前 · 2 个模型");
     expect(
-      modelCatalogLabel({ models: [], fetchedAt: now, fromCache: false }, now),
+      modelCatalogLabel({ models: [], fetchedAt: now, fromCache: false, stale: false }, now),
     ).toBe("刚刚获取 · 0 个模型");
+  });
+
+  it("网关没拉通时说的是「没拉通」，不说成缓存命中", () => {
+    const now = 10_000_000;
+    /*
+     * 这一条守的是「两种旧清单别写成一样」：
+     * fromCache 是省了请求（用户不用做任何事），stale 是请求失败（网关那侧有问题）。
+     * 写成同一句话，用户就会以为过时清单是最新的。
+     */
+    expect(
+      modelCatalogLabel(
+        { models: ["m-a"], fetchedAt: now - 2 * 60 * 60_000, fromCache: true, stale: true, staleReason: "网关返回 HTTP 502" },
+        now,
+      ),
+    ).toBe("没拉通网关，这是 2 小时前的清单 · 1 个模型");
   });
 });
 

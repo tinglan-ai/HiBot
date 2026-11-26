@@ -225,5 +225,17 @@ export const ProviderModels = z.object({
   fetchedAt: z.number(),
   /** true = 命中本机缓存，本次没有访问网关 */
   fromCache: z.boolean(),
+  /**
+   * true = 这次没拉通网关，回的是**上一次成功拉到**的清单（因此一定已经过时）。
+   *
+   * 与 fromCache 分开：fromCache 说的是"没发请求"，stale 说的是"该发但没发成"。
+   * 前者是省了钱，后者是网关那侧出了问题，界面必须说清是哪一种——
+   * 把过时清单当成刚拉的清单，用户会以为网关少给了几个模型。
+   *
+   * 有默认值是为了兼容旧宿主（它们从来不回这个字段）。
+   */
+  stale: z.boolean().default(false),
+  /** 上游失败的人话原因。只有 stale 为 true 时才给，用作悬停说明 */
+  staleReason: z.string().optional(),
 });
 export type ProviderModels = z.infer<typeof ProviderModels>;

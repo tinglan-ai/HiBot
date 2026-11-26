@@ -15,11 +15,21 @@ export function formatModelCacheAge(fetchedAt: number, now: number): string {
   return `${Math.floor(hours / 24)} 天前`;
 }
 
-/** 清单状态行：缓存命中说"缓存于"，刚拉的说"刚刚获取"。个数一并给，用户知道列表是不是空 */
+/**
+ * 清单状态行：缓存命中说"缓存于"，刚拉的说"刚刚获取"，网关没拉通时明说过时。
+ *
+ * 三种状态必须分得开：缓存命中的"缓存于"是省了这次请求，用户没有任何可修的东西；
+ * 而 stale 是**这次该问却没问成**，清单是旧的、可能已经不对了——把它写成
+ * "缓存于 1 小时前"会让用户以为一切正常，而那一小时里他可能刚在网关上换了模型。
+ *
+ * 个数一并给：用户能看出列表是不是空了（空列表 + 网关失败是两种不同的处境）。
+ */
 export function modelCatalogLabel(catalog: ProviderModels, now: number): string {
   const age = formatModelCacheAge(catalog.fetchedAt, now);
+  const count = `${catalog.models.length} 个模型`;
+  if (catalog.stale) return `没拉通网关，这是 ${age}的清单 · ${count}`;
   const prefix = catalog.fromCache ? `缓存于 ${age}` : age === "刚刚" ? "刚刚获取" : `获取于 ${age}`;
-  return `${prefix} · ${catalog.models.length} 个模型`;
+  return `${prefix} · ${count}`;
 }
 
 /**

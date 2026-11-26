@@ -230,8 +230,17 @@ export function ModelNameField({
           {busy ? "获取中…" : catalog === null ? "获取模型列表" : "刷新"}
         </button>
       </div>
+      {/*
+        过时清单不藏起来：模型名照选照填，但必须当场说清"这不是刚拉的"。
+        title 放上游的失败原因（已擦过密钥），一句话能说出该去修网关还是该换个模型。
+      */}
       {catalog === null ? null : (
-        <span className="settings__hint" data-testid={`${testId}-meta`}>
+        <span
+          className="settings__hint"
+          data-testid={`${testId}-meta`}
+          data-stale={catalog.stale ? "true" : undefined}
+          title={catalog.stale ? (catalog.staleReason ?? "网关这次没拉通") : undefined}
+        >
           {modelCatalogLabel(catalog, Date.now())}
         </span>
       )}

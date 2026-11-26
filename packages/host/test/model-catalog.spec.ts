@@ -141,6 +141,48 @@ describe("模型清单缓存", () => {
     }
   });
 
+  /*
+   * 这条守的是「清单是辅助、不是命门」：网关抖一下（5xx/超时/限流）不该让用户
+   * 连一个正在用的模型名都选不到。但过时清单必须带着 stale 交出去——
+   * 而用户点「刷新」时不许拿旧清单冒充新结果，那是这类提示最容易撒的谎。
+   */
+  it("TTL 过期后网关挂了：退回旧清单并标 stale；refresh 仍如实报错；失败不写缓存", async () => {
+    let failing = false;
+    const gateway = await startGateway((req, res) => {
+      if (failing) {
+        res.writeHead(502, { "content-type": "text/plain" });
+        res.end("bad gateway");
+        return;
+      }
+      modelsReply(["m-a", "m-b"])(req, res);
+    });
+    try {
+      let clock = 1_000;
+      const { catalog, providerId } = setup(gateway, { ttlMs: 1000, now: () => clock });
+      const first = await catalog.listModels(providerId);
+      expect(first).toMatchObject({ models: ["m-a", "m-b"], fromCache: false, stale: false });
+
+      failing = true;
+      clock = 5_000;
+      const staleList = await catalog.listModels(providerId);
+      expect(staleList).toMatchObject({ models: ["m-a", "m-b"], fromCache: true, stale: true });
+      // 旧清单的 fetchedAt 必须还是原来那一次，不能被"现在"覆盖
+      expect(staleList.fetchedAt).toBe(first.fetchedAt);
+      expect(staleList.staleReason).toContain("502");
+
+      const error = await catalog.listModels(providerId, { refresh: true }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ModelCatalogError);
+      expect((error as ModelCatalogError).code).toBe("upstream");
+
+      failing = false;
+      const back = await catalog.listModels(providerId, { refresh: true });
+      expect(back).toMatchObject({ models: ["m-a", "m-b"], fromCache: false, stale: false });
+      expect(back.fetchedAt).toBe(clock);
+    } finally {
+      await gateway.close();
+    }
+  });
+
   it("网关一直不回包时按超时失败，错误是 upstream 且文案可读", async () => {
     const gateway = await startGateway(() => {
       /* 故意不响应 */
