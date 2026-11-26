@@ -266,6 +266,31 @@ function expectOffscreen(pad: QuietWindow): void {
   ).toEqual(OFFSCREEN);
 }
 
+
+/**
+ * 等靶子控件自己的状态变成期望值（读镜像文件）。
+ *
+ * 为什么不像 WPF 靶子那样用 UIA 读回：这个靶子的控件在 UIA 里读不到值，而用 MSAA 读回来
+ * 等于拿被测的那套接口自证。镜像文件是控件自己的定时器写的，与产品走哪条接口无关。
+ */
+async function expectMirror(path: string, expected: string, budgetMs = 5_000): Promise<void> {
+  const deadline = Date.now() + budgetMs;
+  let last = "";
+  while (Date.now() < deadline) {
+    try {
+      last = readFileSync(path, "utf8");
+    } catch {
+      last = "";
+    }
+    if (last === expected) {
+      console.log("[cu-quiet] 镜像文件读回：「" + last + "」");
+      return;
+    }
+    await new Promise((done) => setTimeout(done, 200));
+  }
+  throw new Error("靶子控件里的内容不是「" + expected + "」：镜像文件读到「" + last + "」");
+}
+
 test.describe("CU 静默操作：屏幕外窗口点/填，全程不抢前台", () => {
   test.setTimeout(TEST_TIMEOUT);
 
@@ -368,6 +393,89 @@ test.describe("CU 静默操作：屏幕外窗口点/填，全程不抢前台", (
         console.log(
           "[cu-quiet] 汇总 用例=invoke_ui_element 前台句柄 前=" + fgBefore + " 后=" + fgAfter + "（相等=" + (fgBefore === fgAfter) +
             "）UIA 读回=「" + back + "」耗时=" + (Date.now() - startedAt) + "ms",
+        );
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await pad.stop();
+    }
+  });
+
+  /*
+   * 经典界面（WinForms / 老 MFC 对话框那一类）：UIA 里这些控件只是 `Pane`、零模式，
+   * 名字对但干不了任何动作。产品的 act 因此必须在「这个名字在 UIA 里干不了这个动作」时
+   * 退到旧版无障碍接口（MSAA）。这两条就是那条退路的回归——它绿，企业里那堆老界面才点得动。
+   *
+   * 靶子换成 WinForms 之后读回不能再用 UIA：这个靶子的控件在 UIA 里读不到值，而用 MSAA 读
+   * 回来等于自证。所以控件自己每 300ms 把 Text 镜像进文件，断言读文件。
+   */
+  test("WinForms 界面：UIA 读不到模式，退到 MSAA 照样把中文写进去", async () => {
+    const startedAt = Date.now();
+    const pad = await startQuietWindow({ host: "winforms" });
+    try {
+      expectOffscreen(pad);
+      const session = await openApp(
+        script("set_ui_value", { window: pad.title, name: "quiet-input", value: TEXT }),
+      );
+      try {
+        const fgBefore = await foregroundHandle();
+        await session.say("把「" + TEXT + "」写进那个界面的输入框里，窗口标题里含「" + pad.title + "」");
+        await driveTurn(session.win, "set_ui_value");
+        const fgAfter = await foregroundAfterSettle(fgBefore);
+        const cards = await readCards(session.win);
+        for (const card of cards) {
+          console.log("[cu-quiet] 工具卡 " + card.name + " 状态=" + card.status + " 参数=" + card.args + " 输出=" + card.out);
+        }
+
+        // 证据 ①：工具真的执行了（UIA 写不进一个零模式的 Pane，所以这一步本身就说明走了退路）
+        const wrote = cards.filter((card) => card.name === "set_ui_value");
+        expect(wrote.length, "会话里没有 set_ui_value 的工具卡").toBeGreaterThan(0);
+        expect(wrote.map((card) => card.status), "set_ui_value 的工具卡没落到「完成」").toContain("完成");
+        await expect(session.win.locator("[data-testid=error-bar]")).toHaveCount(0);
+
+        // 证据 ②：控件自己的状态（镜像文件），不经过任何无障碍接口
+        await expectMirror(pad.mirrorPath, TEXT);
+
+        // 证据 ③：前台没被顶掉
+        expectSameForeground(fgBefore, fgAfter, pad, "set_ui_value（WinForms）");
+
+        console.log(
+          "[cu-quiet] 汇总 用例=set_ui_value(WinForms) 耗时=" + (Date.now() - startedAt) + "ms",
+        );
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await pad.stop();
+    }
+  });
+
+  test("WinForms 界面：点那个按钮，Click 事件真的跑了", async () => {
+    const startedAt = Date.now();
+    const pad = await startQuietWindow({ host: "winforms" });
+    try {
+      expectOffscreen(pad);
+      const session = await openApp(script("invoke_ui_element", { window: pad.title, name: "quiet-button" }));
+      try {
+        const fgBefore = await foregroundHandle();
+        await session.say("点一下那个界面里的按钮，窗口标题里含「" + pad.title + "」");
+        await driveTurn(session.win, "invoke_ui_element");
+        const fgAfter = await foregroundAfterSettle(fgBefore);
+        const cards = await readCards(session.win);
+        for (const card of cards) {
+          console.log("[cu-quiet] 工具卡 " + card.name + " 状态=" + card.status + " 输出=" + card.out);
+        }
+
+        const clicked = cards.filter((card) => card.name === "invoke_ui_element");
+        expect(clicked.length, "会话里没有 invoke_ui_element 的工具卡").toBeGreaterThan(0);
+        expect(clicked.map((card) => card.status)).toContain("完成");
+        // 按钮的 Click 把输入框改成 clicked-by-invoke：模式调用伪造不出这个结果
+        await expectMirror(pad.mirrorPath, CLICKED);
+        expectSameForeground(fgBefore, fgAfter, pad, "invoke_ui_element（WinForms）");
+
+        console.log(
+          "[cu-quiet] 汇总 用例=invoke_ui_element(WinForms) 耗时=" + (Date.now() - startedAt) + "ms",
         );
       } finally {
         await session.close();

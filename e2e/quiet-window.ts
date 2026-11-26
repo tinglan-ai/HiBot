@@ -103,6 +103,13 @@ export interface QuietWindow {
   rect: QuietRect;
   /** 夹具启动**之前**的前台窗口句柄：宿主环境里可能有人（远程控制类软件）自己来回抢，留作对照 */
   foregroundBefore: string;
+  /**
+   * 控件的 Text 被镜像到这个文件（每 300ms 一次）。
+   *
+   * 只有 WinForms 靶子会写它：那种靶子用无障碍接口读回来等于拿被测的东西自证，
+   * 所以让控件把自己的状态写到文件里，用例读文件。WPF 靶子这一格永远是空文件。
+   */
+  mirrorPath: string;
   /** 杀掉整个进程树并删掉临时目录。重复调用无副作用。 */
   stop(): Promise<void>;
 }
@@ -273,6 +280,62 @@ function buildScript(title: string): string {
   ].join("\r\n");
 }
 
+/**
+ * 同一个靶子的另一种外壳：**WinForms**（2026-11-26 加）。
+ *
+ * 为什么需要它：WinForms / MFC / 经典 Win32 界面在这台机器的 UIA 里只剩 `Pane` + 零模式
+ * （既没有 `Value` 也没有 `Invoke`，`AccessibleName` 被无视），而产品的 act 模式现在会在
+ * 「UIA 里这个名字干不了这个动作」时退到旧版无障碍接口（MSAA）。这个靶子就是那条退路的
+ * 唯一回归：UIA 走不通，MSAA 必须走得通。
+ *
+ * 两处与 WPF 靶子不同的做法，都是被迫的：
+ * 1. **`Show()` 会激活窗口**（WinForms 没有 WPF 的 `ShowActivated`）。所以在 Show 之前记下
+ *    当前前台，Show 之后 150ms 还回去——用户屏幕上不会闪，也不会被夺走焦点。
+ * 2. **读回不靠无障碍接口**：这个靶子的控件在 UIA 里读不到值，而用 MSAA 读回来等于用同一套
+ *    接口自证。所以控件的 `Text` 每 300ms 镜像进一个文件，用例读文件——那是控件自己的状态，
+ *    与产品走哪条接口无关。
+ */
+function buildWinFormsScript(title: string, mirrorFile: string): string {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "Add-Type -AssemblyName System.Drawing",
+    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; " +
+      "public static class Fore { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); " +
+      "[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h); }'",
+    "$f = New-Object System.Windows.Forms.Form",
+    "$f.Text = '" + title + "'",
+    "$f.StartPosition = 'Manual'",
+    "$f.Location = New-Object System.Drawing.Point(-4000,-4000)",
+    "$f.Size = New-Object System.Drawing.Size(480,320)",
+    "$f.ShowInTaskbar = $false",
+    "$f.FormBorderStyle = 'FixedSingle'",
+    "$script:tb = New-Object System.Windows.Forms.TextBox",
+    "$script:tb.AccessibleName = 'quiet-input'",
+    "$script:tb.Location = New-Object System.Drawing.Point(20,70)",
+    "$script:tb.Size = New-Object System.Drawing.Size(320,24)",
+    "$script:btn = New-Object System.Windows.Forms.Button",
+    "$script:btn.AccessibleName = 'quiet-button'",
+    "$script:btn.Text = 'ok'",
+    "$script:btn.Location = New-Object System.Drawing.Point(20,20)",
+    "$script:btn.Size = New-Object System.Drawing.Size(160,30)",
+    "$script:btn.Add_Click({ $script:tb.Text = 'clicked-by-invoke' })",
+    "[void]$f.Controls.Add($script:btn)",
+    "[void]$f.Controls.Add($script:tb)",
+    "$prev = [Fore]::GetForegroundWindow()",
+    "$f.Show()",
+    "Start-Sleep -Milliseconds 150",
+    "[void][Fore]::SetForegroundWindow($prev)",
+    "$timer = New-Object System.Windows.Forms.Timer",
+    "$timer.Interval = 300",
+    "$timer.Add_Tick({ try { [System.IO.File]::WriteAllText('" + mirrorFile + "', $script:tb.Text) } catch {} })",
+    "$timer.Start()",
+    "[Console]::Out.WriteLine('shown')",
+    "[Console]::Out.Flush()",
+    "[System.Windows.Forms.Application]::Run($f)",
+  ].join("\r\n");
+}
+
 interface ProbeWindow {
   hit: boolean;
   hwnd?: number;
@@ -314,13 +377,29 @@ async function probeWindow(title: string): Promise<ProbeWindow> {
  * 返回之后窗口就一直在那儿（消息循环跑在子进程里），用例拿 title 当 window 参数：
  * 结束时必须 stop()。
  */
-export async function startQuietWindow(): Promise<QuietWindow> {
+export interface QuietOptions {
+  /**
+   * 用哪种界面做靶子。默认 wpf。
+   *
+   * winforms = 经典 Win32 那一类界面（UIA 里是 Pane + 零模式），专门用来守
+   * 「UIA 干不了 → 退到 MSAA」这条兜底。
+   */
+  host?: "wpf" | "winforms";
+}
+
+export async function startQuietWindow(options: QuietOptions = {}): Promise<QuietWindow> {
   const foregroundBefore = await foregroundHandle();
   const title = TITLE_PREFIX + randomBytes(3).toString("hex");
   const dir = mkdtempSync(join(tmpdir(), "hibot-e2e-cu-quiet-"));
   const scriptPath = join(dir, "quiet-window.ps1");
   // 纯 ASCII：Windows PowerShell 5.1 按 ANSI 读 .ps1，混进中文会整段乱码（见文件头）
-  writeFileSync(scriptPath, buildScript(title), "ascii");
+  const host = options.host ?? "wpf";
+  const mirrorPath = join(dir, "mirror.txt");
+  writeFileSync(
+    scriptPath,
+    host === "winforms" ? buildWinFormsScript(title, mirrorPath) : buildScript(title),
+    "ascii",
+  );
 
   const child: ChildProcess = spawn(
     "powershell.exe",
@@ -395,7 +474,7 @@ export async function startQuietWindow(): Promise<QuietWindow> {
   // 里加了一句 AppActivate，夹具也会把前台还回去。所以「act 模式里不许出现抢前台调用」这条
   // 性质，真正守着它的是 cu-quiet.spec.ts 里那条静态护栏（act 分支里搜关键字），行为那一半
   // 只能守到"前台没有被第三个窗口拿走"。
-  return { title, hwnd: last.hwnd, rect, foregroundBefore, stop };
+  return { title, hwnd: last.hwnd, rect, foregroundBefore, mirrorPath, stop };
 }
 
 /**
