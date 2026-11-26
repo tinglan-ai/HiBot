@@ -4,6 +4,7 @@ import { listWindowsTool, readUiTreeTool } from "../src/builtin-screen.js";
 import { selectTools } from "../src/select.js";
 import {
   looksSparseTree,
+  legacyTreeNote,
   parseScreenCapture,
   parseWindowList,
   renderScreenTree,
@@ -123,6 +124,27 @@ describe("parseScreenCapture：控件树", () => {
   it("空输出与坏结构都要抛", () => {
     expect(() => parseScreenCapture("")).toThrow(ScreenParseError);
     expect(() => parseScreenCapture('{"nodes":"oops"}')).toThrow(ScreenParseError);
+  });
+
+  it("msaa 标记：脚本说退了旧版接口才是 true，没说就是 false", () => {
+    // 这件事必须保守：误判成 true 会让界面给 UIA 正常的窗口加一句"这是经典界面"的鬼话
+    expect(parseScreenCapture('{"title":"A","nodes":[],"msaa":true}').msaa).toBe(true);
+    expect(parseScreenCapture('{"title":"A","nodes":[],"msaa":false}').msaa).toBe(false);
+    expect(parseScreenCapture('{"title":"A","nodes":[]}').msaa).toBe(false);
+    // 旧宿主没有这个字段，也当成 UIA 读的
+    expect(parseScreenCapture('{"title":"A","nodes":[],"msaa":null}').msaa).toBe(false);
+    // 但类型不对是要抛的：这是我们自己脚本的 bug，按"读界面失败"喊出来比悄悄忽略好
+    expect(() => parseScreenCapture('{"title":"A","nodes":[],"msaa":"yes"}')).toThrow(ScreenParseError);
+  });
+});
+
+describe("legacyTreeNote：退路读来的树要说清是退路", () => {
+  it("只有 msaa 那份才加那句话", () => {
+    expect(legacyTreeNote(false)).toBe("");
+    expect(legacyTreeNote(true)).toContain("MSAA");
+    // 说清"可点/可输入是真的能用的"：否则模型看到 Pane/更粗的类型名会不敢动手
+    expect(legacyTreeNote(true)).toContain("经典界面");
+    expect(legacyTreeNote(true)).toContain("能用");
   });
 });
 

@@ -161,6 +161,14 @@ export interface ScreenCapture {
   title: string;
   process: string;
   nodes: ScreenNode[];
+  /**
+   * true = 这棵树不是 UIA 读到的，是旧版无障碍接口（MSAA）读到的。
+   *
+   * 为什么要单独标出来：UIA 与 MSAA 对同一个控件给出的**类型名与能力**并不完全一致
+   * （MSAA 只有角色码，没有 Value/Invoke 那种模式），而模型要靠这些字决定下一步。
+   * 界面上也得说清"这是退路读到的"，否则用户会以为 UIA 一直好用。
+   */
+  msaa: boolean;
 }
 
 /**
@@ -174,6 +182,13 @@ const CaptureRaw = z.object({
   title: z.string().optional(),
   proc: z.string().optional(),
   nodes: z.array(NodeRaw).optional(),
+  /**
+   * old 宿主没有这个字段：缺省就是"UIA 读的"。
+   *
+   * nullish 而不是 optional：PowerShell 的 ConvertTo-Json 在一些取值下会写出 null，
+   * 那不是"类型不对"，是"这个字段没有值"。类型真不对（字符串之类）仍然要抛。
+   */
+  msaa: z.boolean().nullish(),
 });
 
 /** 解析 read_ui_tree 的子进程输出。 */
@@ -191,6 +206,7 @@ export function parseScreenCapture(raw: string): ScreenCapture {
   return {
     title: parsed.data.title ?? "",
     process: parsed.data.proc ?? "",
+    msaa: parsed.data.msaa === true,
     nodes: (parsed.data.nodes ?? []).map((n) => ({
       type: n.t,
       name: n.n ?? "",
@@ -288,6 +304,19 @@ export function renderScreenTree(nodes: readonly ScreenNode[]): string {
  * 差的那 360 个就是整棵 DOM 树。所以节点数明显偏少时要等一次再读，
  * 判据放在这里而不是子进程里：子进程不知道"多少算少"，那是产品判断。
  */
+/**
+ * 这棵树是退路读来的，要说清"它是退路"。
+ *
+ * UIA 在经典界面（WinForms / 老 MFC 对话框）上只给 `Pane` + 零模式：名字对、点不动。
+ * 那种情况下我们退到旧版无障碍接口（MSAA），读出来的东西能用，但**信息更粗**——只有一层、
+ * 类型名是角色码翻译的、没有"灰"/"离屏"。不说清，模型会以为这份树和别的窗口一样细，
+ * 用户也会以为 UIA 一直好用。
+ */
+export function legacyTreeNote(msaa: boolean): string {
+  if (!msaa) return "";
+  return "（这个窗口是经典界面：UIA 没给出可操作的控件，下面的列表来自旧版无障碍接口 MSAA——只有一层、类型名更粗，但「可点」「可输入」是真的能用的）";
+}
+
 export const SPARSE_TREE_THRESHOLD = 20;
 
 export function looksSparseTree(nodes: readonly ScreenNode[]): boolean {

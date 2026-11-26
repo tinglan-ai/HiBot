@@ -62,6 +62,17 @@ describe("describeSuccess：动了什么要说清", () => {
     );
   });
 
+  it("经典界面走旧版接口兜底：说法与 UIA 那条路一字不差（用户不关心我们走哪条）", () => {
+    // 对用户来说"按钮被按下了"就是被按下了；接口是哪一条是实现细节，
+    // 换成另一套措辞只会让他以为出了两种不同的结果
+    expect(describeSuccess({ ok: true, window: win, element: el, pattern: "MsaaInvoke", action: "invoke" })).toBe(
+      describeSuccess({ ok: true, window: win, element: el, pattern: "Invoke", action: "invoke" }),
+    );
+    expect(
+      describeSuccess({ ok: true, window: win, element: el, pattern: "MsaaSetValue", action: "setvalue", after: "你好" }),
+    ).toBe(describeSuccess({ ok: true, window: win, element: el, pattern: "Value", action: "setvalue", after: "你好" }));
+  });
+
   it("选中：只在校中时说「现在处于选中状态」", () => {
     const on = describeSuccess({ ok: true, window: win, element: el, pattern: "SelectionItem", after: "True" });
     expect(on).toContain("已选中");

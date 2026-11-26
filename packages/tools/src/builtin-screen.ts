@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  legacyTreeNote,
   looksSparseTree,
   parseWindowList,
   renderScreenTree,
@@ -146,12 +147,15 @@ export const readUiTreeTool: ToolDefinition<z.infer<typeof ReadUiTreeInput>> = {
     }
 
     const header = `窗口「${capture.title}」${capture.process === "" ? "" : ` · ${capture.process}`} · ${capture.nodes.length} 个控件（深度 ≤ ${depth}）`;
+    const legacyNote = legacyTreeNote(capture.msaa);
     const clipped = capture.nodes.length >= maxNodes;
     const body = renderScreenTree(capture.nodes);
     const t = truncateOutput(
       clipped
         ? `${header}\n${body}\n\n（已到 maxNodes=${maxNodes} 上限，后面可能还有控件没列出来：调大 maxNodes，或者指定更小的 depth 只看外层）`
-        : `${header}\n${body}`,
+        : legacyNote === ""
+          ? `${header}\n${body}`
+          : `${header}\n${legacyNote}\n${body}`,
       this.outputBudgetChars,
     );
     return {

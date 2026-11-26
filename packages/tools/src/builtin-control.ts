@@ -49,6 +49,8 @@ const ActOutput = z.object({
   after: z.string().optional(),
   count: z.number().optional(),
   types: z.array(z.string()).optional(),
+  /** true = 这一次走的是旧版无障碍接口（MSAA）兜底，不是 UIA */
+  msaa: z.boolean().optional(),
   name: z.string().optional(),
   window: SCREEN_WINDOW.optional(),
   element: SCREEN_ELEMENT.optional(),
@@ -152,6 +154,8 @@ export function describeSuccess(result: ActOutput): string {
   const what = `「${element.name}」${element.type === "" ? "" : `（${element.type}）`}`;
   switch (result.pattern) {
     case "Invoke":
+    // 经典界面走旧版接口兜底：效果一样（默认动作=按下），只是没有 UIA 的 Invoke 模式
+    case "MsaaInvoke":
       return `已点击${where}的${what}。`;
     case "SelectionItem":
       return `已选中${where}的${what}${result.after === "True" ? "，现在处于选中状态" : ""}。`;
@@ -163,7 +167,9 @@ export function describeSuccess(result: ActOutput): string {
       return result.action === "collapse"
         ? `已收起${where}的${what}。`
         : `已展开${where}的${what}。`;
-    case "Value": {
+    case "Value":
+    // 经典界面走旧版接口兜底：直接 WM_SETTEXT 写进去，读回值同样由脚本给出
+    case "MsaaSetValue": {
       const shown = [...(result.after ?? "")].slice(0, 80).join("");
       return `已把${where}的${what}内容设成：「${shown}」${(result.after ?? "").length > 80 ? "…" : ""}`;
     }
