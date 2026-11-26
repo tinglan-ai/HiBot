@@ -408,6 +408,9 @@ providers:
 
 ## 开发
 
+> **换机器 / 换人接着开发**：先看《[交接与继续开发](docs-internal/00-产品/09-交接与继续开发.md)》。
+> 环境、命令、代码地图、20 多条实测踩过的坑、以及「明天先做什么」都在那一份里。
+
 ### 换一台电脑：从 clone 到能跑
 
 只需要 **Node 24+**（自带 corepack）与一个 Git。**不要全局装 pnpm**——仓库锁的是 corepack 那条路。
@@ -433,7 +436,7 @@ corepack pnpm dev               # 起开发环境（Electron 窗口）
 ```bash
 corepack pnpm -r --filter "./packages/**" build   # 构建工作区包（改 packages/ 后必跑）
 corepack pnpm dev                                 # 开发环境
-corepack pnpm -r test                             # 全部单测（约 1600 条）
+corepack pnpm -r test                             # 全部单测（约 1760 条）
 corepack pnpm -r typecheck                        # 六个 tsconfig 全过
 corepack pnpm lint                                # oxlint --deny-warnings
 npx playwright test                               # 端到端（真 Electron，全量约 55 分钟）
@@ -446,7 +449,7 @@ corepack pnpm package:win                         # Windows 安装包（四步�
 #   HIBOT_REAL_BASE_URL / HIBOT_REAL_API_KEY / HIBOT_REAL_MODEL
 set -a; . docs-internal/.local/real-gateway.env; set +a
 corepack pnpm test:live                           # 宿主层 7 条（真回合循环，约 20 秒）
-corepack pnpm e2e:real                            # 界面层 4 条（真 Electron，约 40 秒）
+corepack pnpm e2e:real                            # 界面层 5 条（真 Electron，约 40 秒）
 # 真生图网关（一次约一张图的钱，1–4 分钟）：HIBOT_IMAGE_* 三件套写在 image-gateway.env
 corepack pnpm e2e:image-real                      # 审批 → 真生成 → 对话里解码 → 工作区落文件
 ```
