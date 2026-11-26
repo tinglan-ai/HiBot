@@ -279,4 +279,39 @@ test.describe("真网关", () => {
       await real.close();
     }
   });
+
+  /*
+   * 三项能力探测的界面闭环。
+   *
+   * 宿主层的真跑在 packages/host/test/real-probe.spec.ts（不看界面）；
+   * 组件层的徽标三态在 model-name-field.spec.ts（注进去的是假结论）。
+   * 缺的正是中间这一段：用户在 Bot 设置里点「检测能力」，三枚徽标真的按
+   * 真网关这次的结论亮起来。这一条会真的花三次极小请求（实测约 320 prompt + 46 completion）。
+   */
+  test("检测能力：三枚徽标按真网关的结论亮起来", async () => {
+    const real = await openRealApp();
+    try {
+      await real.win.locator("[data-testid=current-bot]").click();
+      await expect(real.win.locator("[data-testid=bot-form]")).toBeVisible();
+      // 还没测过就必须是「未检测」：不能说成「不支持」（那是替网关下结论）
+      await expect(real.win.locator("[data-testid=model-capability]")).toHaveText("未检测");
+      await real.win.locator("[data-testid=model-probe]").click();
+
+      // 真网关要真的走三次请求，给足时间；结论是「支持」才说明分类函数没判错
+      await expect(real.win.locator("[data-testid=model-capability]")).toHaveText("支持工具", {
+        timeout: 90_000,
+      });
+      await expect(real.win.locator("[data-testid=model-capability-stream]")).toHaveText("流式：支持");
+      // 思考那一项随模型而定（这家网关的型号会思考），所以只要求「测出了确定结论」，不钉成 true
+      await expect(real.win.locator("[data-testid=model-capability-reasoning]")).not.toHaveText("思考：未检测");
+      await expect(real.win.locator("[data-testid=model-probe-error]")).toHaveCount(0);
+      // 结论进了缓存：按钮从「检测能力」变「重新检测」，再点才重测（探测在花钱）
+      await expect(real.win.locator("[data-testid=model-probe]")).toHaveText("重新检测");
+      console.log(
+        `[real] 能力探测 OK：工具 / 流式 / 思考 = ${await real.win.locator("[data-testid=model-capability]").textContent()} / ${await real.win.locator("[data-testid=model-capability-stream]").textContent()} / ${await real.win.locator("[data-testid=model-capability-reasoning]").textContent()}`,
+      );
+    } finally {
+      await real.close();
+    }
+  });
 });
