@@ -203,7 +203,7 @@ async function openTwoBotGroup(): Promise<Scene> {
     const saved = await api(base).put("/v1/settings/model", {
       baseURL: gateway.baseURL,
       model: "test-model",
-      apiKey: "sk-test-approval-author",
+      apiKey: "sk-e2edummykeydonotuse0123456789012345",
     });
     expect(saved.status).toBe(200);
 

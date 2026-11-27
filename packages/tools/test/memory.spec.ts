@@ -87,7 +87,7 @@ describe("remember 的回执", () => {
 
   it("宿主判定像密钥时把原话交给模型，并说清「没记成」", async () => {
     const result = await rememberTool.execute(
-      { content: "我的 key 是 sk-testkey0123456789abc" },
+      { content: "我的 key 是 sk-e2edummykeydonotuse0123456789012345" },
       context(
         fakeMemory({
           append: () => ({

@@ -144,7 +144,7 @@ describe("MemoryPanelView 的四种状态", () => {
     const html = render({
       kind: "ready",
       memory: memoryOf([
-        entry("网关的 key 是 sk-1234567890123456789012", { secret: true }),
+        entry("网关的 key 是 sk-e2edummykeydonotuse0123456789012345", { secret: true }),
         entry("我用 Windows"),
       ]),
     });

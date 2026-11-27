@@ -120,7 +120,7 @@ describe("记忆接口", () => {
     const host = makeHost();
     const before = host.memory.read("default").markdown;
     const handle = bindMemory(host.memory, "default");
-    const result = handle.append({ content: "记住我的 key 是 sk-testkey0123456789abc" });
+    const result = handle.append({ content: "记住我的 key 是 sk-e2edummykeydonotuse0123456789012345" });
     expect(result.blocked).toBe(true);
     if (result.blocked !== true) throw new Error("应当被拦");
     expect(result.reason).toContain("密钥");
@@ -133,19 +133,19 @@ describe("记忆接口", () => {
     const host = makeHost();
     await host.memory.writeMarkdown(
       "default",
-      "- 网关的 key 是 sk-testkey0123456789abc <!-- 2026-11-23T00:00:00.000Z | fact -->\n- 我用 Windows\n",
+      "- 网关的 key 是 sk-e2edummykeydonotuse0123456789012345 <!-- 2026-11-23T00:00:00.000Z | fact -->\n- 我用 Windows\n",
     );
     const memory = await getMemory(host.app, "default");
     expect(memory.entries).toHaveLength(2);
     expect(memory.entries[0]?.secret).toBe(true);
     expect(memory.entries[1]?.secret).toBeUndefined();
     // 只标不删：用户的数据只能由用户删
-    expect(memory.markdown).toContain("sk-testkey0123456789abc");
+    expect(memory.markdown).toContain("sk-e2edummykeydonotuse0123456789012345");
   });
 
   it("标红的那条能从面板上删掉：只删那一行，别的记忆还在", async () => {
     const host = makeHost();
-    const secretLine = "网关的 key 是 sk-testkey0123456789abc";
+    const secretLine = "网关的 key 是 sk-e2edummykeydonotuse0123456789012345";
     await host.memory.writeMarkdown("default", `- ${secretLine}\n- 我用 Windows\n`);
     const res = await host.app.request(
       `/v1/agents/default/memory/entry?content=${encodeURIComponent(secretLine)}`,
@@ -154,7 +154,7 @@ describe("记忆接口", () => {
     expect(res.status).toBe(200);
     const dto = (await res.json()) as MemoryDto;
     expect(dto.entries.map((entry) => entry.content)).toEqual(["我用 Windows"]);
-    expect(dto.markdown).not.toContain("sk-testkey0123456789abc");
+    expect(dto.markdown).not.toContain("sk-e2edummykeydonotuse0123456789012345");
   });
 
   it("删一条不存在的记忆回 404，不装作删成功", async () => {

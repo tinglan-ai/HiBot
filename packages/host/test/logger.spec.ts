@@ -59,7 +59,7 @@ describe("日志落盘", () => {
 
 describe("脱敏（红线：密钥不许进磁盘）", () => {
   it("字符串里的 sk- / ghp_ / xoxb- / AKIA token 被替换成头 3 位 + *** + 尾 4 位", async () => {
-    const sk = "sk-proj-abcdefghijklmnopqrstuvwxyz012345";
+    const sk = "sk-e2edummykeydonotuse0123456789012345";
     const ghp = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
     const slack = "xoxb-123456789012-abcdefghijklmnopqrstuvwx";
     const aws = "AKIAIOSFODNN7EXAMPLE";
@@ -87,7 +87,7 @@ describe("脱敏（红线：密钥不许进磁盘）", () => {
   });
 
   it("Authorization 头整段抹掉，敏感字段名的值直接是 ***", async () => {
-    const bearer = "sk-live-abcdefghijklmnopqrstuvwxyz";
+    const bearer = "sk-e2edummykeydonotuse0123456789012345";
     const log = createLogger({ dir });
     log.info("请求上游", {
       note: `Authorization: Bearer ${bearer}`,
@@ -115,7 +115,7 @@ describe("脱敏（红线：密钥不许进磁盘）", () => {
   });
 
   it("错误堆栈里的 token 也要洗掉", async () => {
-    const secret = "sk-error-abcdefghijklmnopqrstuvwxyz";
+    const secret = "sk-e2edummykeydonotuse0123456789012345";
     const log = createLogger({ dir });
     log.error("上游失败", { err: new Error(`connect failed url=https://api.example.com?key=${secret}`) });
     await log.close();

@@ -499,7 +499,7 @@ function setup(gateway: { baseURL: string }, catalogOptions: { now?: () => numbe
     name: "测试网关",
     baseURL: gateway.baseURL,
     model: "m-default",
-    apiKey: "sk-capability-secret-9876",
+    apiKey: "sk-e2edummykeydonotuse0123456789012345",
   });
   const catalog = createModelCatalog({
     dataDir,
@@ -855,7 +855,7 @@ describe("POST /v1/settings/providers/:id/probe", () => {
         name: "测试网关",
         baseURL: gateway.baseURL,
         model: "m-default",
-        apiKey: "sk-capability-secret-9876",
+        apiKey: "sk-e2edummykeydonotuse0123456789012345",
       });
       const ok = await host.app.request(`/v1/settings/providers/${provider.id}/probe`, {
         method: "POST",

@@ -236,7 +236,7 @@ test("导出全部：JSON 里没有任何密钥，格式版本是 1", async () =
         });
         return res.status;
       },
-      { baseURL: "https://gw.example.com/v1", model: "test-model", apiKey: "sk-e2e-should-not-leak-9876" },
+      { baseURL: "https://gw.example.com/v1", model: "test-model", apiKey: "sk-e2edummykeydonotuse0123456789012345" },
     );
     expect(saved).toBe(200);
 
