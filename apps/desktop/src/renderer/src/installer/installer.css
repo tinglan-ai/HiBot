@@ -444,3 +444,25 @@ h1 {
   gap: 12px;
   margin-top: 26px;
 }
+
+/* 卸载按钮：红底但不是警告弹窗那种刺眼红，只是明确"这一步不可回退" */
+.btn--danger {
+  border-color: rgb(255 139 139 / 40%);
+  background: rgb(176 42 42 / 22%);
+  color: #ffb4b4;
+}
+
+.btn--danger:hover:not(:disabled) {
+  border-color: rgb(255 139 139 / 62%);
+  background: rgb(176 42 42 / 34%);
+  color: #ffd0d0;
+}
+
+.check--danger {
+  margin-top: 18px;
+  color: var(--text-3);
+}
+
+.check--danger input {
+  accent-color: var(--bad);
+}

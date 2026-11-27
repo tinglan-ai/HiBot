@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { BrowserWindow, app, dialog, ipcMain, shell } from "electron";
@@ -11,6 +11,13 @@ import {
   uninstallRegistryValues,
   type InstallProgress,
 } from "./install.js";
+import {
+  assertInstalledLayout,
+  removeShortcutsAndSize,
+  selfDeleteScript,
+  shortcutPaths,
+  writeSelfDeleteScript,
+} from "./uninstall.js";
 
 /**
  * 安装器主进程。
@@ -53,6 +60,30 @@ function desktopDir(): string {
   return app.getPath("desktop");
 }
 
+/** 用户数据目录：和主程序 src/main/app.ts 用的是同一个位置 */
+function dataHome(): string {
+  return join(process.env.USERPROFILE ?? process.env.HOME ?? ".", ".hibot");
+}
+
+/** 删注册表项。不存在也算成功——目标状态是"没有它"，不是"刚删过它" */
+async function regDelete(key: string): Promise<boolean> {
+  try {
+    await execFileAsync("reg", ["delete", key, "/f"], { windowsHide: true });
+  } catch {
+    // 不存在就正好
+  }
+  return true;
+}
+
+async function regDeleteValue(key: string, name: string): Promise<boolean> {
+  try {
+    await execFileAsync("reg", ["delete", key, "/v", name, "/f"], { windowsHide: true });
+  } catch {
+    // 不存在就正好
+  }
+  return true;
+}
+
 /** 写一条注册表值。失败不抛：卸载信息写不进去不该让整个安装失败 */
 async function regAdd(key: string, name: string, value: string): Promise<boolean> {
   try {
@@ -76,7 +107,8 @@ function reportProgress(progress: InstallProgress): void {
 
 let installedExe: string | null = null;
 
-export async function runInstaller(): Promise<void> {
+export async function runInstaller(config: { uninstall?: boolean } = {}): Promise<void> {
+  const uninstallMode = config.uninstall === true;
   // 安装器不需要 GPU、不需要多进程沙箱里的那些能力
   app.setAppUserModelId("com.hibot.installer");
   app.disableHardwareAcceleration();
@@ -93,7 +125,8 @@ export async function runInstaller(): Promise<void> {
     backgroundColor: "#130e0c",
     show: false,
     webPreferences: {
-      preload: join(__dirname, "../preload/installer.js"),
+      // 同 app.ts：以 app.getAppPath() 为基准，不依赖 __dirname 的层级
+      preload: join(app.getAppPath(), "out", "preload", "installer.js"),
       sandbox: false,
       contextIsolation: true,
       nodeIntegration: false,
@@ -101,17 +134,20 @@ export async function runInstaller(): Promise<void> {
   });
 
   win.once("ready-to-show", () => win.show());
-  await win.loadFile(join(__dirname, "../renderer/installer.html"));
+  await win.loadFile(join(app.getAppPath(), "out", "renderer", "installer.html"));
 
   ipcMain.handle("installer:info", async () => {
     // 真实体积：界面上写"需要多少空间"的数字必须来自这次要复制的文件本身
     const files = await listSourceFiles(sourceDir(), "");
     const bytes = await totalBytes(files);
     return {
+      mode: uninstallMode ? ("uninstall" as const) : ("install" as const),
       version: app.getVersion(),
       defaultDir: defaultTargetDir(),
       sourceDir: sourceDir(),
       installSizeBytes: bytes,
+      /** 卸载屏要显示的：装在哪、数据在哪（数据默认不删） */
+      dataDir: dataHome(),
     };
   });
 
@@ -210,6 +246,47 @@ export async function runInstaller(): Promise<void> {
       }
     },
   );
+
+  /**
+   * 卸载。
+   *
+   * 顺序有讲究：先做安全检查（认不认得这个目录），再删快捷方式与注册表，
+   * 最后把程序目录交给延时脚本——正在运行的 exe 删不掉自己，硬删只会留下半个目录。
+   */
+  ipcMain.handle("installer:uninstall", async (_event, options: { deleteData: boolean }) => {
+    const dir = sourceDir();
+    try {
+      await assertInstalledLayout(dir);
+    } catch (error) {
+      return {
+        ok: false as const,
+        detail: error instanceof Error ? error.message : "这个目录不能卸载。",
+      };
+    }
+
+    const paths = shortcutPaths({ desktopDir: desktopDir(), startMenuDir: startMenuPrograms() });
+    await removeShortcutsAndSize({
+      installDir: dir,
+      exePath: join(dir, "HiBot.exe"),
+      desktopShortcut: paths.desktop,
+      startMenuDir: join(startMenuPrograms(), "HiBot"),
+    });
+
+    // 卸载项与自启项都清掉，否则"应用"列表里会留下一条点不动的记录
+    await regDelete("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HiBot");
+    await regDeleteValue("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "HiBot");
+
+    // 程序文件与（可选的）用户数据交给退出后执行的脚本
+    const script = selfDeleteScript(dir, options.deleteData ? dataHome() : null);
+    const scriptPath = await writeSelfDeleteScript(script);
+    spawn("cmd.exe", ["/c", scriptPath], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    }).unref();
+
+    return { ok: true as const, installDir: dir, deletesData: options.deleteData };
+  });
 
   ipcMain.handle("installer:launch", async () => {
     if (installedExe !== null) await shell.openPath(installedExe);

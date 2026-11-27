@@ -17,11 +17,17 @@ interface InstallProgress {
  */
 const api = {
   info: (): Promise<{
+    mode: "install" | "uninstall";
     version: string;
     defaultDir: string;
     sourceDir: string;
     installSizeBytes: number;
+    dataDir: string;
   }> => ipcRenderer.invoke("installer:info"),
+  uninstall: (
+    options: { deleteData: boolean },
+  ): Promise<{ ok: true; installDir: string; deletesData: boolean } | { ok: false; detail: string }> =>
+    ipcRenderer.invoke("installer:uninstall", options),
   pickDir: (): Promise<string | null> => ipcRenderer.invoke("installer:pick-dir"),
   checkDir: (targetDir: string): Promise<"empty" | "missing" | "occupied"> =>
     ipcRenderer.invoke("installer:check-dir", targetDir),

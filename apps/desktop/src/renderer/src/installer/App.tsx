@@ -3,11 +3,18 @@ import { useCallback, useEffect, useState } from "react";
 /** preload 暴露的形状（见 src/preload/installer.ts 的 InstallerApi） */
 interface InstallerApi {
   info: () => Promise<{
+    mode: "install" | "uninstall";
     version: string;
     defaultDir: string;
     sourceDir: string;
     installSizeBytes: number;
+    dataDir: string;
   }>;
+  uninstall: (
+    options: { deleteData: boolean },
+  ) => Promise<
+    { ok: true; installDir: string; deletesData: boolean } | { ok: false; detail: string }
+  >;
   pickDir: () => Promise<string | null>;
   checkDir: (targetDir: string) => Promise<"empty" | "missing" | "occupied">;
   start: (options: {
@@ -30,7 +37,7 @@ declare global {
   }
 }
 
-type Step = "setup" | "installing" | "done";
+type Step = "setup" | "installing" | "done" | "uninstall-confirm" | "uninstalling" | "uninstalled";
 
 interface Progress {
   phase: string;
@@ -59,7 +66,15 @@ const PHASE_VERB: Record<string, string> = {
 
 export function App(): React.JSX.Element {
   const [step, setStep] = useState<Step>("setup");
-  const [info, setInfo] = useState<{ version: string; installSizeBytes: number } | null>(null);
+  const [info, setInfo] = useState<{
+    version: string;
+    installSizeBytes: number;
+    mode: "install" | "uninstall";
+    dataDir: string;
+    sourceDir: string;
+  } | null>(null);
+  /** 卸载时要不要连对话记录一起删。默认不删——卸载程序不等于想丢数据 */
+  const [deleteData, setDeleteData] = useState(false);
   const [targetDir, setTargetDir] = useState("");
   const [desktopShortcut, setDesktopShortcut] = useState(true);
   const [startMenuShortcut, setStartMenuShortcut] = useState(true);
@@ -72,7 +87,14 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     void (async () => {
       const loaded = await window.installer.info();
-      setInfo({ version: loaded.version, installSizeBytes: loaded.installSizeBytes });
+      setInfo({
+        version: loaded.version,
+        installSizeBytes: loaded.installSizeBytes,
+        mode: loaded.mode,
+        dataDir: loaded.dataDir,
+        sourceDir: loaded.sourceDir,
+      });
+      if (loaded.mode === "uninstall") setStep("uninstall-confirm");
       setTargetDir(loaded.defaultDir);
     })();
     return window.installer.onProgress(setProgress);
@@ -106,6 +128,18 @@ export function App(): React.JSX.Element {
       setError(result.detail);
     }
   }, [targetDir, desktopShortcut, startMenuShortcut, autostart]);
+
+  const runUninstall = useCallback(async () => {
+    setError(null);
+    setStep("uninstalling");
+    const result = await window.installer.uninstall({ deleteData });
+    if (result.ok) {
+      setStep("uninstalled");
+    } else {
+      setStep("uninstall-confirm");
+      setError(result.detail);
+    }
+  }, [deleteData]);
 
   const percent =
     progress !== null && progress.phase === "copy" && progress.total > 0
@@ -253,6 +287,96 @@ export function App(): React.JSX.Element {
             {percent === null ? <div className="track__shine" /> : null}
           </div>
           <p className="filename">{progress?.current ?? ""}</p>
+        </div>
+      ) : null}
+
+      {step === "uninstall-confirm" ? (
+        <div className="body body--center" key="uninstall-confirm">
+          <p className="eyebrow">卸载</p>
+          <h1>要卸载 HiBot 吗</h1>
+          <p className="lede">
+            程序文件和快捷方式会被删除。你的对话记录、Bot 和记忆默认「保留」在本地，
+            以后重新装回来还能接上。
+          </p>
+          <div className="installed" data-testid="uninstall-install-dir">
+            <span className="installed__label">安装位置</span>
+            <span className="installed__path">{info?.sourceDir ?? ""}</span>
+          </div>
+          <label className="check check--danger">
+            <input
+              type="checkbox"
+              data-testid="uninstall-delete-data"
+              checked={deleteData}
+              onChange={(event) => setDeleteData(event.target.checked)}
+            />
+            同时删除我的对话记录与 Bot 数据（{info?.dataDir ?? ""}）
+          </label>
+          {error === null ? null : (
+            <p className="error" role="alert" data-testid="installer-error">
+              {error}
+            </p>
+          )}
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn--danger"
+              data-testid="uninstall-start"
+              onClick={() => void runUninstall()}
+            >
+              卸载
+            </button>
+            <button
+              type="button"
+              className="btn"
+              data-testid="installer-close-2"
+              onClick={() => void window.installer.close()}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {step === "uninstalling" ? (
+        <div className="body body--center" key="uninstalling">
+          <p className="progress-head">正在卸载…</p>
+          <p className="verb">删除快捷方式与注册表，程序目录会在它退出后清理。</p>
+          <div className="track">
+            <div className="track__fill" style={{ width: "55%" }} />
+            <div className="track__shine" />
+          </div>
+        </div>
+      ) : null}
+
+      {step === "uninstalled" ? (
+        <div className="body body--center" key="uninstalled">
+          <div className="done-mark" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path
+                d="M4 12.5 9.5 18 20 6.5"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </div>
+          <h1>已卸载</h1>
+          <p className="lede">
+            {deleteData
+              ? "程序和你选中的那份数据都已经删除。"
+              : `程序已删除。对话记录与 Bot 数据还留在 ${info?.dataDir ?? "本地数据目录"}，想彻底清掉可以直接删那个文件夹。`}
+          </p>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn--primary"
+              data-testid="uninstall-finish"
+              onClick={() => void window.installer.close()}
+            >
+              关闭
+            </button>
+          </div>
         </div>
       ) : null}
 

@@ -10,12 +10,16 @@
  * 被"已经有一个实例在运行"挡掉然后静默退出。
  */
 const INSTALL_MODE = process.argv.includes("--install-mode");
+/** 从"设置 → 应用"里点卸载，走的是注册表里登记的这条命令 */
+const UNINSTALL_MODE = process.argv.includes("--uninstall-mode");
 
 // 主进程被打包成 CJS，不能用顶层 await；这里用 then 形态。
 // 时序上仍然早于 app.whenReady()：动态 import 只排一个微任务，
 // 而 ready 至少要等一轮事件循环，两个分支都赶得上。
-if (INSTALL_MODE) {
-  void import("./installer/main.js").then((module) => module.runInstaller());
+if (INSTALL_MODE || UNINSTALL_MODE) {
+  void import("./installer/main.js").then((module) =>
+    module.runInstaller({ uninstall: UNINSTALL_MODE }),
+  );
 } else {
   void import("./app.js");
 }

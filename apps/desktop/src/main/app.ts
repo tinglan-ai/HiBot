@@ -389,7 +389,9 @@ function createWindow(): BrowserWindow | undefined {
     backgroundColor: WINDOW_BACKGROUND[uiFile.resolvedTheme],
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     webPreferences: {
-      preload: join(__dirname, "../preload/index.js"),
+      // 用 app.getAppPath() 而不是 __dirname：主进程被 rollup 拆成 chunks/ 下的文件之后，
+    // __dirname 变成 out/main/chunks，../preload 就指到不存在的地方去了
+    preload: join(app.getAppPath(), "out", "preload", "index.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -478,7 +480,7 @@ function createWindow(): BrowserWindow | undefined {
   if (process.env.ELECTRON_RENDERER_URL) {
     void win.loadURL(process.env.ELECTRON_RENDERER_URL);
   } else {
-    void win.loadFile(join(__dirname, "../renderer/index.html"));
+    void win.loadFile(join(app.getAppPath(), "out", "renderer", "index.html"));
   }
   return win;
 }
