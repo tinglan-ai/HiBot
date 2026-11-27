@@ -308,7 +308,7 @@ export function RulesSection({ origin, token }: { origin: string; token: string 
         </p>
       ) : rules.length === 0 ? (
         <p className="settings__hint rules__empty" data-testid="rules-empty">
-          还没有定时规则。它的意思是：到点让它自己干活。比如每天早上 9 点让它写一份昨天的工作日报。
+          还没有定时规则。点下面的「+ 新规则」建一条试试。
         </p>
       ) : (
         <ul className="rules__list" data-testid="rules-list">
