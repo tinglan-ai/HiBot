@@ -17,6 +17,8 @@
     "lint": "oxlint --deny-warnings .",
     "test": "corepack pnpm -r test",
     "package:win": "corepack pnpm -r build && corepack pnpm --filter @hibot/desktop package:win",
+    "package:setup": "corepack pnpm -r --filter \"./packages/**\" build && node scripts/pack-setup.mjs --pack",
+    "release:check": "node scripts/release.mjs --check",
     "verify:package": "node scripts/verify-package.mjs",
     "test:e2e": "playwright test",
     "test:live": "corepack pnpm --filter @hibot/host exec vitest run test/live-eval.spec.ts",
