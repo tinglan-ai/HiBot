@@ -64,7 +64,7 @@ async function openApp(home = mkdtempSync(join(tmpdir(), "hibot-e2e-avatar-"))) 
   }
 }
 
-test("12 个预设头像可选，保存后重启还在", async () => {
+test("内置预设头像可选，保存后重启还在", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-avatar-preset-"));
   try {
     {
@@ -72,7 +72,9 @@ test("12 个预设头像可选，保存后重启还在", async () => {
       const { win } = session;
       await win.locator("[data-testid=bot-edit]").click();
       await expect(win.locator("[data-testid=bot-form]")).toBeVisible();
-      await expect(win.locator("[data-testid^=avatar-preset-]")).toHaveCount(12);
+      // 预设分两类：手写 SVG 与生图位图。分开断言，加一张位图不会让"矢量多少张"这条也跟着红。
+      await expect(win.locator("[data-testid^=avatar-preset-] svg")).toHaveCount(12);
+      await expect(win.locator("[data-testid^=avatar-preset-] img")).toHaveCount(7);
       await win.locator("[data-testid=avatar-preset-animal-cat]").click();
       await expect(win.locator("[data-testid=avatar-preset-animal-cat]")).toHaveAttribute(
         "aria-pressed",
@@ -130,8 +132,10 @@ test("上传图片：裁剪确认后生成 blob，界面显示的是上传图", 
     await win.locator("[data-testid=avatar-crop-confirm]").click();
 
     await expect(win.locator("[data-testid=avatar-crop]")).toHaveCount(0, { timeout: 20_000 });
-    await expect(win.locator("[data-testid=avatar-picker] img")).toBeVisible();
-    const src = await win.locator("[data-testid=avatar-picker] img").getAttribute("src");
+    // 只认预览区那张：生图预设本身也是 <img>，宽泛选择器会一次匹配到八张。
+    const preview = win.locator(".avatar-picker__preview img");
+    await expect(preview).toBeVisible();
+    const src = await preview.getAttribute("src");
     expect(src).toContain("/v1/avatars/");
     // 光 src 对不算数：**图必须真被浏览器解码出来**。2026-11-24 之前这里只断言字符串，
     // 而 CSP 的 img-src 没放行宿主 origin（渲染器是 file:// 载入的，'self' 不含 127.0.0.1），
@@ -139,9 +143,7 @@ test("上传图片：裁剪确认后生成 blob，界面显示的是上传图", 
     await expect
       .poll(
         async () =>
-          await win
-            .locator("[data-testid=avatar-picker] img")
-            .evaluate((el: HTMLImageElement) => el.naturalWidth),
+          await preview.evaluate((el: HTMLImageElement) => el.naturalWidth),
         { timeout: 10_000 },
       )
       .toBeGreaterThan(0);
