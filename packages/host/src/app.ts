@@ -75,6 +75,7 @@ import {
 } from "./turn.js";
 import { DELEGATION_HINT, parseMentions, pickDelegation } from "./mentions.js";
 import { describeApproval } from "./approval-info.js";
+import { mergeableApprovalIds } from "./approval-merge.js";
 import { appendSystemMessage } from "./notices.js";
 import { rewritePersona } from "./persona-rewrite.js";
 import {
@@ -3076,6 +3077,32 @@ export function buildApp(options: BuildAppOptions): Hono {
     const decided = approvals.decide(id, parsed.data.decision);
     if (!decided || decided.status === "pending" || decided.status === "suspended") {
       return c.json(makeProblem("APPROVAL_ALREADY_DECIDED", { detail: "这条审批已经被处理过了。" }), 409);
+    }
+
+    /*
+     * 同一批挂起的同指纹审批按同一结论处理。
+     *
+     * 群聊里两只 Bot 各跑一个回合、撞上同一个操作（都要删 build）时会各挂一张卡，
+     * 用户点两次允许、第二次没有任何新信息——那是纯噪声，还容易被"快点过去"点成误批。
+     *
+     * 三处刻意收窄，每一条都是红线：
+     * - 只查本会话（listPending 自带 sessionId，跨会话的合并等于用 A 对话的点头替 B 放行）；
+     * - 只认这一刻仍在 pending/suspended 的那批：决定之后才冒出来的同指纹卡不碰，
+     *   那会把"这次允许"升级成永久放行（《10-架构/04》§4.3）；
+     * - 不写 grants：合并是"这一次一起算"，记住授权是另一件事，混起来就破了权限模型。
+     */
+    const merged = mergeableApprovalIds(decided, approvals.listPending(decided.sessionId));
+    for (const otherId of merged) {
+      // CAS 幂等：另一条若刚被单独处理掉，这里拿不到终态也不会出错
+      approvals.decide(otherId, parsed.data.decision);
+      // 回合还活着（有等待者）：叫醒它，它自己从库里读结论
+      waiters.get(otherId)?.();
+    }
+    if (merged.length > 0) {
+      // 连带里可能有重启后挂起的回合（没有等待者、只有断点）。
+      // 不能逐条 resumeApproval：同会话第一条续跑就占住 running，后面的只会拿到 busy；
+      // 交给按会话串成串行链的那条恢复路径。
+      recovery.recoverApprovedCheckpoints(decided.sessionId);
     }
 
     if (waiter !== undefined) {
