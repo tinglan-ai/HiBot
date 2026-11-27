@@ -6,13 +6,30 @@ export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
     build: {
-      rollupOptions: { input: { index: resolve(__dirname, "src/main/index.ts") } },
+      /**
+       * 两个入口：
+       * - index：主程序（package.json 的 main）
+       * - installer：安装器。它不走 package.json，而是由 Setup.exe 解压后
+       *   用 `HiBot.exe resources/app.asar/out/main/installer.js --install-mode` 直接启动。
+       *   这样安装包不必再塞一份 Electron 运行时（体积只多这几行代码）。
+       */
+      rollupOptions: {
+        input: {
+          index: resolve(__dirname, "src/main/index.ts"),
+          installer: resolve(__dirname, "src/main/installer/main.ts"),
+        },
+      },
     },
   },
   preload: {
     plugins: [externalizeDepsPlugin()],
     build: {
-      rollupOptions: { input: { index: resolve(__dirname, "src/preload/index.ts") } },
+      rollupOptions: {
+        input: {
+          index: resolve(__dirname, "src/preload/index.ts"),
+          installer: resolve(__dirname, "src/preload/installer.ts"),
+        },
+      },
     },
   },
   renderer: {
@@ -36,7 +53,13 @@ export default defineConfig({
        * 那需要把 map 一起分发才有意义，而分发 map 会把源码交给用户，是另一个决定。
        */
       sourcemap: "hidden",
-      rollupOptions: { input: { index: resolve(__dirname, "src/renderer/index.html") } },
+      // 两个页面入口：主界面与安装器。安装器是独立 html，不进首屏预算
+      rollupOptions: {
+        input: {
+          index: resolve(__dirname, "src/renderer/index.html"),
+          installer: resolve(__dirname, "src/renderer/installer.html"),
+        },
+      },
     },
   },
 });

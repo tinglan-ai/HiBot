@@ -1,0 +1,446 @@
+/*
+ * 安装器界面。
+ *
+ * 刻意和主程序分开：主程序是浅色工作台（长时间待着的地方），
+ * 安装器是深色的「仪式」界面——只在第一次见面时出现一次。
+ * 两边的字体、圆角、缓动曲线同源，取自 00-tokens.css，所以看起来仍是一个产品。
+ */
+
+:root {
+  --n-1000: #130e0c;
+  --n-900: #302a26;
+  --surface: #1e1815;
+  --surface-2: #171210;
+  --border: #372f2a;
+  --border-strong: #4e4642;
+  --text: #f4efeb;
+  --text-2: #c4bab3;
+  --text-3: #9c928a;
+  --brand: #7c6ce0;
+  --brand-deep: #6e56cf;
+  --brand-soft: #a78bfa;
+  --ok: #5fce8d;
+  --bad: #ff8b8b;
+
+  --font: "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC", "Microsoft YaHei UI", system-ui,
+    sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Noto Sans SC", "Microsoft YaHei UI",
+    system-ui, sans-serif;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--n-1000);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow: hidden;
+  /* 没有系统边框，窗口边缘自己画一圈：不然深色窗口会和桌面糊在一起 */
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  user-select: none;
+}
+
+.shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+/*
+ * 背景光。
+ *
+ * 这里踩过两次：第一版渐变的范围只铺到窗口 70%，右下角是纯 #130e0c 的死黑，
+ * 截图一看就像没画完；第二版把半径调大但仍是"左边亮、右边黑"。
+ * 所以现在用百分比半径（跟着窗口走，不随 DPI 漂）+ 一层极淡的对角高光兜底：
+ * 深色界面需要整幅都有层次，不能只有一块地方亮。
+ */
+.shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(130% 95% at 80% -18%, rgb(124 108 224 / 30%), transparent 58%),
+    radial-gradient(95% 80% at 6% 118%, rgb(110 86 207 / 20%), transparent 62%),
+    linear-gradient(155deg, rgb(255 255 255 / 4%), transparent 46%);
+  pointer-events: none;
+}
+
+.titlebar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 8px 0 18px;
+  /* 一条极淡的底线：标题栏和内容区在深色里会糊成一片，用户分不清哪块能拖 */
+  border-bottom: 1px solid rgb(255 255 255 / 6%);
+  -webkit-app-region: drag;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  color: var(--text-3);
+  letter-spacing: 0.02em;
+}
+
+.brand__mark {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: linear-gradient(140deg, var(--brand-soft), var(--brand-deep));
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.titlebar__spacer {
+  flex: 1;
+}
+
+.winbtn {
+  -webkit-app-region: no-drag;
+  width: 34px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background var(--dur, 160ms) ease, color var(--dur, 160ms) ease;
+}
+
+.winbtn:hover {
+  background: rgb(255 255 255 / 7%);
+  color: var(--text);
+}
+
+.winbtn--close:hover {
+  background: #b02a2a;
+  color: #fff;
+}
+
+.body {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 44px 32px;
+  animation: enter 280ms var(--ease);
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.eyebrow {
+  margin: 0 0 14px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--brand-soft);
+}
+
+h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 34px;
+  font-weight: 600;
+  line-height: 1.16;
+  letter-spacing: -0.01em;
+}
+
+.lede {
+  max-width: 46ch;
+  margin: 14px 0 0;
+  color: var(--text-2);
+  font-size: 14.5px;
+  line-height: 1.62;
+}
+
+.panel {
+  margin-top: 26px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--surface), var(--surface-2));
+  box-shadow: 0 18px 40px -32px #000;
+}
+
+.panel__label {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.patrol {
+  display: flex;
+  gap: 8px;
+}
+
+.path {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--n-1000);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.path:focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgb(124 108 224 / 18%);
+}
+
+.btn {
+  padding: 9px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease, transform 160ms var(--ease);
+}
+
+.btn:hover:not(:disabled) {
+  background: rgb(255 255 255 / 6%);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn--primary {
+  border: 0;
+  padding: 12px 26px;
+  background: linear-gradient(140deg, var(--brand-soft), var(--brand-deep));
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: 0 10px 26px -12px rgb(124 108 224 / 70%), inset 0 1px 0 rgb(255 255 255 / 22%);
+}
+
+.btn--primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 32px -12px rgb(124 108 224 / 85%), inset 0 1px 0 rgb(255 255 255 / 26%);
+}
+
+.btn--primary:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.checks {
+  display: flex;
+  gap: 22px;
+  margin-top: 16px;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.check input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: auto;
+  padding-top: 28px;
+}
+
+.meta {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.error {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid rgb(255 139 139 / 32%);
+  border-radius: 9px;
+  background: rgb(176 42 42 / 14%);
+  color: var(--bad);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* ── 安装中 ─────────────────────────────────────────── */
+
+.progress-head {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 600;
+}
+
+.verb {
+  margin: 10px 0 0;
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.track {
+  position: relative;
+  height: 3px;
+  margin-top: 34px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 8%);
+  overflow: hidden;
+}
+
+.track__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--brand-deep), var(--brand-soft));
+  box-shadow: 0 0 14px rgb(124 108 224 / 70%);
+  transition: width 220ms var(--ease);
+}
+
+.track__shine {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 26%), transparent);
+  animation: shine 1.6s linear infinite;
+}
+
+@keyframes shine {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.filename {
+  margin: 12px 0 0;
+  color: var(--text-3);
+  font-family: Consolas, ui-monospace, monospace;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── 完成 ───────────────────────────────────────────── */
+
+.done-mark {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 22px;
+  border-radius: 50%;
+  background: rgb(95 206 141 / 12%);
+  border: 1px solid rgb(95 206 141 / 34%);
+  color: var(--ok);
+  animation: pop 420ms var(--ease);
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/*
+ * 完成屏垂直居中。
+ *
+ * 欢迎屏内容多、自然撑满；完成屏只有几行字，不居中的话下面会空出两百多像素，
+ * 看起来像界面没加载完。
+ */
+.body--center {
+  justify-content: center;
+}
+
+.installed {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 20px;
+  padding: 11px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgb(255 255 255 / 3%);
+  font-size: 12.5px;
+}
+
+.installed__label {
+  flex: none;
+  color: var(--text-3);
+}
+
+.installed__path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-family: Consolas, ui-monospace, monospace;
+}
+
+.actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 26px;
+}

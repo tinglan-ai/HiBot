@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <!--
+      安装器的 CSP 比主界面更紧：没有网络请求、没有内联脚本、没有远程图片。
+      一个只画界面和复制文件的窗口，不该有第二次信任的机会。
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'"
+    />
+    <title>安装 HiBot</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/installer/main.tsx"></script>
+  </body>
+</html>
