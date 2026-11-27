@@ -11,6 +11,7 @@ import {
   createMemoryService,
   createMessagesRepo,
   createPersonaRepo,
+  createRulesRepo,
   createSessionsRepo,
   createTaskRunsRepo,
   createTransferRepo,
@@ -41,6 +42,7 @@ import { createImageProvider } from "./image-provider.js";
 import { createModelRuntime } from "./model-runtime.js";
 import { createMemorySecretBox, createSecretStore, type SecretBox } from "./secrets.js";
 import { recordSettledJob } from "./tasks.js";
+import type { RuleScheduler } from "./rules.js";
 
 export type { EventBus, Subscriber } from "./events.js";
 export type { Logger } from "./logger.js";
@@ -54,6 +56,23 @@ export { AvatarValidationError, createAvatarStore, type AvatarStore } from "./av
 export { createBlobStore, type BlobStore } from "./blobs.js";
 export { ImageGenError, createImageProvider, type ImageProvider } from "./image-provider.js";
 export { EMPTY_IMAGE_CONFIG, readImageConfig, writeImageConfig, type ImageConfig } from "./image-config.js";
+// 待装标记的读写导出：安装器（Electron 的 --install-mode 分支）要读同一个文件。
+// 格式只在这里定义一次——两边各写一份迟早会漂，而漂了的后果是更新装不上。
+export {
+  PENDING_TTL_MS,
+  UPDATE_PENDING_FILE,
+  UPDATE_READY_FILE,
+  clearPending,
+  clearReady,
+  hashFile,
+  pendingPath,
+  readPending,
+  readReady,
+  readyPath,
+  writePending,
+  writeReady,
+  type PendingUpdate,
+} from "./update-apply.js";
 
 export interface HostHandle {
   readonly origin: string;
@@ -94,6 +113,13 @@ export interface StartHostOptions {
   secretBox?: SecretBox;
   /** 日志级别。默认 info；排障时用 HIBOT_LOG_LEVEL=debug */
   logLevel?: string;
+  /**
+   * 启动安装器并退出（自动更新的最后一步）。
+   *
+   * 由桌面主进程注入：它知道自己在哪个目录、pid 是多少，也知道装完要拉起哪个 exe。
+   * 不注入时（宿主单独跑 / 测试）POST /v1/update/apply 会如实说装不了。
+   */
+  applyUpdate?: (input: { setupPath: string; version: string }) => Promise<void>;
 }
 
 /** 迁移文件位置：由 store 包自己解析，宿主不猜路径 */
@@ -242,6 +268,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   // 任务中心：上一个宿主的进程已经没了，它留下的 running 任务只能标 interrupted。
   // 不能保留 running：JobService 是内存的，新进程里根本没有那条命令。
   const tasks = createTaskRunsRepo(db);
+  // 定时规则（PRD E7）：到点自己干活的那张表
+  const rules = createRulesRepo(db);
   const interrupted = tasks.interruptRunning();
   if (interrupted > 0) {
     /**
@@ -313,6 +341,9 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   // 也没有任何界面入口能打开它——它只是把一条真实存在的失败路径变成可复现的。
   const agentsFailures = agentsFailuresFromEnv();
 
+  // 调度器由 buildApp 内部造（它要复用那里的回合链路），这里只拿回句柄管生命周期
+  let ruleScheduler: RuleScheduler | null = null;
+
   const app = buildApp({
     token,
     startedAt: Date.now(),
@@ -336,12 +367,19 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     usage,
     groupSummaries,
     transfer,
+    rules,
+    // 启动时就把定时器定到最近的一条：到点自己干活，不靠用户点任何东西
+    onRuleScheduler: (scheduler) => {
+      ruleScheduler = scheduler;
+      scheduler?.start();
+    },
     ...(injected ? { provider: injected } : {}),
     defaultModel: options.defaultModel ?? "mock-model",
     dbVersion: schemaVersion(db),
     model,
     modelCatalog,
     ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
+    ...(options.applyUpdate === undefined ? {} : { applyUpdate: options.applyUpdate }),
     workspaceRoot,
     dataDir,
     tier: startupTier,
@@ -396,6 +434,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     logger,
     async close() {
       logger.info("宿主正在关闭");
+      // 先停定时器：库马上要关，到点触发的规则只会在日志里刷一串写入失败
+      ruleScheduler?.stop();
       // 先把还在跑的命令杀掉：应用都退了，后台不该还有东西在改用户的文件
       jobs.stopAll();
       bus.closeAll();

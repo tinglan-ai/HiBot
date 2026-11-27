@@ -51,9 +51,11 @@ import type {
 import { newId } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
 import { createBudgetRoutes, readBudgetSettings } from "./routes/budget.js";
+import { createDiagnosticsRoutes } from "./routes/diagnostics.js";
 import { createGroupSummaryRoutes } from "./routes/group-summary.js";
 import { createBudgetGate } from "./budget.js";
 import { createResumeRoutes, TASK_RESUMABLE } from "./routes/resume.js";
+import { mountRules } from "./routes/rules.js";
 import { createTaskStepsRoutes } from "./routes/task-steps.js";
 import { createTransferRoutes } from "./routes/transfer.js";
 import { createUpdateRoutes } from "./routes/update.js";
@@ -87,6 +89,7 @@ import {
 } from "./usage.js";
 import { GROUP_REPLY_CONCURRENCY, createRecovery, runInPool } from "./recovery.js";
 import { createMemoryRoutes, bindMemory } from "./memory-routes.js";
+import type { RuleScheduler } from "./rules.js";
 import { isModelAllowed, readPolicy, stricterTier, tighterBudget } from "./policy.js";
 import type {
   AgentsRepo,
@@ -96,6 +99,7 @@ import type {
   JournalRepo,
   MessagesRepo,
   PersonaRepo,
+  RulesRepo,
   SessionsRepo,
   TasksRepo,
   TurnPlansRepo,
@@ -105,6 +109,13 @@ export interface BuildAppOptions {
   token: string;
   startedAt: number;
   version: string;
+  /**
+   * 启动安装器并退出（自动更新的最后一步）。
+   *
+   * 不注入时 POST /v1/update/apply 会如实说"这个运行方式不能自动更新"——
+   * 宿主可能跑在 CLI 模式，那里没有安装器可启动。
+   */
+  applyUpdate?: (input: { setupPath: string; version: string }) => Promise<void>;
   bus: EventBus;
   sessions: SessionsRepo;
   messages: MessagesRepo;
@@ -194,6 +205,16 @@ export interface BuildAppOptions {
    * 会让"摘要在重启后消失"这种事到重启之后才暴露；不挂载至少是当场就能发现的缺失。
    */
   groupSummaries?: ReturnType<typeof createGroupSummariesRepo>;
+  /**
+   * 定时规则（PRD E7）。不传 = 整块不挂载：一半的单测与 CLI 不需要定时任务，
+   * 为了它们都得造一个库不值得；而"没挂载"比"挂了一个永远空着的列表"更容易发现缺线。
+   */
+  rules?: RulesRepo;
+  /**
+   * 调度器建好之后交出去。start()/stop() 必须由宿主的生命周期管：
+   * 关窗后还留着定时器，到点会往一个已经关闭的库里写一行，日志里只会是一串异常。
+   */
+  onRuleScheduler?: (scheduler: RuleScheduler | null) => void;
 }
 
 /** 审批等不到决定时的兜底（与 turn.ts 的 TTL 一致） */
@@ -768,7 +789,15 @@ export function buildApp(options: BuildAppOptions): Hono {
   app.route("/", createTaskStepsRoutes({ tasks: options.tasks }));
   app.route("/", createBudgetRoutes({ dataDir: options.dataDir, todayUsage: () => todayUsageTotals() }));
   // 自动更新的检查（M3 收尾）：只读配置 + 比版本，不下载也不安装
-  app.route("/", createUpdateRoutes({ dataDir: options.dataDir, version }));
+  app.route(
+    "/",
+    createUpdateRoutes({
+      dataDir: options.dataDir,
+      version,
+      ...(options.applyUpdate === undefined ? {} : { applyUpdate: options.applyUpdate }),
+    }),
+  );
+  app.route("/", createDiagnosticsRoutes({ dataDir: options.dataDir, version, startedAt, dbVersion: options.dbVersion ?? 0, searchMode: messages.searchMode() }));
   app.route(
     "/",
     createTransferRoutes({
@@ -2267,6 +2296,29 @@ export function buildApp(options: BuildAppOptions): Hono {
       recovery.recoverApprovedCheckpoints(sessionId);
     }
   });
+
+  /*
+   * 定时规则（PRD E7）：到点新建会话、发那句话、跑一轮。
+   *
+   * 起一轮用的就是上面的 runReplies——与手动发消息完全同一条链路（网关选择、
+   * 公司策略、群聊语义、"停止"按钮全都在那儿）。在这里另写一份回合逻辑，
+   * 第一次改协议就会跟主链路漂开，而"定时跑出来的回复"和"手动发出的回复"本来该是一回事。
+   *
+   * 挂在这个位置而不是路由区开头：这里用到的 running / runReplies 那时还没定义（TDZ）。
+   */
+  options.onRuleScheduler?.(
+    mountRules(app, {
+      repo: options.rules ?? null,
+      agents,
+      sessions,
+      messages,
+      bus,
+      logger,
+      running,
+      resolvePlans: resolveReplyPlans,
+      runReplies,
+    }),
+  );
 
   // ── 任务中心（HIB-066/067） ─────────────────────────────────
   // 任务中心与 /v1/jobs 的区别：jobs 是"这台机器上现在有哪些进程"（内存），

@@ -9,14 +9,14 @@ import type { HibotClient } from "../../../lib/client.js";
 import { errorText } from "../../../lib/error.js";
 
 /**
- * 三态的呈现。
+ * 「更新」区（M3 收尾 + 安装那一段）。
  *
- * 三件事必须同时说清，缺一句用户就会猜错：
- * 1. 现在是哪个版本（不说的话"有新版"是个没有参照物的说法）；
- * 2. 源上是什么版本、说明写了什么；
- * 3. **这一版只检查、不安装**。把"有新版"画得像"正在下载"，
- *    用户会等一个永远不会来的进度条——本轮的范围就是检查，明说比装得像更诚实。
+ * 四段按用户实际会走的路排：填源 → 检查 → 下载并校验 → 交给安装器。
+ * 每一段都只画宿主已经回答过的事实：检查的三态来自 UpdateCheckResult，
+ * 下载的三态来自 UpdateDownloadResult，装配结果来自 UpdateApplyResult——
+ * 界面自己不推断"应该差不多了"，因为这一步之后应用会真的退出。
  */
+
 /** 字节数给人看：安装包动辄几十 MB，显示 12345678 字节没人读得出来 */
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} 字节`;
@@ -24,91 +24,393 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** 下载结果的三态。rejected 与 unavailable 分开画：一个是"东西不对"，一个是"没拿到" */
-function DownloadView({ download }: { download: UpdateDownloadResult }): React.JSX.Element {
-  if (download.state === "downloaded") {
+/** 一行通知。tone 只决定颜色，text 原样显示——后端给的中文原因不在这里改写 */
+export interface UpdateNotice {
+  text: string;
+  tone: "ok" | "bad";
+}
+
+/**
+ * 失败 → 通知文案。
+ *
+ * 为什么要单独一个函数：宿主回的 detail 已经是一句人话（"更新源不是合法地址…"），
+ * 界面上任何一句自己编的"保存失败""检查失败"都会把它盖掉，用户就只剩下猜。
+ * 单测直接盯这一条，防止以后有人把 reason 换成固定文案。
+ */
+export function noteFromError(cause: unknown): UpdateNotice {
+  return { text: errorText(cause), tone: "bad" };
+}
+
+/**
+ * 更新区的纯展示层。
+ *
+ * 为什么把状态从这一层拿出去：仓库的组件测试跑在 node 里（没有 DOM、不跑 useEffect），
+ * 只有"给定 props 就画成这样"的部分能被验。三态与"全部按钮禁用"正是最怕写错的地方，
+ * 单独拆出来就能一条一条钉住，而不是靠一套还没装上的 jsdom。
+ */
+export interface UpdateSectionViewProps {
+  /** 宿主报的当前版本；空串 = 还没读到，显示"未知"而不是编一个 */
+  current: string;
+  /** null = 还没读到设置。此时不画表单：先画空表单再跳成真值是在说假话 */
+  settings: UpdateSettings | null;
+  /** 读设置的失败原因。与保存失败分开：一个是"打不开"，一个是"存不下" */
+  readError: string | null;
+  note: UpdateNotice | null;
+  saving: boolean;
+  checking: boolean;
+  result: UpdateCheckResult | null;
+  download: UpdateDownloadResult | null;
+  downloading: boolean;
+  /** 点过「立即重启并更新」，正在等用户确认 */
+  confirming: boolean;
+  /** 已提交安装：应用马上退出，此后所有按钮一律禁用 */
+  applying: boolean;
+  onChange(settings: UpdateSettings): void;
+  onSave(): void;
+  onCheck(): void;
+  onDownload(): void;
+  onAskApply(): void;
+  onCancelApply(): void;
+  onApply(): void;
+}
+
+/** 下载三态的呈现。rejected 与 unavailable 分开画：一个是"东西不对"，一个是"没拿到" */
+function DownloadResult({
+  download,
+  frozen,
+  confirming,
+  applying,
+  onAskApply,
+  onCancelApply,
+  onApply,
+}: {
+  download: UpdateDownloadResult;
+  frozen: boolean;
+  confirming: boolean;
+  applying: boolean;
+  onAskApply(): void;
+  onCancelApply(): void;
+  onApply(): void;
+}): React.JSX.Element {
+  if (download.state !== "downloaded") {
+    const label = download.state === "rejected" ? "拒绝下载" : "下载不了";
     return (
-      <p className="settings__status settings__status--ok" data-testid="update-download-result">
-        已下载并校验通过（{formatBytes(download.bytes)}）：{download.path}
-        <br />
-        本版不自动安装，需要时请手动运行它。
+      <p className="settings__status settings__status--bad" data-testid="update-download-result">
+        {label}：{download.reason}
       </p>
     );
   }
-  const label = download.state === "rejected" ? "拒绝下载" : "下载不了";
+
   return (
-    <p className="settings__status settings__status--bad" data-testid="update-download-result">
-      {label}：{download.reason}
-    </p>
+    <div className="update__ready" data-testid="update-download-result">
+      <p className="settings__status settings__status--ok">
+        已下载并校验通过（{formatBytes(download.bytes)}），点下面开始安装
+      </p>
+      {/* 落盘路径必须露出来：杀毒软件把安装包隔离了、用户想手动跑一次，都要靠它找 */}
+      <p className="settings__hint update__path">{download.path}</p>
+      {confirming ? (
+        <div className="bot-confirm" role="alert" data-testid="update-apply-confirm">
+          <span>
+            现在安装 {download.version}？应用会退出，安装期间窗口会消失几秒，装完会自动打开新版本。
+          </span>
+          <span className="bot-confirm__actions">
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={onCancelApply}
+              disabled={frozen}
+              data-testid="update-apply-cancel"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={onApply}
+              disabled={frozen}
+              data-testid="update-apply-ok"
+            >
+              重启并安装
+            </button>
+          </span>
+        </div>
+      ) : (
+        <div className="settings__field-row">
+          <button
+            type="button"
+            className="btn btn--sm"
+            onClick={onAskApply}
+            disabled={frozen}
+            data-testid="update-apply"
+          >
+            立即重启并更新
+          </button>
+        </div>
+      )}
+      {applying ? (
+        <p className="settings__status settings__status--ok" data-testid="update-applying">
+          正在启动安装器，应用马上退出…
+        </p>
+      ) : null}
+    </div>
   );
 }
 
-function ResultView({
+/** 检查三态的呈现。三种情况必须各说各的话：把"检查不了"画成"已是最新"是最坏的一种谎 */
+function CheckResult({
   result,
   download,
   downloading,
+  checking,
+  frozen,
+  confirming,
+  applying,
+  onCheck,
   onDownload,
+  onAskApply,
+  onCancelApply,
+  onApply,
 }: {
   result: UpdateCheckResult;
   download: UpdateDownloadResult | null;
   downloading: boolean;
-  onDownload: () => void;
+  checking: boolean;
+  frozen: boolean;
+  confirming: boolean;
+  applying: boolean;
+  onCheck(): void;
+  onDownload(): void;
+  onAskApply(): void;
+  onCancelApply(): void;
+  onApply(): void;
 }): React.JSX.Element {
   if (result.state === "up-to-date") {
     return (
       <p className="settings__status settings__status--ok" data-testid="update-result">
-        已是最新（{result.current}）
+        已经是最新版（{result.current}）
       </p>
     );
   }
+
   if (result.state === "unavailable") {
     return (
-      <p className="settings__status settings__status--bad" data-testid="update-result">
-        检查不了：{result.reason}
-      </p>
+      <div data-testid="update-result">
+        {/* 原因原文照放：宿主已经把它写成中文了（"更新源返回 HTTP 404"、"还没填更新源…"） */}
+        <p className="settings__status settings__status--bad">检查不了：{result.reason}</p>
+        <div className="settings__field-row">
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={onCheck}
+            disabled={checking || frozen}
+            data-testid="update-retry"
+          >
+            {checking ? "检查中…" : "再试一次"}
+          </button>
+        </div>
+      </div>
     );
   }
+
   return (
-    <div className="settings__hint" data-testid="update-result">
+    <div data-testid="update-result">
       <p>
         有新版 <strong>{result.version}</strong>（当前 {result.current} ·{" "}
         {result.channel === "beta" ? "内测通道" : "稳定通道"}）
       </p>
-      {result.notes === "" ? null : <p>{result.notes}</p>}
-      <p data-testid="update-download-url">{result.downloadUrl}</p>
+      {/* 更新说明是纯文本，换行要原样保留：那是作者写的分段，压成一行会读成一长句 */}
+      {result.notes === "" ? null : <p className="update__notes">{result.notes}</p>}
+      {/* 源地址露出来：内网源填错一位时，用户要看着它去对 nginx 的目录 */}
+      <p className="settings__hint update__path" data-testid="update-download-url">
+        {result.downloadUrl}
+      </p>
       <div className="settings__field-row">
         <button
           type="button"
           className="btn btn--sm"
           data-testid="update-download"
-          disabled={downloading}
+          disabled={downloading || frozen}
           onClick={onDownload}
         >
-          {downloading ? "下载中…" : "下载并校验"}
+          {/* 已经下好了就改叫「重新下载」：还给一个"下载"按钮，等于诱人再拉一遍几十 MB */}
+          {downloading ? "正在下载…" : download?.state === "downloaded" ? "重新下载" : "下载"}
         </button>
       </div>
-      <p>本版不自动安装：下载后会校验摘要，通过也只把文件交给你，需要时手动运行。</p>
-      {download === null ? null : <DownloadView download={download} />}
+      {/*
+        下载可能要几分钟，而宿主没有进度事件。所以这里只有"正在下载…"与禁用，
+        **不做假进度条**：一个自己猜的百分比比一条诚实的等待文案更坏。
+      */}
+      {downloading ? (
+        <p className="settings__hint" data-testid="update-downloading">
+          安装包较大时可能要好几分钟，这期间别关应用。
+        </p>
+      ) : null}
+      {download === null ? null : (
+        <DownloadResult
+          download={download}
+          frozen={frozen}
+          confirming={confirming}
+          applying={applying}
+          onAskApply={onAskApply}
+          onCancelApply={onCancelApply}
+          onApply={onApply}
+        />
+      )}
     </div>
   );
 }
 
+export function UpdateSectionView({
+  current,
+  settings,
+  readError,
+  note,
+  saving,
+  checking,
+  result,
+  download,
+  downloading,
+  confirming,
+  applying,
+  onChange,
+  onSave,
+  onCheck,
+  onDownload,
+  onAskApply,
+  onCancelApply,
+  onApply,
+}: UpdateSectionViewProps): React.JSX.Element {
+  // 已提交安装 → 冻住整区。这一下点下去应用真的要退出，不能再让用户点"保存"或"再检查一次"
+  const frozen = applying;
+  const channels: Array<{ value: UpdateChannel; label: string }> = [
+    { value: "stable", label: "稳定版" },
+    { value: "beta", label: "内测版" },
+  ];
+
+  return (
+    <section className="system" aria-labelledby="update-title" data-testid="settings-update">
+      <h3 className="system__title" id="update-title">
+        更新
+      </h3>
+
+      {readError === null ? null : (
+        <p className="settings__error" role="alert" data-testid="update-error">
+          读不到更新设置：{readError}
+        </p>
+      )}
+
+      {settings === null ? null : (
+        <>
+          <p className="settings__hint" data-testid="update-current">
+            当前版本 {current === "" ? "未知" : current}
+          </p>
+
+          <label className="settings__field">
+            <span className="settings__label">更新源</span>
+            <input
+              className="settings__input"
+              data-testid="update-feed-url"
+              value={settings.feedUrl}
+              placeholder="https://更新源根地址"
+              spellCheck={false}
+              autoComplete="off"
+              disabled={frozen}
+              onChange={(event) => onChange({ ...settings, feedUrl: event.target.value })}
+            />
+            <span className="settings__hint">填公司内网地址也行；留空就是不用自动更新</span>
+          </label>
+
+          <div className="settings__field">
+            <span className="settings__label">通道</span>
+            <div className="settings__field-row" role="radiogroup" aria-label="更新通道">
+              {channels.map((channel) => (
+                <label className="settings__field settings__field--check" key={channel.value}>
+                  <input
+                    type="radio"
+                    className="settings__checkbox"
+                    name="update-channel"
+                    data-testid={`update-channel-${channel.value}`}
+                    checked={settings.channel === channel.value}
+                    disabled={frozen}
+                    onChange={() => onChange({ ...settings, channel: channel.value })}
+                  />
+                  <span>{channel.label}</span>
+                </label>
+              ))}
+              <span className="settings__hint">内测版只发内网</span>
+            </div>
+          </div>
+
+          <div className="settings__field-row">
+            <button
+              type="button"
+              className="btn btn--sm"
+              data-testid="update-save"
+              disabled={saving || frozen}
+              onClick={onSave}
+            >
+              {saving ? "保存中…" : "保存"}
+            </button>
+            <button
+              type="button"
+              className="btn btn--sm btn--ghost"
+              data-testid="update-check"
+              disabled={checking || frozen}
+              onClick={onCheck}
+            >
+              {checking ? "检查中…" : "检查更新"}
+            </button>
+          </div>
+
+          {note === null ? null : (
+            <p
+              className={`settings__status settings__status--${note.tone}`}
+              data-testid="update-note"
+            >
+              {note.text}
+            </p>
+          )}
+
+          {result === null ? null : (
+            <CheckResult
+              result={result}
+              download={download}
+              downloading={downloading}
+              checking={checking}
+              frozen={frozen}
+              confirming={confirming}
+              applying={applying}
+              onCheck={onCheck}
+              onDownload={onDownload}
+              onAskApply={onAskApply}
+              onCancelApply={onCancelApply}
+              onApply={onApply}
+            />
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 /**
- * 「更新」区（M3 收尾）。
+ * 「更新」区的状态层。
  *
- * 只做检查这一段：填源 → 比版本 → 显示三态。下载、安装、灰度都不在这里，
- * 理由写在交接文档 §3.1 的诚实边界里（未签名产物会被 SmartScreen 拦，本机验不了）。
+ * 只有它碰网络：读设置、保存、检查、下载、安装。所有失败都落成一句 note，
+ * 而且那句 note 里放的是宿主给的原因原文（见 noteFromError）。
  */
 export function UpdateSection({ client }: { client: HibotClient }): React.JSX.Element {
   const [settings, setSettings] = useState<UpdateSettings | null>(null);
   const [current, setCurrent] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [note, setNote] = useState<UpdateNotice | null>(null);
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [note, setNote] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
-  const [downloading, setDownloading] = useState(false);
   const [download, setDownload] = useState<UpdateDownloadResult | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [applying, setApplying] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -118,9 +420,9 @@ export function UpdateSection({ client }: { client: HibotClient }): React.JSX.El
         if (cancelled) return;
         setSettings(loaded.settings);
         setCurrent(loaded.current);
-        setError(null);
+        setReadError(null);
       } catch (cause) {
-        if (!cancelled) setError(errorText(cause));
+        if (!cancelled) setReadError(errorText(cause));
       }
     })();
     return () => {
@@ -138,7 +440,7 @@ export function UpdateSection({ client }: { client: HibotClient }): React.JSX.El
       setCurrent(saved.current);
       setNote({ text: "已保存", tone: "ok" });
     } catch (cause) {
-      setNote({ text: errorText(cause), tone: "bad" });
+      setNote(noteFromError(cause));
     } finally {
       setSaving(false);
     }
@@ -149,11 +451,12 @@ export function UpdateSection({ client }: { client: HibotClient }): React.JSX.El
     setNote(null);
     // 重新检查就作废上一次的下载结果：把"上一版已下载"挂在"这一版有更新"下面会误导
     setDownload(null);
+    setConfirming(false);
     try {
-      // 三态都在这里回来（含网络失败），所以不需要 catch 分支区分"检查失败"和"请求失败"
+      // 三态都在这里回来（含网络失败），所以不需要区分"检查失败"和"请求失败"
       setResult(await client.checkUpdate());
     } catch (cause) {
-      setNote({ text: errorText(cause), tone: "bad" });
+      setNote(noteFromError(cause));
     } finally {
       setChecking(false);
     }
@@ -162,104 +465,60 @@ export function UpdateSection({ client }: { client: HibotClient }): React.JSX.El
   const runDownload = async (): Promise<void> => {
     setDownloading(true);
     setNote(null);
+    setConfirming(false);
     try {
       setDownload(await client.downloadUpdate());
     } catch (cause) {
-      setNote({ text: errorText(cause), tone: "bad" });
+      setNote(noteFromError(cause));
     } finally {
       setDownloading(false);
     }
   };
 
-  const channels: Array<{ value: UpdateChannel; label: string }> = [
-    { value: "stable", label: "稳定版" },
-    { value: "beta", label: "内测版" },
-  ];
+  /** 装。成功就冻住整区：应用 1.5 秒后自己退出，界面不能再受理任何操作 */
+  const runApply = async (): Promise<void> => {
+    setConfirming(false);
+    setApplying(true);
+    setNote(null);
+    try {
+      const outcome = await client.applyUpdate();
+      if (outcome.state === "unavailable") {
+        // 没装成：恢复可操作，原因照原文给（"还没有下载好的更新包""启动安装器失败：…"）
+        setApplying(false);
+        setNote({ text: outcome.reason, tone: "bad" });
+        return;
+      }
+      // 成功不再往 note 里塞一句："正在启动安装器…"由 applying 那一行显示，
+      // 两处都说一遍会让用户以为发生了两次
+    } catch (cause) {
+      setApplying(false);
+      setNote(noteFromError(cause));
+    }
+  };
 
   return (
-    <section className="system" aria-labelledby="update-title" data-testid="settings-update">
-      <h3 className="system__title" id="update-title">
-        更新
-      </h3>
-
-      {error === null ? null : (
-        <p className="settings__error" role="alert" data-testid="update-error">
-          读不到更新设置：{error}
-        </p>
-      )}
-
-      {settings === null ? null : (
-        <>
-          <p className="settings__hint" data-testid="update-current">
-            当前版本 {current === "" ? "未知" : current}
-          </p>
-
-          <label className="settings__field">
-            <span className="settings__label">更新源地址</span>
-            <input
-              className="settings__input"
-              data-testid="update-feed-url"
-              value={settings.feedUrl}
-              placeholder="https://…（留空就不检查）"
-              onChange={(event) => setSettings({ ...settings, feedUrl: event.target.value })}
-            />
-          </label>
-
-          <div className="settings__field-row" role="radiogroup" aria-label="更新通道">
-            {channels.map((channel) => (
-              <label className="settings__field settings__field--check" key={channel.value}>
-                <input
-                  type="radio"
-                  name="update-channel"
-                  data-testid={`update-channel-${channel.value}`}
-                  checked={settings.channel === channel.value}
-                  onChange={() => setSettings({ ...settings, channel: channel.value })}
-                />
-                <span>{channel.label}</span>
-              </label>
-            ))}
-          </div>
-
-          <div className="settings__field-row">
-            <button
-              type="button"
-              className="btn btn--sm"
-              data-testid="update-save"
-              disabled={saving}
-              onClick={() => void save()}
-            >
-              {saving ? "保存中…" : "保存"}
-            </button>
-            <button
-              type="button"
-              className="btn btn--sm btn--ghost"
-              data-testid="update-check"
-              disabled={checking}
-              onClick={() => void check()}
-            >
-              {checking ? "检查中…" : "检查更新"}
-            </button>
-          </div>
-
-          {note === null ? null : (
-            <p
-              className={`settings__status settings__status--${note.tone}`}
-              data-testid="update-note"
-            >
-              {note.text}
-            </p>
-          )}
-
-          {result === null ? null : (
-            <ResultView
-              result={result}
-              download={download}
-              downloading={downloading}
-              onDownload={() => void runDownload()}
-            />
-          )}
-        </>
-      )}
-    </section>
+    <UpdateSectionView
+      current={current}
+      settings={settings}
+      readError={readError}
+      note={note}
+      saving={saving}
+      checking={checking}
+      result={result}
+      download={download}
+      downloading={downloading}
+      confirming={confirming}
+      applying={applying}
+      onChange={setSettings}
+      onSave={() => void save()}
+      onCheck={() => void check()}
+      onDownload={() => void runDownload()}
+      onAskApply={() => {
+        setNote(null);
+        setConfirming(true);
+      }}
+      onCancelApply={() => setConfirming(false)}
+      onApply={() => void runApply()}
+    />
   );
 }

@@ -62,6 +62,13 @@ export {
   type TransferSnapshot,
 } from "./transfer.js";
 export { newId } from "./ids.js";
+export {
+  createRulesRepo,
+  type CreateRuleRowInput,
+  type RuleRow,
+  type RuleRunStatus,
+  type RulesRepo,
+} from "./rules.js";
 export { createSessionsRepo, type SessionRow } from "./sessions.js";
 export { createTurnPlansRepo, type TurnPlanRow, type TurnPlanStatus } from "./turn-plans.js";
 export {

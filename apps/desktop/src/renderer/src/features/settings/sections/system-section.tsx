@@ -179,6 +179,17 @@ export function SystemSection(): React.JSX.Element {
 interface DataBridge {
   saveExportFile(input: { defaultName: string; content: string }): Promise<{ saved: boolean }>;
   openTextFile(input: { extensions: string[] }): Promise<{ name: string; content: string } | null>;
+  /** 诊断包：zip 由主进程取并落盘，渲染器只收结果（二进制不经过这里） */
+  saveDiagnosticsBundle(): Promise<DiagnosticsSaved>;
+}
+
+/** 诊断包导出结果。取消保存是 saved:false 且没有 reason——那不是失败 */
+export interface DiagnosticsSaved {
+  saved: boolean;
+  /** 落盘后的完整路径 */
+  path?: string;
+  /** 宿主给的中文原因，原样显示 */
+  reason?: string;
 }
 
 /**
@@ -188,8 +199,32 @@ interface DataBridge {
 function dataBridge(): DataBridge | null {
   if (typeof window === "undefined") return null;
   const hibot = window.hibot as unknown as Partial<DataBridge> | undefined;
-  if (typeof hibot?.saveExportFile !== "function" || typeof hibot.openTextFile !== "function") return null;
+  if (
+    typeof hibot?.saveExportFile !== "function" ||
+    typeof hibot.openTextFile !== "function" ||
+    typeof hibot.saveDiagnosticsBundle !== "function"
+  ) {
+    return null;
+  }
   return hibot as DataBridge;
+}
+
+/**
+ * 诊断包导出的结果 → 界面上那一行。
+ *
+ * 失败时**只给宿主的那句话**：命中疑似密钥时它会说清包里哪一处踩线了，
+ * 这是用户唯一能采取行动的信息（去清掉那条日志），换成"导出失败"就等于什么都没说。
+ */
+export function diagnosticsNote(result: DiagnosticsSaved): { text: string; tone: "ok" | "bad" } {
+  if (result.saved) {
+    return {
+      text: result.path === undefined ? "诊断包已保存。" : `诊断包已保存到 ${result.path}`,
+      tone: "ok",
+    };
+  }
+  if (result.reason !== undefined && result.reason !== "") return { text: result.reason, tone: "bad" };
+  // 没有 reason 的 saved:false 只有一种：用户在保存框里点了取消
+  return { text: "没有保存（保存框被取消了）。", tone: "ok" };
 }
 
 /** 两位补零。模块级：每次点导出新建一个闭包没有意义 */
@@ -356,6 +391,26 @@ function DataSection(): React.JSX.Element {
     }
   }
 
+  /**
+   * 导出诊断包。
+   *
+   * 走 IPC 而不是 HTTP：包是二进制 zip，让渲染器 fetch 回来的话，它得先拿到
+   * 整个 arrayBuffer 再交给主进程写盘——几 MB 数据白搬两趟，还顺手给它开了
+   * "读宿主二进制 + 写任意路径"两项能力。这里只等结果。
+   */
+  async function exportDiagnostics(): Promise<void> {
+    if (bridge === null) return;
+    setBusy("diagnostics");
+    setStatus({ text: "正在打包诊断包…", tone: "ok" });
+    try {
+      setStatus(diagnosticsNote(await bridge.saveDiagnosticsBundle()));
+    } catch (error) {
+      setStatus({ text: errorText(error), tone: "bad" });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function pickFile(): Promise<void> {
     if (bridge === null) return;
     setBusy("pick");
@@ -454,7 +509,20 @@ function DataSection(): React.JSX.Element {
         >
           导入…
         </button>
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm"
+          disabled={disabled}
+          onClick={() => void exportDiagnostics()}
+          data-testid="settings-export-diagnostics"
+        >
+          {busy === "diagnostics" ? "打包中…" : "导出诊断包"}
+        </button>
       </div>
+      <p className="settings__hint">
+        诊断包是排障用的 zip：日志与本机信息，出问题时发给我们。
+        <strong>不含密钥与对话内容</strong>。
+      </p>
       <p
         className={`settings__status ${status === null ? "" : `settings__status--${status.tone}`}`}
         role="status"

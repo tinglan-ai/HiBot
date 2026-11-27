@@ -9,13 +9,17 @@ import {
   type UpdateSettings,
 } from "@hibot/protocol";
 import { downloadUpdate } from "../update-download.js";
+import { clearReady, hashFile, readReady, writeReady } from "../update-apply.js";
 import { decideUpdateCheck, parseLatestYml, resolveChannelUrl } from "../update.js";
 
 /**
  * 自动更新的路由（M3 收尾）。
  *
- * 只做"检查"：读配置里的源、比版本、把三态交给界面。下载与安装不在这里——
- * 未签名产物装了也会被 SmartScreen 拦，本机验不了，不写成已实现。
+ * 四段：读设置 → 检查 → 下载并校验 → 交给安装器装。
+ *
+ * 安装这一段**不由宿主自己做**：宿主可能跑在 CLI 模式（没有 Electron、没有安装器），
+ * 所以它只写一条"待装标记"再调注入进来的 applyUpdate。标记由安装器读，它才真正覆盖文件。
+ * 这样"更新"和"首次安装"走的是同一套安装器代码——少一套会漂移的实现。
  *
  * 依赖通过参数注入，与 routes/budget.ts 同一套写法：路由只读配置、不自己造。
  */
@@ -24,6 +28,14 @@ export interface UpdateRouteDeps {
   dataDir: string;
   /** 当前应用版本，宿主从 package.json 注入 */
   version: string;
+  /**
+   * 启动安装器并退出。
+   *
+   * 宿主自己不能 spawn：它可能跑在 CLI 模式里，不知道自己在哪个进程模型。
+   * **待装标记由这个回调的实现来写**——它才知道装到哪个目录、自己的 pid 是多少。
+   * 路由只负责"这个包能不能装"，不负责"怎么装"。
+   */
+  applyUpdate?: (input: { setupPath: string; version: string }) => Promise<void>;
 }
 
 /**
@@ -201,14 +213,71 @@ export function createUpdateRoutes(deps: UpdateRouteDeps): Hono {
     } catch {
       fileName = "";
     }
-    return c.json(
-      await downloadUpdate({
-        version: check.version,
-        fileName,
+    const result = await downloadUpdate({
+      version: check.version,
+      fileName,
+      sha512: check.sha512,
+      downloadUrl: check.downloadUrl,
+      targetDir: join(deps.dataDir, "downloads"),
+    });
+    // 只有真的落盘且摘要对得上才记"待装"。记录与文件是两份，所以要一起写：
+    // 只写记录不写文件，apply 会去装一个不存在的路径；反过来则永远没人认领那个文件
+    if (result.state === "downloaded") {
+      await writeReady(deps.dataDir, {
+        version: result.version,
+        path: result.path,
         sha512: check.sha512,
-        downloadUrl: check.downloadUrl,
-        targetDir: join(deps.dataDir, "downloads"),
-      }),
+        downloadedAt: new Date().toISOString(),
+      });
+    } else if (result.state === "rejected") {
+      await clearReady(deps.dataDir);
+    }
+    return c.json(result);
+  });
+
+  /**
+   * 装（应用更新）。
+   *
+   * 同样**不接受请求体**：装哪个文件由宿主自己从待装记录里读，再由磁盘重算一次摘要。
+   * 让客户端传路径，这个接口就成了"执行任意程序"的入口。
+   */
+  routes.post(`${API_PREFIX}/update/apply`, async (c) => {
+    const ready = await readReady(deps.dataDir);
+    if (ready === null) {
+      return c.json({ state: "unavailable", reason: "还没有下载好的更新包，先点「下载」" });
+    }
+    if (deps.applyUpdate === undefined) {
+      return c.json({
+        state: "unavailable",
+        reason: "这个运行方式不能自动更新（宿主是单独启动的）。请手动运行下载好的安装包。",
+      });
+    }
+
+    // 下载完成到点安装之间，文件可能被杀毒软件隔离、被用户删掉、或被换成别的程序
+    let digest: string;
+    try {
+      digest = await hashFile(ready.path);
+    } catch {
+      await clearReady(deps.dataDir);
+      return c.json({ state: "unavailable", reason: "下载好的安装包不见了，重新下载一次" });
+    }
+    if (digest !== ready.sha512) {
+      await clearReady(deps.dataDir);
+      return c.json({
+        state: "unavailable",
+        reason: "安装包和下载时对不上（可能被替换过），已清掉记录，请重新下载",
+      });
+    }
+
+    try {
+      await deps.applyUpdate({ setupPath: ready.path, version: ready.version });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return c.json({ state: "unavailable", reason: `启动安装器失败：${detail}` });
+    }
+    return c.json(
+      { state: "applying", version: ready.version, message: "安装器已启动，应用马上会退出并完成更新" },
+      202,
     );
   });
 

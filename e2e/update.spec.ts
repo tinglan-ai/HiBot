@@ -169,7 +169,8 @@ test("更新：源上就是当前版本 → 三态里的「已是最新」", asy
       await openUpdate(win);
       await saveFeed(win, source.base);
       await checkForUpdate(win);
-      await expect(win.locator("[data-testid=update-result]")).toContainText("已是最新", {
+      // 界面文案是「已经是最新版（0.1.0）」：版本号一起说，用户才知道"最新"是拿哪个比出来的
+      await expect(win.locator("[data-testid=update-result]")).toContainText("已经是最新版", {
         timeout: 20_000,
       });
     });

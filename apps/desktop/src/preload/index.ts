@@ -219,6 +219,15 @@ contextBridge.exposeInMainWorld("hibot", {
    */
   openTextFile: async (input: HibotOpenTextInput): Promise<HibotOpenedText | null> =>
     ipcRenderer.invoke("hibot:open-text", input) as Promise<HibotOpenedText | null>,
+  /**
+   * 导出诊断包。
+   *
+   * 与上面两条的区别是**内容是二进制**，所以整段放在主进程做：让渲染器先拿 arrayBuffer
+   * 再传回来，等于把几 MB 数据在 JS 里搬两趟，还会顺手给它"读宿主二进制 + 写任意路径"两项能力。
+   * 这里只回结果：存到哪了，或者宿主为什么不让导（那句话要原样显示给用户）。
+   */
+  saveDiagnosticsBundle: async (): Promise<HibotDiagnosticsSaved> =>
+    ipcRenderer.invoke("hibot:save-diagnostics") as Promise<HibotDiagnosticsSaved>,
   /*
    * 界面偏好：回的是 unknown 而不是精确类型。
    *
@@ -253,6 +262,15 @@ export interface HibotOpenedText {
   content: string;
 }
 
+/** 诊断包的导出结果。取消保存是 saved:false 且没有 reason——那不是失败 */
+export interface HibotDiagnosticsSaved {
+  saved: boolean;
+  /** 落盘后的完整路径（saved 为 true 时才有） */
+  path?: string;
+  /** 宿主给的中文原因（例如"诊断包里有疑似密钥…"）；界面原样显示 */
+  reason?: string;
+}
+
 export interface HibotUiPrefsPatch {
   closeToTray?: boolean;
   launchAtLogin?: boolean;
@@ -272,6 +290,8 @@ export interface HibotBridge {
   saveExportFile(input: HibotSaveTextInput): Promise<{ saved: boolean }>;
   /** 导入时让用户挑文件，回文本（用户取消时回 null） */
   openTextFile(input: HibotOpenTextInput): Promise<HibotOpenedText | null>;
+  /** 导出诊断包（zip）：主进程取、主进程落盘，渲染器只收结果 */
+  saveDiagnosticsBundle(): Promise<HibotDiagnosticsSaved>;
   loadUiPrefs(): Promise<unknown>;
   saveUiPrefs(patch: HibotUiPrefsPatch): Promise<unknown>;
   /** 订阅 hibot://open/... 深链，返回退订函数 */

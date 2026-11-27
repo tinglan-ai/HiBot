@@ -1,8 +1,9 @@
+import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { BrowserWindow, app, dialog, ipcMain, nativeTheme, safeStorage, screen, shell } from "electron";
-import { startHost, type HostHandle, type SecretBox } from "@hibot/host";
+import { startHost, writePending, type HostHandle, type SecretBox } from "@hibot/host";
 import {
   DEEP_LINK_CHANNEL,
   DEEP_LINK_PROTOCOL,
@@ -147,6 +148,32 @@ function systemTheme(): ResolvedTheme {
  * 拦成 hide()，退出菜单点了没反应，E2E 的 app.close() 也会一直挂到超时。
  */
 let isQuitting = false;
+
+/**
+ * 自动更新的最后一步：写待装标记 → 启动安装器 → 自己退出。
+ *
+ * 为什么要写标记：安装器（Setup.exe 解压后带 --install-mode 起来的那个进程）
+ * 没法判断"这次是用户双击了安装包，还是软件自己发起的更新"。标记就是那个区别，
+ * 它由我们写、安装器读，读完删掉——所以用户下次手动双击安装包仍然是正常安装界面。
+ *
+ * 为什么要等 1.5 秒再退：这一次请求的响应还没发出去。立刻 quit 会让渲染器拿到
+ * ECONNRESET，用户看到的不是"正在更新"，而是一条莫名的网络错误。
+ */
+async function applyUpdateNow(input: { setupPath: string; version: string }): Promise<void> {
+  // 进程所在目录就是安装目录：更新必须原地覆盖，装到别处等于留两个 HiBot
+  await writePending(dataDir, {
+    version: input.version,
+    installDir: dirname(app.getPath("exe")),
+    pid: process.pid,
+    requestedAt: new Date().toISOString(),
+  });
+  const child = spawn(input.setupPath, [], { detached: true, stdio: "ignore" });
+  child.unref();
+  setTimeout(() => {
+    isQuitting = true;
+    app.quit();
+  }, 1500);
+}
 
 /**
  * 无头模式下关窗照旧放行（Playwright 的 app.close() 靠这条路径退出）。
@@ -605,6 +632,76 @@ ipcMain.handle("hibot:open-text", async (_event, input: unknown) => {
   return { name: basename(filePath), content: await readFile(filePath, "utf8") };
 });
 
+/**
+ * 诊断包的大小上限。
+ *
+ * MAX_EXPORT_BYTES 那 20MB 是**文本导出**的口径（一个会话的 Markdown、一份 JSON 包），
+ * 诊断包是二进制 zip：三份日志各截 1MB，加上配置与统计，正常只有几百 KB。
+ * 32MB 是"明显不对劲"的界限，超了就不落盘——省一次把磁盘写满的机会。
+ */
+const MAX_DIAGNOSTICS_BYTES = 32 * 1024 * 1024;
+
+/**
+ * 从 Content-Disposition 里取建议文件名。
+ *
+ * 取不到、或者取出来的东西带路径分隔符（Windows 保留字符）就退回固定名字：
+ * 保存框的默认路径不能由响应头随意指定，那等于让宿主决定往哪个目录打开对话框。
+ */
+function suggestDiagnosticsName(header: string | null): string {
+  const match = header === null ? null : /filename="?([^";]+)"?/i.exec(header);
+  const raw = match?.[1]?.trim() ?? "";
+  const cleaned = raw.replace(/[\\/:*?"<>|]/g, "-");
+  return cleaned === "" ? "hibot-diag.zip" : cleaned;
+}
+
+/**
+ * 导出诊断包：主进程取、主进程存。
+ *
+ * 为什么整段放在这里而不是渲染器：包是二进制，让渲染器先 arrayBuffer 再传回来
+ * 等于在 JS 里搬两趟几 MB 数据，还会顺手给它"读宿主二进制 + 写任意路径"两项能力。
+ *
+ * 失败必须回原因：宿主命中疑似密钥时回 400，那句"诊断包里有疑似密钥…"是用户能采取
+ * 行动的唯一信息（去把日志里那把密钥删掉），换成"导出失败"等于什么都没说。
+ */
+ipcMain.handle("hibot:save-diagnostics", async () => {
+  if (host === undefined) return { saved: false, reason: "宿主还没启动，等应用完全起来再试" };
+
+  const res = await fetch(`${host.origin}/v1/diagnostics`, {
+    headers: { authorization: `Bearer ${host.token}` },
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    let reason = text;
+    try {
+      // RFC 9457 的 detail 就是给用户看的那句话；解析失败（反代 HTML 错误页）就用原文
+      reason = (JSON.parse(text) as { detail?: string }).detail ?? text;
+    } catch {
+      reason = text;
+    }
+    return { saved: false, reason: reason === "" ? `宿主返回 HTTP ${res.status}` : reason };
+  }
+
+  // 先看长度再读：声明了超大长度的响应不该先被整个读进内存
+  const declared = Number(res.headers.get("content-length") ?? "0");
+  if (declared > MAX_DIAGNOSTICS_BYTES) {
+    return { saved: false, reason: "诊断包超过 32MB，先清掉旧日志再导出" };
+  }
+  const bytes = Buffer.from(await res.arrayBuffer());
+  if (bytes.byteLength > MAX_DIAGNOSTICS_BYTES) {
+    return { saved: false, reason: "诊断包超过 32MB，先清掉旧日志再导出" };
+  }
+
+  const { canceled, filePath } = await dialog.showSaveDialog({
+    title: "导出诊断包",
+    defaultPath: suggestDiagnosticsName(res.headers.get("content-disposition")),
+    filters: [{ name: "ZIP", extensions: ["zip"] }],
+  });
+  // 用户自己关掉保存框：不是失败，别报一句红的
+  if (canceled || filePath === undefined || filePath === "") return { saved: false };
+  await writeFile(filePath, bytes);
+  return { saved: true, path: filePath };
+});
+
 /** 设置面板要的完整状态：偏好 + 系统的自启实际状态（两者可能不一致，见 autostart.ts） */
 function prefsSnapshot(): { prefs: UiPrefs; autostart: boolean } {
   const { closeToTray, launchAtLogin, rememberWindow, theme } = uiFile;
@@ -871,7 +968,7 @@ if (!gotLock) {
   void app.whenReady().then(async () => {
     startupLog.stage("ready");
     try {
-      host = await startHost({ secretBox: createSecretBox() });
+      host = await startHost({ secretBox: createSecretBox(), applyUpdate: applyUpdateNow });
       startupLog.stage("host", { ok: true, origin: host.origin });
     } catch (error) {
       startupLog.stage("host", {

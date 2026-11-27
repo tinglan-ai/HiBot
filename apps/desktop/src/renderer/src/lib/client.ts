@@ -28,6 +28,7 @@ import type {
   ProviderSettings,
   SaveImageSettingsInput,
   SaveModelSettingsInput,
+  UpdateApplyResult,
   UpdateCheckResult,
   UpdateDownloadResult,
   UpdateSettings,
@@ -194,6 +195,13 @@ export interface HibotClient {
    * 客户端能传这些就等于能指挥宿主去下载任意地址、或用自己填的摘要过关。
    */
   downloadUpdate(): Promise<UpdateDownloadResult>;
+  /**
+   * 装（应用更新）。
+   *
+   * 同样不带参数：装哪个包由宿主从"待装记录"里读、落盘摘要还要再算一遍。
+   * 成功即 202 + state:"applying"——**应用真的会退出**，界面这时不能再让用户点别的。
+   */
+  applyUpdate(): Promise<UpdateApplyResult>;
   createSession(agentId: string, title?: string, participantIds?: string[]): Promise<SessionSummary>;
   /** 群聊加人；返回更新后的会话（参与者已变）。已在群里时幂等 */
   addParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
@@ -662,6 +670,11 @@ export function createClient(origin: string, token: string): HibotClient {
 
     async downloadUpdate() {
       return await json<UpdateDownloadResult>("/v1/update/download", { method: "POST" });
+    },
+
+    async applyUpdate() {
+      // 202 也算 ok：它是"已经受理、正在装"，不是错误
+      return await json<UpdateApplyResult>("/v1/update/apply", { method: "POST" });
     },
 
     async listSessions(agentId) {

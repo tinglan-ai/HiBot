@@ -69,9 +69,35 @@ export type UpdateDownloadResult =
   | {
       state: "downloaded";
       version: string;
-      /** 落盘后的完整路径，用户拿它手动装 */
+      /** 落盘后的完整路径 */
       path: string;
       bytes: number;
     }
   | { state: "rejected"; version: string; reason: string }
+  | { state: "unavailable"; reason: string };
+
+/**
+ * 下载完成后落一条"待装记录"。
+ *
+ * 为什么不让客户端在安装时把路径传上来：那等于给宿主开了一个"执行任意程序"的口子，
+ * 而更新源本来就是能往机器上放文件的地方。装的时候只认这条记录，且要求磁盘上的文件
+ * 与记录里的 sha512 仍然一致（防止从下载完成到点安装之间被替换掉）。
+ */
+export interface UpdateReady {
+  version: string;
+  path: string;
+  /** base64，与清单里的 sha512 同一口径 */
+  sha512: string;
+  downloadedAt: string;
+}
+
+/**
+ * 应用更新：启动安装器，让它等主程序退出后原地覆盖，再拉起新版本。
+ *
+ * 这一版真的会装：复用产品自己的安装器（打包后由 Setup.exe 带 --install-mode 启动的那条路径），
+ * 所以更新与首次安装走同一套代码、同一套注册表与快捷方式。未签名带来的 SmartScreen 提示
+ * 仍然在（ADR-0007），这一点改不了。
+ */
+export type UpdateApplyResult =
+  | { state: "applying"; version: string; message: string }
   | { state: "unavailable"; reason: string };

@@ -29,6 +29,7 @@ import { ImageSection } from "../sections/image-section.js";
 import { NotifySection } from "../sections/notify-section.js";
 import { PermissionSection } from "../sections/permission-section.js";
 import { PolicySection } from "../sections/policy-section.js";
+import { RulesSection } from "../sections/rules-section.js";
 import { SystemSection } from "../sections/system-section.js";
 import { UpdateSection } from "../sections/update-section.js";
 import { UsageSection } from "../sections/usage-section.js";
@@ -551,6 +552,9 @@ export function SettingsPanel({
             <PolicySection origin={window.hibot.origin} token={window.hibot.token} />
           )}
           <SystemSection />
+          {/* 定时规则（PRD E7）：到点自己干活。挂在权限之后、通知之前——
+              它和权限一样是"这台机器上的行为设定"，而不是"怎么连模型" */}
+          {typeof window === "undefined" ? null : <RulesSection origin={window.hibot.origin} token={window.hibot.token} />}
           {/* 通知与用量各自一条支线在填，面板只负责把它们按顺序摆好 */}
           <NotifySection />
           <UsageSection client={client} />

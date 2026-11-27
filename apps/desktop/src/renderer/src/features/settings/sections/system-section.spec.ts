@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeBundle, exportNote } from "./system-section.js";
+import { describeBundle, diagnosticsNote, exportNote } from "./system-section.js";
 
 /** 一个 meta.counts 形状的包。counts 是唯一被 describeBundle 读的东西，其余字段摆着不走 */
 const bundle = (counts: Record<string, number>) => ({
@@ -42,6 +42,33 @@ describe("describeBundle", () => {
     expect(describeBundle({ meta: { formatVersion: 1 } })).toEqual({ summary: "", error: null });
   });
 });
+/**
+ * 诊断包按钮的结果那句话。
+ *
+ * 为什么值得单测：命中疑似密钥时宿主回 400，那句 detail 是用户唯一能照做的信息
+ * （去清掉那条日志）。界面若把它换成"导出失败"，这个功能就只剩一个红点。
+ */
+describe("diagnosticsNote（诊断包导出结果）", () => {
+  it("成功时把落盘路径说出来：用户得知道文件在哪，才能发出去", () => {
+    const path = "C:\\Users\\a\\Desktop\\hibot-diag-20261127-2003.zip";
+
+    expect(diagnosticsNote({ saved: true, path })).toEqual({
+      text: `诊断包已保存到 ${path}`,
+      tone: "ok",
+    });
+  });
+
+  it("后端 400（命中密钥）时原文照出，不自己编一句失败", () => {
+    const reason = "诊断包里有疑似密钥（logs/main.log 第 12 行），先删掉再导出。";
+
+    expect(diagnosticsNote({ saved: false, reason })).toEqual({ text: reason, tone: "bad" });
+  });
+
+  it("用户在保存框里点了取消：不是失败，不报红字", () => {
+    expect(diagnosticsNote({ saved: false })).toEqual({ text: "没有保存（保存框被取消了）。", tone: "ok" });
+  });
+});
+
 describe("exportNote（导出当场就要说清带没带走图）", () => {
   it("有图时说张数", () => {
     const json = JSON.stringify({ meta: { counts: { images: 3 }, notes: [] } });

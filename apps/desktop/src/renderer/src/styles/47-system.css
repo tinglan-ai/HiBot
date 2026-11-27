@@ -154,6 +154,29 @@
   font-weight: 600;
 }
 
+/* ---------- 更新（检查 → 下载 → 安装） ---------- */
+/* 更新说明是纯文本：换行是作者写的分段，压成一行会读成一长句 */
+.update__notes {
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+
+/* 安装包路径与源地址经常是又长又没空格的一条：不强制断行就会把面板顶出一截 */
+.update__path {
+  word-break: break-all;
+}
+
+/* 下载完成这一块自成一段（状态 + 路径 + 主按钮 + 确认条），与上面的检查结果拉开间距 */
+.update__ready {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
 /* ---------- 块级注释（.note） ---------- */
 /* .note：块级注释（解释一句话），不是状态行，也不是警告。
    全站一套几何：灰底、10px 圆角、13/20；危险只换颜色，不改形状。 */

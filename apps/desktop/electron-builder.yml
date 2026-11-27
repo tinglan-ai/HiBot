@@ -4,10 +4,11 @@
 # 这个文件里的每一行都要能被 reviewer 读到"为什么"，JSON 没有注释。
 # 脚本（apps/desktop/package.json 的 package:win）只负责调用顺序，配置只在这里。
 #
-# 本轮（M3 收尾）只补齐"能出目录产物、且产物里没有 .map"的最小集合，
 # 不配签名/公证（仓库里没有证书，配了只会让打包失败），也不发明产品信息。
+# 出的是"目录产物 + 7z 自解压安装包"（见 scripts/pack-setup.mjs），NSIS 那条 target
+# 仍留着但没跑通（要联网下载工具链）。
 
-# 与 apps/desktop/src/main/index.ts:117 的 app.setAppUserModelId("com.hibot.app") 保持一致。
+# 与 apps/desktop/src/main/app.ts 里 app.setAppUserModelId("com.hibot.app") 保持一致。
 # 两处必须同值：Windows 的通知、任务栏分组、跳转列表都按 AppUserModelID 归属。
 appId: com.hibot.app
 productName: HiBot
@@ -47,8 +48,8 @@ asarUnpack:
   - "**/*.node"
 
 # 只声明 Windows 的 NSIS 安装器目标；--dir 时 electron-builder 忽略 target，只解出 win-unpacked 目录。
-# 图标（build/icon.ico 等）暂不配置：仓库里还没有 build/ 资源目录，
-# 配一条指向不存在文件的 icon 会让打包直接报错；补图标时连这个路径一起加。
+# 图标走 build/icon.ico（electron-builder 的默认约定路径，不用显式配）。
+# 自解压壳（Setup.exe）的图标是另一条路：脚本用 rcedit 把同一个 .ico 写进 7zSD.sfx 的副本。
 win:
   target:
     - nsis

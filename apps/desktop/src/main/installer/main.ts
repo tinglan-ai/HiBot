@@ -1,7 +1,9 @@
 import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { BrowserWindow, app, dialog, ipcMain, shell } from "electron";
+import { clearPending, readPending, type PendingUpdate } from "@hibot/host";
 import {
   autostartRegistryValue,
   inspectTarget,
@@ -18,6 +20,7 @@ import {
   shortcutPaths,
   writeSelfDeleteScript,
 } from "./uninstall.js";
+import { waitForProcessExit } from "./update.js";
 
 /**
  * 安装器主进程。
@@ -60,8 +63,15 @@ function desktopDir(): string {
   return app.getPath("desktop");
 }
 
-/** 用户数据目录：和主程序 src/main/app.ts 用的是同一个位置 */
+/**
+ * 用户数据目录：和主程序 src/main/app.ts 用的是同一个位置。
+ *
+ * HIBOT_HOME 必须认：主程序认了它，安装器不认的话，静默更新会在另一个目录里
+ * 找不到待装标记——用户点完"立即更新"什么都不会发生，而且没有任何报错。
+ */
 function dataHome(): string {
+  const override = process.env.HIBOT_HOME;
+  if (override !== undefined && override.trim() !== "") return override;
   return join(process.env.USERPROFILE ?? process.env.HOME ?? ".", ".hibot");
 }
 
@@ -107,8 +117,31 @@ function reportProgress(progress: InstallProgress): void {
 
 let installedExe: string | null = null;
 
+/**
+ * 等旧进程退出的上限。
+ *
+ * 用户点完"立即更新"完全可能又去回了两句话。60 秒到点就放弃并明说原因——
+ * 无界面地干等 5 分钟，用户只会以为更新把程序装没了。
+ */
+const MAIN_EXIT_TIMEOUT_MS = 60_000;
+
 export async function runInstaller(config: { uninstall?: boolean } = {}): Promise<void> {
   const uninstallMode = config.uninstall === true;
+
+  /*
+   * 静默更新：主程序在数据目录里留了一张待装单。
+   *
+   * 这条分支必须**排在最前面**，也不能被卸载模式认领——"从设置里点卸载"
+   * 绝不该被理解成一次更新。装完之后这张单子会被删掉，所以用户下次自己
+   * 双击安装包，看到的仍然是正常的安装界面。
+   */
+  if (!uninstallMode) {
+    const pending = await readPending(dataHome());
+    if (pending !== null) {
+      await runSilentUpdate(pending);
+      return;
+    }
+  }
   // 安装器不需要 GPU、不需要多进程沙箱里的那些能力
   app.setAppUserModelId("com.hibot.installer");
   app.disableHardwareAcceleration();
@@ -302,4 +335,89 @@ export async function runInstaller(config: { uninstall?: boolean } = {}): Promis
   });
 
   app.on("window-all-closed", () => app.quit());
+}
+
+/**
+ * 静默更新：不建窗口，等旧进程退出后原地覆盖，再拉起新版本。
+ *
+ * 为什么用"待装单"而不是命令行参数：安装器是从 7z 自解压壳里带固定参数启动的
+ * （那条参数在我们第一次打安装包时就被写死在 SFX 配置里），壳不会把它收到的
+ * 命令行透传下去。所以"这次要不要静默"只能靠磁盘上的状态判断，不能靠参数。
+ *
+ * 失败必须让用户看见：Update.exe 静默干了半小时然后什么都没发生，比报错更难排查。
+ * 所以失败会弹一个系统错误框，并且清掉待装单——否则用户下次双击安装包
+ * 会再走一遍这条失败路径，而他以为自己在正常安装。
+ */
+async function runSilentUpdate(pending: PendingUpdate): Promise<void> {
+  app.setAppUserModelId("com.hibot.installer");
+  app.disableHardwareAcceleration();
+  await app.whenReady();
+
+  // 与安装界面同一个开关：E2E 不该改这台机器的注册表，也不该拉起第二个 HiBot
+  const skipSystem = process.env.HIBOT_INSTALLER_NO_SYSTEM === "1";
+
+  let failure: string | null = null;
+  try {
+    const target = join(pending.installDir, "HiBot.exe");
+    if (!existsSync(target)) {
+      // 装到一个没有 HiBot.exe 的目录 = 在用户机器上凭空复制一份程序，必须拦住
+      throw new Error(`安装目录里没有 HiBot.exe：${pending.installDir}`);
+    }
+
+    const waited = await waitForProcessExit(pending.pid, MAIN_EXIT_TIMEOUT_MS);
+    if (!waited.exited) {
+      throw new Error(
+        `等了 ${Math.round(MAIN_EXIT_TIMEOUT_MS / 1000)} 秒，HiBot 还没退出（可能卡在关窗确认上）`,
+      );
+    }
+    // 进程退出与文件句柄释放之间有几毫秒：不等这一下，覆盖时会偶发 EBUSY
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 600);
+    });
+
+    const result = await runInstall(
+      {
+        sourceDir: sourceDir(),
+        targetDir: pending.installDir,
+        createDesktopShortcut: false,
+        createStartMenuShortcut: false,
+        autostart: false,
+        desktopDir: desktopDir(),
+        startMenuDir: startMenuPrograms(),
+        appData: process.env.APPDATA ?? "",
+      },
+      // 静默模式没有界面可画。回调留着是因为 runInstall 的签名要求它，
+      // 而"传一个空函数"比"给 runInstall 加一个可选参数"少一条分支
+      () => undefined,
+    );
+
+    if (!skipSystem) {
+      // 版本号要跟着升：设置 → 应用 里还显示旧版本，等于告诉用户没更新
+      const uninstall = uninstallRegistryValues({
+        targetDir: result.targetDir,
+        exePath: result.exePath,
+        version: app.getVersion(),
+        appData: process.env.APPDATA ?? "",
+      });
+      for (const [name, value] of uninstall.values) {
+        await regAdd(uninstall.key, name, value);
+      }
+    }
+
+    await clearPending(dataHome());
+    if (!skipSystem) {
+      spawn(result.exePath, [], { detached: true, stdio: "ignore" }).unref();
+    }
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error);
+  }
+
+  if (failure !== null) {
+    await clearPending(dataHome());
+    dialog.showErrorBox(
+      "更新没装成",
+      `${failure}\n\n你现在还是旧版本。可以再试一次，或者手动运行下载好的安装包。`,
+    );
+  }
+  app.exit(failure === null ? 0 : 1);
 }
