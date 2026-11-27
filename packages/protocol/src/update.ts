@@ -55,3 +55,23 @@ export type UpdateCheckResult =
       releasedAt: string | null;
     }
   | { state: "unavailable"; current: string; reason: string };
+
+/**
+ * 下载并校验的结果。与检查同构的三态，但语义不同：
+ * - downloaded：文件已经落在磁盘上，且摘要与清单一致；
+ * - rejected：摘要**不一致**——文件已删掉，绝不留在盘上让人误装；
+ * - unavailable：没地址、网络、磁盘等，文件没落盘或没写完。
+ *
+ * 这里刻意没有 "installing" / "installed"：本版不安装（未签名产物会被 SmartScreen 拦），
+ * 装作会安装比不做更糟。
+ */
+export type UpdateDownloadResult =
+  | {
+      state: "downloaded";
+      version: string;
+      /** 落盘后的完整路径，用户拿它手动装 */
+      path: string;
+      bytes: number;
+    }
+  | { state: "rejected"; version: string; reason: string }
+  | { state: "unavailable"; reason: string };

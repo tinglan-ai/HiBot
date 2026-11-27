@@ -29,6 +29,7 @@ import type {
   SaveImageSettingsInput,
   SaveModelSettingsInput,
   UpdateCheckResult,
+  UpdateDownloadResult,
   UpdateSettings,
   SaveProviderInput,
   SearchHit,
@@ -186,6 +187,13 @@ export interface HibotClient {
    * 界面只需要按 state 画，不用 try/catch。
    */
   checkUpdate(): Promise<UpdateCheckResult>;
+  /**
+   * 下载并校验更新包（不安装）。
+   *
+   * 不带任何参数：地址、版本、摘要都由宿主自己重新读配置、重新拉清单决定。
+   * 客户端能传这些就等于能指挥宿主去下载任意地址、或用自己填的摘要过关。
+   */
+  downloadUpdate(): Promise<UpdateDownloadResult>;
   createSession(agentId: string, title?: string, participantIds?: string[]): Promise<SessionSummary>;
   /** 群聊加人；返回更新后的会话（参与者已变）。已在群里时幂等 */
   addParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
@@ -650,6 +658,10 @@ export function createClient(origin: string, token: string): HibotClient {
 
     async checkUpdate() {
       return await json<UpdateCheckResult>("/v1/update/check");
+    },
+
+    async downloadUpdate() {
+      return await json<UpdateDownloadResult>("/v1/update/download", { method: "POST" });
     },
 
     async listSessions(agentId) {

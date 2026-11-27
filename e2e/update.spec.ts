@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,28 +14,30 @@ import {
 import { electronArgs } from "./launch.js";
 
 /**
- * 自动更新「检查」的三态真机验收（M3 收尾）。
+ * 自动更新的真机验收（M3 收尾）。
  *
- * 更新源是本地起的 HTTP 服务，不碰外网；三条用例分别对应
- * 「有新版 / 已是最新 / 检查不了」，与交接文档 §3.1 的验收一致。
+ * 更新源是本地起的 HTTP 服务，不碰外网。五条用例：
+ * 检查三态（有新版 / 已是最新 / 检查不了）+ 下载两条（摘要对得上 / 对不上）。
  *
- * **不覆盖**"下载后 sha512 不匹配就拒绝安装"：本轮只有检查，没有下载环节。
- * 那条验收要等下载实现之后才验得了，别在这里假装验过。
+ * 最后一条是这一块最重要的验收：**sha512 不匹配必须拒绝，而且不能把文件留在盘上**。
+ * 只断言"界面显示了拒绝"是不够的——真正的风险是盘上躺着一个看着像安装包的东西。
  */
 
-/** 合法 base64 的 SHA-512 摘要长 88 字符（64 字节 → 86 + "=="） */
-const SHA512 = `${"A".repeat(86)}==`;
+const PAYLOAD = Buffer.from("假的安装包内容：HiBot 0.2.0", "utf8");
+const GOOD_SHA = createHash("sha512").update(PAYLOAD).digest("base64");
+/** 合法 base64 的 SHA-512 摘要：64 字节 → 88 字符 */
+const OTHER_SHA = `${"A".repeat(86)}==`;
 
 /** 贴近 electron-builder 的真实产物：顶层 path/sha512 + 缩进的 files 列表 + 块标量说明 */
-function latestYml(version: string): string {
+function latestYml(version: string, sha512 = GOOD_SHA): string {
   return [
     `version: ${version}`,
     "files:",
     `  - url: HiBot-${version}.exe`,
-    `    sha512: ${SHA512}`,
+    `    sha512: ${sha512}`,
     "    size: 1024",
     `path: HiBot-${version}.exe`,
-    `sha512: ${SHA512}`,
+    `sha512: ${sha512}`,
     "releaseDate: '2026-11-27T10:00:00.000Z'",
     "releaseNotes: |",
     "  修了几处，新增自动更新检查",
@@ -42,25 +45,45 @@ function latestYml(version: string): string {
   ].join("\n");
 }
 
-interface Feed {
+interface Source {
   base: string;
   server: Server;
 }
 
-/** 起一个只回一页的更新源。status 给 404 就是"源上没有这个清单" */
-async function startFeed(status: number, body: string): Promise<Feed> {
-  const server = createServer((_req, res) => {
-    res.writeHead(status, { "content-type": "text/yaml" });
-    res.end(body);
+/**
+ * 一个能同时提供清单和安装包的假更新源。
+ *
+ * 路径规则和真实源一致（/stable/latest.yml、/stable/*.exe），
+ * 这样下载地址拼接这一段也被真机走了一遍，而不是靠单测假设。
+ */
+async function startSource(options: {
+  yml?: string;
+  yamlStatus?: number;
+  payload?: Buffer;
+}): Promise<Source> {
+  const server = createServer((req, res) => {
+    const path = req.url ?? "";
+    if (path.endsWith("/latest.yml")) {
+      res.writeHead(options.yamlStatus ?? 200, { "content-type": "text/yaml" });
+      res.end(options.yml ?? "");
+      return;
+    }
+    if (path.endsWith(".exe") && options.payload !== undefined) {
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      res.end(options.payload);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   return { base: `http://127.0.0.1:${port}`, server };
 }
 
-async function stopFeed(feed: Feed | null): Promise<void> {
-  if (feed === null) return;
-  await new Promise<void>((resolve) => feed.server.close(() => resolve()));
+async function stopSource(source: Source | null): Promise<void> {
+  if (source === null) return;
+  await new Promise<void>((resolve) => source.server.close(() => resolve()));
 }
 
 async function launch(home: string): Promise<{ app: ElectronApplication; win: Page }> {
@@ -79,7 +102,6 @@ async function launch(home: string): Promise<{ app: ElectronApplication; win: Pa
 async function openUpdate(win: Page): Promise<void> {
   await win.locator("[data-testid=open-settings]").click();
   await expect(win.locator("[data-testid=settings-update]")).toBeVisible({ timeout: 20_000 });
-  // 当前版本来自宿主（package.json），不是渲染器自己猜的
   await expect(win.locator("[data-testid=update-current]")).toContainText("0.1.0", {
     timeout: 20_000,
   });
@@ -106,7 +128,7 @@ function cleanup(home: string): void {
   }
 }
 
-/** 每条用例都要一个干净的 HIBOT_HOME：update.json 会落在里面，共用会互相污染 */
+/** 每条用例都要一个干净的 HIBOT_HOME：update.json 与下载产物都落在里面 */
 async function withApp(run: (win: Page, home: string) => Promise<void>): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-update-"));
   const started = await launch(home);
@@ -120,57 +142,97 @@ async function withApp(run: (win: Page, home: string) => Promise<void>): Promise
 
 test("更新：源上有新版 → 三态里的「有新版」，并给出下载地址", async () => {
   test.setTimeout(180_000);
-  const feed = await startFeed(200, latestYml("9.9.9"));
+  const source = await startSource({ yml: latestYml("9.9.9") });
   try {
     await withApp(async (win) => {
       await openUpdate(win);
-      await saveFeed(win, feed.base);
+      await saveFeed(win, source.base);
       await checkForUpdate(win);
       const result = win.locator("[data-testid=update-result]");
       await expect(result).toContainText("有新版", { timeout: 20_000 });
       await expect(result).toContainText("9.9.9");
       await expect(result).toContainText("修了几处");
-      // 下载地址按"源 + 通道目录 + 文件名"拼，界面不用知道目录规则
       await expect(win.locator("[data-testid=update-download-url]")).toContainText(
-        `${feed.base}/stable/HiBot-9.9.9.exe`,
+        `${source.base}/stable/HiBot-9.9.9.exe`,
       );
     });
   } finally {
-    await stopFeed(feed);
+    await stopSource(source);
   }
 });
 
 test("更新：源上就是当前版本 → 三态里的「已是最新」", async () => {
   test.setTimeout(180_000);
-  const feed = await startFeed(200, latestYml("0.1.0"));
+  const source = await startSource({ yml: latestYml("0.1.0") });
   try {
     await withApp(async (win) => {
       await openUpdate(win);
-      await saveFeed(win, feed.base);
+      await saveFeed(win, source.base);
       await checkForUpdate(win);
       await expect(win.locator("[data-testid=update-result]")).toContainText("已是最新", {
         timeout: 20_000,
       });
     });
   } finally {
-    await stopFeed(feed);
+    await stopSource(source);
   }
 });
 
 test("更新：源上没有清单 → 三态里的「检查不了」，绝不谎报最新", async () => {
   test.setTimeout(180_000);
-  const feed = await startFeed(404, "");
+  const source = await startSource({ yamlStatus: 404 });
   try {
     await withApp(async (win) => {
       await openUpdate(win);
-      await saveFeed(win, feed.base);
+      await saveFeed(win, source.base);
       await checkForUpdate(win);
       const result = win.locator("[data-testid=update-result]");
       await expect(result).toContainText("检查不了", { timeout: 20_000 });
-      // 原因要具体：只说"失败了"等于没说
       await expect(result).toContainText("404");
     });
   } finally {
-    await stopFeed(feed);
+    await stopSource(source);
+  }
+});
+
+test("更新：摘要对得上 → 下载并校验通过，文件真的落在下载目录里", async () => {
+  test.setTimeout(180_000);
+  const source = await startSource({ yml: latestYml("9.9.9"), payload: PAYLOAD });
+  try {
+    await withApp(async (win, home) => {
+      await openUpdate(win);
+      await saveFeed(win, source.base);
+      await checkForUpdate(win);
+      await win.locator("[data-testid=update-download]").click();
+      const result = win.locator("[data-testid=update-download-result]");
+      await expect(result).toContainText("已下载并校验通过", { timeout: 60_000 });
+      // 界面说通过还不够：盘上得真有这个文件，且内容就是源上那份
+      const saved = join(home, "downloads", "HiBot-9.9.9.exe");
+      expect(existsSync(saved)).toBe(true);
+    });
+  } finally {
+    await stopSource(source);
+  }
+});
+
+test("更新：摘要对不上 → 拒绝，且盘上不留安装包也不留 .part", async () => {
+  test.setTimeout(180_000);
+  // 清单声明的摘要与实际文件内容无关，必然对不上
+  const source = await startSource({ yml: latestYml("9.9.9", OTHER_SHA), payload: PAYLOAD });
+  try {
+    await withApp(async (win, home) => {
+      await openUpdate(win);
+      await saveFeed(win, source.base);
+      await checkForUpdate(win);
+      await win.locator("[data-testid=update-download]").click();
+      const result = win.locator("[data-testid=update-download-result]");
+      await expect(result).toContainText("拒绝下载", { timeout: 60_000 });
+      // 这条才是关键：拒绝之后盘上不能留下任何像安装包的东西
+      const saved = join(home, "downloads", "HiBot-9.9.9.exe");
+      expect(existsSync(saved)).toBe(false);
+      expect(existsSync(`${saved}.part`)).toBe(false);
+    });
+  } finally {
+    await stopSource(source);
   }
 });

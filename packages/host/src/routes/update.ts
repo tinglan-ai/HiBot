@@ -8,6 +8,7 @@ import {
   type UpdateCheckResult,
   type UpdateSettings,
 } from "@hibot/protocol";
+import { downloadUpdate } from "../update-download.js";
 import { decideUpdateCheck, parseLatestYml, resolveChannelUrl } from "../update.js";
 
 /**
@@ -175,6 +176,40 @@ export function createUpdateRoutes(deps: UpdateRouteDeps): Hono {
   routes.get(`${API_PREFIX}/update/check`, async (c) => {
     const settings = readUpdateSettings(deps.dataDir);
     return c.json(await checkForUpdate(settings, deps.version));
+  });
+
+  /**
+   * 下载并校验更新包（不安装）。
+   *
+   * 刻意**不接受任何请求体**：下载地址、版本、摘要全部由宿主自己重新读配置、重新拉清单得到。
+   * 让客户端传 URL，宿主就成了一个"能下载任意地址"的代理（SSRF 的经典入口）；
+   * 让客户端传摘要，等于让门卫自己填通行证号——校验就白做了。
+   */
+  routes.post(`${API_PREFIX}/update/download`, async (c) => {
+    const settings = readUpdateSettings(deps.dataDir);
+    if (settings.feedUrl === "") {
+      return c.json({ state: "unavailable", reason: "还没填更新源，先到设置里填一个地址" });
+    }
+    const check = await checkForUpdate(settings, deps.version);
+    if (check.state === "unavailable") return c.json({ state: "unavailable", reason: check.reason });
+    if (check.state === "up-to-date") {
+      return c.json({ state: "unavailable", reason: "已经是最新版本，没有可下载的更新" });
+    }
+    let fileName = "";
+    try {
+      fileName = decodeURIComponent(new URL(check.downloadUrl).pathname.split("/").pop() ?? "");
+    } catch {
+      fileName = "";
+    }
+    return c.json(
+      await downloadUpdate({
+        version: check.version,
+        fileName,
+        sha512: check.sha512,
+        downloadUrl: check.downloadUrl,
+        targetDir: join(deps.dataDir, "downloads"),
+      }),
+    );
   });
 
   return routes;
