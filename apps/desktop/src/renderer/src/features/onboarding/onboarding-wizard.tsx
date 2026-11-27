@@ -534,9 +534,18 @@ export function OnboardingWizard({
                         onClick={() => patch({ avatar: active ? null : value })}
                         data-testid={`onboarding-avatar-${preset.id}`}
                       >
-                        <span className="avatar-picker__preset-icon">
-                          <Svg />
-                        </span>
+                        {preset.image === undefined ? (
+                          <span className="avatar-picker__preset-icon">
+                            {Svg === undefined ? null : <Svg />}
+                          </span>
+                        ) : (
+                          <img
+                            className="avatar-picker__preset-image"
+                            src={preset.image}
+                            alt=""
+                            draggable={false}
+                          />
+                        )}
                         <span className="avatar-picker__preset-label">{preset.label}</span>
                       </button>
                     );

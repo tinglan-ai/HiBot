@@ -1,18 +1,32 @@
+import clay1 from "./images/clay-1.png";
+import clay2 from "./images/clay-2.png";
+import clay3 from "./images/clay-3.png";
+import clay4 from "./images/clay-4.png";
+import clay5 from "./images/clay-5.png";
+import clay6 from "./images/clay-6.png";
+import clay7 from "./images/clay-7.png";
+
 /**
- * 12 个内置头像。
+ * 内置头像，两类：
  *
- * 全部用 currentColor：同一个 SVG 放到不同主题 / 不同角色色下自动换色，
- * 不需要为 8 个角色色各存一份文件。48×48 viewBox 配合圆底，
- * 在 18px 的左栏和 64px 的表单预览里都保持同一个轮廓。
+ * - **角色**：生图做出来的位图（256×256 PNG）。AI 同事要有一张像样的脸，
+ *   而这个尺寸下代码画的几何图形只能算图标，看着像没人格。
+ * - **几何 / 动物 / 物件**：矢量，全部用 currentColor，跟随主题色与角色色。
+ *
+ * 两类共用 preset:<id> 一种存储形态，不引入第三种头像类型——
+ * 表单里多一个"类型"字段就多一处会不同步的状态。
  */
-export type AvatarPresetCategory = "几何" | "动物" | "物件";
+export type AvatarPresetCategory = "角色" | "几何" | "动物" | "物件";
 
 export interface AvatarPreset {
   /** 存进 agents.avatar 的就是 preset:<id>，只允许小写字母、数字与连字符 */
   id: string;
   label: string;
   category: AvatarPresetCategory;
-  Svg: () => React.JSX.Element;
+  /** 位图预设：生好的图，不跟随主题色 */
+  image?: string;
+  /** 矢量预设：用 currentColor 跟随主题色 */
+  Svg?: () => React.JSX.Element;
 }
 
 /** 统一圆底：所有预设都坐在一块淡色圆上，列表里才有一致的"头像"感 */
@@ -186,6 +200,13 @@ function ObjectGear(): React.JSX.Element {
 }
 
 export const AVATAR_PRESETS: readonly AvatarPreset[] = [
+  { id: "clay-violet", label: "紫罗兰", category: "角色", image: clay1 },
+  { id: "clay-sky", label: "天空蓝", category: "角色", image: clay2 },
+  { id: "clay-teal", label: "青绿", category: "角色", image: clay3 },
+  { id: "clay-coral", label: "珊瑚橙", category: "角色", image: clay4 },
+  { id: "clay-mint", label: "薄荷绿", category: "角色", image: clay5 },
+  { id: "clay-pink", label: "樱花粉", category: "角色", image: clay6 },
+  { id: "clay-indigo", label: "靛蓝", category: "角色", image: clay7 },
   { id: "geom-circle", label: "圆形", category: "几何", Svg: GeomCircle },
   { id: "geom-square", label: "方形", category: "几何", Svg: GeomSquare },
   { id: "geom-triangle", label: "三角", category: "几何", Svg: GeomTriangle },

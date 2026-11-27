@@ -31,7 +31,9 @@ export function BotAvatar({
 
   return (
     <span className="bot-avatar" style={{ width: size, height: size }} aria-hidden="true" data-testid="bot-avatar">
-      {preset !== undefined ? (
+      {preset?.image !== undefined ? (
+        <img className="bot-avatar__image" src={preset.image} alt="" draggable={false} />
+      ) : preset?.Svg !== undefined ? (
         <preset.Svg />
       ) : uploadId !== undefined ? (
         <img

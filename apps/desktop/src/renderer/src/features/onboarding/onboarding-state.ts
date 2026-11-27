@@ -54,7 +54,8 @@ export const EMPTY_ONBOARDING_DRAFT: OnboardingDraft = {
   modelConfigured: false,
   modelTail: null,
   botName: DEFAULT_BOT_NAME,
-  avatar: "preset:geom-circle",
+  // 默认用生图角色头像：新用户第一眼看到的是"一个同事"，不是一枚图标
+  avatar: "preset:clay-violet",
   persona: "",
   botId: null,
   skipped: false,

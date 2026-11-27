@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { BOT_EMOJIS } from "../../../lib/agents.js";
 import type { HibotClient } from "../../../lib/client.js";
-import { AVATAR_PRESETS } from "../avatar/presets.js";
+import { AVATAR_PRESETS, avatarPresetById } from "../avatar/presets.js";
 import { AvatarCropModal } from "../avatar/avatar-crop-modal.js";
 import { BotAvatar } from "../components/bot-avatar.js";
 
@@ -26,6 +26,10 @@ export function AvatarPicker({
 }): React.JSX.Element {
   const [cropOpen, setCropOpen] = useState(false);
   const closeCrop = useCallback(() => setCropOpen(false), []);
+  /** 当前选中的预设（如果有）：位图与矢量的说明文案不一样 */
+  const currentPreset = avatar?.startsWith("preset:")
+    ? avatarPresetById(avatar.slice("preset:".length))
+    : undefined;
 
   return (
     <div className="avatar-picker" data-testid="avatar-picker">
@@ -36,9 +40,11 @@ export function AvatarPicker({
           <span className="settings__hint">
             {avatar?.startsWith("upload:")
               ? "上传的图片，按圆形裁剪后保存。"
-              : avatar?.startsWith("preset:")
-                ? "内置图案，会跟随主题色。"
-                : "先用 emoji 代表它，也可以选一个图案或上传图片。"}
+              : currentPreset?.image !== undefined
+                ? "生图角色头像，配色固定。"
+                : currentPreset !== undefined
+                  ? "内置图案，会跟随主题色。"
+                  : "先用 emoji 代表它，也可以选一个头像或上传图片。"}
           </span>
         </div>
       </div>
@@ -62,9 +68,19 @@ export function AvatarPicker({
                 onClick={() => onAvatarChange(`preset:${preset.id}`)}
                 data-testid={`avatar-preset-${preset.id}`}
               >
-                <span className="avatar-picker__preset-icon">
-                  <Svg />
-                </span>
+                {preset.image === undefined ? (
+                  <span className="avatar-picker__preset-icon">
+                    {/* 矢量预设一定有 Svg；这里用局部变量是为了让类型收窄，不是防御式编程 */}
+                    {Svg === undefined ? null : <Svg />}
+                  </span>
+                ) : (
+                  <img
+                    className="avatar-picker__preset-image"
+                    src={preset.image}
+                    alt=""
+                    draggable={false}
+                  />
+                )}
                 <span className="avatar-picker__preset-label">{preset.label}</span>
               </button>
             );

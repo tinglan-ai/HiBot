@@ -199,3 +199,14 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+
+/* 位图预设：生图做的角色头像，圆形裁切与矢量那组保持同样的轮廓 */
+.avatar-picker__preset-image {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+  background: #fff;
+}
+
