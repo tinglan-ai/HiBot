@@ -8,7 +8,9 @@ import type { PermissionTier, ToolDefinition, ToolGroup } from "../src/types.js"
 
 /** 默认输入：闲聊、工作区档、没有后台任务、没用过工具。各用例只改自己关心的字段。 */
 function input(over: Partial<SelectInput> = {}): SelectInput {
-  return { text: "今天天气怎么样", tier: "workspace", hasLiveJobs: false, recentTools: [], ...over };
+  // 默认文本必须真的"什么意图都没有"：早先写的是"今天天气怎么样"，
+  // 联网意图上线后它命中了「今天」，于是"闲聊"这条用例其实在测另一件事。
+  return { text: "你好呀", tier: "workspace", hasLiveJobs: false, recentTools: [], ...over };
 }
 
 function names(tools: readonly ToolDefinition[]): string[] {
@@ -171,11 +173,15 @@ describe("selectTools：档位过滤", () => {
   });
 
   it("完全档 + 全类意图时给全量", () => {
-    // 文本要覆盖**每一类**意图：写、执行、屏幕、记忆、生图。少一类，那个组就不会出现——
+    // 文本要覆盖**每一类**意图：写、执行、屏幕、记忆、生图、联网。少一类，那个组就不会出现——
     // 这条用例的价值正是"所有意图都在时一个工具都不漏"，不是"随便一句话给全量"。
     const got = names(
       selectTools(
-        input({ text: "改代码并跑测试，点一下那个按钮，画一张海报，顺便记住这件事", tier: "full", hasLiveJobs: true }),
+        input({
+          text: "改代码并跑测试，点一下那个按钮，画一张海报，顺便记住这件事，再去网上搜一下最新价格",
+          tier: "full",
+          hasLiveJobs: true,
+        }),
         ALL_TOOLS,
       ),
     );

@@ -60,6 +60,16 @@ const MEMORY_INTENT =
 const IMAGE_INTENT =
   /画|图片|图像|插画|海报|配个?图|生成图|生图|头像|壁纸|logo|封面|示意图|\b(?:draw|drawing|image|picture|photo|poster|illustration|logo)\b/iu;
 
+/**
+ * 联网意图：用户让 Bot "查一下""搜搜看""这个链接讲了什么"的时候。
+ *
+ * 收单字"查"是有意的：它与"检查/查看"共用词根，会多给两个联网工具——但这只多花几百
+ * token，而漏给的时候用户得再补一句"你上网查一下"，还得等一整轮。和写意图同一条取舍。
+ * "最新/今天/新闻/价格"这几个词则几乎只出现在"要现成资料"的语境里。
+ */
+const WEB_INTENT =
+  /查|搜|搜一下|最新|近期|今天|实时|新闻|资料|调研|价格|行情|联网|上网|网上|网页|网址|链接|官网|博客|(?:search|google|bing|browse|web|website|url|link|latest|news|research|http)/iu;
+
 /** request_tools 单次上限，和工具参数 schema 保持一致。 */
 const MAX_REQUESTED_TOOLS = 20;
 
@@ -96,6 +106,7 @@ export function selectTools(input: SelectInput, all: readonly ToolDefinition[]):
   if (SCREEN_INTENT.test(input.text)) groups.add("screen");
   if (MEMORY_INTENT.test(input.text)) groups.add("memory");
   if (IMAGE_INTENT.test(input.text)) groups.add("image");
+  if (WEB_INTENT.test(input.text)) groups.add("web");
 
   const byName = new Map<string, ToolDefinition>();
   for (const tool of all) byName.set(tool.name, tool);

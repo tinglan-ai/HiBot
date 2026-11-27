@@ -41,7 +41,14 @@ export type ToolGroup =
   | "screen"
   | "memory"
   /** 生图。单独一组：它要花钱，只能在用户真的说了"画一张"的那一轮出现 */
-  | "image";
+  | "image"
+  /**
+   * 联网（搜索 / 抓网页）。
+   *
+   * 单独一组而不是并进 search：search 组里是"在工作区里搜代码"，
+   * 与"去外网搜"是两件不同的事——用户说"搜一下这个函数在哪"不该把出网工具摆到模型面前。
+   */
+  | "web";
 
 /** 档位 → 允许的能力位。硬编码常量，不做成配置——配置化的权限矩阵必然被改错。 */
 const READONLY_CAPS: ReadonlySet<Capability> = new Set(["fs.read", "fs.list", "ui.notify", "ui.inspect"]);
@@ -234,7 +241,17 @@ export interface ToolDefinition<TInput = unknown> {
 /** 工具层自己的错误：带给用户看的中文原因，不抛堆栈。 */
 export class ToolError extends Error {
   constructor(
-    readonly code: "PATH_DENIED" | "PATH_OUTSIDE" | "NOT_FOUND" | "BAD_ARGS" | "TIMEOUT" | "CANCELED",
+    readonly code:
+      | "PATH_DENIED"
+      | "PATH_OUTSIDE"
+      | "NOT_FOUND"
+      | "BAD_ARGS"
+      | "TIMEOUT"
+      | "CANCELED"
+      /** 联网失败：连不上、超时、HTTP 错误码。retryable 由调用方决定 */
+      | "NETWORK"
+      /** 目标地址被拒（内网、回环、云元数据、非 http(s)）：不是网络问题，重试也没用 */
+      | "BLOCKED",
     message: string,
   ) {
     super(message);
