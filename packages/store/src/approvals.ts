@@ -6,8 +6,19 @@ import { newId } from "./ids.js";
  *
  * 分开是因为重启后的界面要说实话：pending 表示"那个回合还活着"，suspended 表示
  * "回合停住了，决定之后能接着跑"。两者在待办列表里都要出现——用户眼里都是"需要你"。
+ *
+ * 终态里只有 revoked 不是用户做出的：他批准了，但执行前的复核没过（《10-架构/04》§7 红线 8），
+ * 操作一次都没执行。这时候记成 approved 就是让账本撒谎——历史里写「已批准」，
+ * 用户会以为自己批准过的删除真的发生了。
  */
-export type ApprovalStatus = "pending" | "suspended" | "approved_once" | "approved_always" | "denied" | "expired";
+export type ApprovalStatus =
+  | "pending"
+  | "suspended"
+  | "approved_once"
+  | "approved_always"
+  | "denied"
+  | "expired"
+  | "revoked";
 export type GrantScope = "exact_args" | "command_text" | "path" | "host";
 
 export interface ApprovalRow {
@@ -33,6 +44,16 @@ export interface ApprovalRow {
    * 不能把它留在内存里——用户下次打开应用时，正是最需要看到"那次操作其实没执行"的时候。
    */
   resumeError: string | null;
+  /** 复核未通过而改判的时刻；null = 不是复核改判的 */
+  revokedAt: number | null;
+  /**
+   * 复核没过的原因（要显示在审批历史里）。
+   *
+   * 只写在哪条规则变了（「系统目录不允许访问：…」），用户才知道"批准了为什么没执行"。
+   */
+  revokedReason: string | null;
+  /** 这条审批所属回合是不是后台发起的：定时规则、后台任务、重启后补跑（决定等待上限与提醒，A4） */
+  background: boolean;
 }
 
 interface RawApproval {
@@ -51,6 +72,9 @@ interface RawApproval {
   expires_at: number;
   decided_at: number | null;
   resume_error: string | null;
+  revoked_at: number | null;
+  revoked_reason: string | null;
+  background: number;
 }
 
 const toRow = (r: RawApproval): ApprovalRow => ({
@@ -69,6 +93,9 @@ const toRow = (r: RawApproval): ApprovalRow => ({
   expiresAt: r.expires_at,
   decidedAt: r.decided_at,
   resumeError: r.resume_error ?? null,
+  revokedAt: r.revoked_at ?? null,
+  revokedReason: r.revoked_reason ?? null,
+  background: r.background === 1,
 });
 
 export interface GrantRow {
@@ -109,12 +136,14 @@ export function createApprovalsRepo(db: Db) {
       fingerprint: string;
       grantScope: GrantScope | null;
       ttlMs: number;
+      /** 后台回合（定时规则 / 重启后补跑）发起的审批：等待上限更长，界面也要能提醒快过期（A4） */
+      background?: boolean;
     }): ApprovalRow {
       const now = Date.now();
       const id = newId();
       db.prepare(
-        `INSERT INTO approvals (id, session_id, agent_id, tool_name, description, reason, args_preview, args_raw, fingerprint, grant_scope, status, created_at, expires_at, decided_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL)`,
+        `INSERT INTO approvals (id, session_id, agent_id, tool_name, description, reason, args_preview, args_raw, fingerprint, grant_scope, status, created_at, expires_at, decided_at, background)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL, ?)`,
       ).run(
         id,
         input.sessionId,
@@ -128,6 +157,7 @@ export function createApprovalsRepo(db: Db) {
         input.grantScope,
         now,
         now + input.ttlMs,
+        input.background === true ? 1 : 0,
       );
       return this.get(id) as ApprovalRow;
     },
@@ -143,6 +173,9 @@ export function createApprovalsRepo(db: Db) {
      * 起点可以是 pending 或 suspended：suspended 是"重启后回合挂起、等这个决定"的状态，
      * 用户点的还是同一张卡。CAS 条件写成 IN (...) 而不是先查后改——两个并发的
      * decide 只有一个能把状态从待决改成终态。
+     *
+     * revoked 不在这个集合里，这正是要的：复核改判之后这条审批不会再执行，
+     * 再点一次批准只能是 409（路由层按终态判），不可能把「复核未通过」改回「已批准」。
      */
     decide(id: string, decision: "once" | "always" | "deny"): ApprovalRow | undefined {
       const current = this.get(id);
@@ -159,6 +192,30 @@ export function createApprovalsRepo(db: Db) {
         id,
       );
       return this.get(id);
+    },
+
+    /**
+     * 复核没过：把一条已经批准（或还挂着）的审批改判成 revoked（A2，红线 8）。
+     *
+     * 为什么允许从 approved_once / approved_always 出发：复核发生在用户点完批准之后、
+     * 工具执行之前，那时候库里已经是批准态。不改判的话这条审批会永远写着「已批准」，
+     * 而操作一次都没执行——这就是"账本撒谎"。
+     *
+     * CAS 只覆盖"还没结束"的四种状态：denied / expired / revoked 是别的结论，
+     * 不能被这次改判覆盖掉。返回 false 表示状态已经变了（并发），调用方据此决定怎么发事件。
+     *
+     * decided_at 保留用户那一次的时间：历史要回答的是"我什么时候批的"，
+     * 复核时刻另有 revoked_at。只有本来没有决定时间（pending 直接改判）才补 now。
+     */
+    revoke(id: string, reason: string, now = Date.now()): boolean {
+      const result = db
+        .prepare(
+          `UPDATE approvals
+              SET status = 'revoked', decided_at = COALESCE(decided_at, ?), revoked_at = ?, revoked_reason = ?
+            WHERE id = ? AND status IN ('pending', 'suspended', 'approved_once', 'approved_always')`,
+        )
+        .run(now, now, reason, id);
+      return Number(result.changes ?? 0) > 0;
     },
 
     /**

@@ -229,6 +229,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           toolName: e.toolName,
           argsPreview: e.argsPreview,
           status: "running",
+          // 老宿主没有这个字段：undefined 会被 JSON.stringify 省掉，卡片上就不出撤销按钮
+          runId: e.runId,
         });
         return {
           ...state,
@@ -257,6 +259,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           argsPreview: findToolArgsPreview(state, e.partId),
           status: e.status,
           summary: e.summary,
+          runId: e.runId,
+          // 只有宿主说"这一轮有可撤销的改动"时界面才给按钮
+          revertable: e.revertable === true,
         });
         return {
           ...state,
@@ -293,6 +298,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
               highRisk: e.highRisk,
               grantScope: e.grantScope,
               expiresAt: e.expiresAt,
+              // 后台回合的卡要能说「今晚不处理它会失效」；旧宿主不带这个字段，按交互回合算
+              background: e.background === true,
             },
           ],
         };
@@ -394,6 +401,10 @@ export interface ToolCard {
   argsPreview: string;
   status: "running" | "ok" | "error" | "denied";
   summary?: string;
+  /** 这一轮属于哪个 run（B0）。有它、且 revertable 为真时卡片上才出「撤销这一轮」 */
+  runId?: string;
+  /** 这一轮有没有可撤销的文件改动（宿主查表得出，界面不猜） */
+  revertable?: boolean;
 }
 
 /**
@@ -432,6 +443,9 @@ export function parseToolCard(content: string): ToolCard | null {
       argsPreview: parsed.argsPreview ?? "",
       status: parsed.status ?? "ok",
       ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
+      // 历史卡片也要能撤销：这两行就是"重开会话之后按钮还在"的唯一来源
+      ...(typeof parsed.runId === "string" ? { runId: parsed.runId } : {}),
+      ...(parsed.revertable === true ? { revertable: true } : {}),
     };
   } catch {
     return null;

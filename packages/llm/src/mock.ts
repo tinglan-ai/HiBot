@@ -77,34 +77,49 @@ export function createFailOnceProvider(inner: LlmProvider, message = "模拟网�
 }
 
 export function createScriptedToolProvider(script: string, finalText = "操作处理完成。"): LlmProvider {
-  const parsed = /^tool_call:([A-Za-z0-9_]+):(.+)$/s.exec(script.trim());
-  const toolName = parsed?.[1];
-  const args = parsed?.[2];
-  if (!toolName || !args) {
-    throw new Error(`脚本格式应为 tool_call:<工具名>:<JSON 参数>，收到：${script}`);
-  }
-  try {
-    JSON.parse(args);
-  } catch {
-    // 早失败：参数不合法是脚本写错了，别等到回合里变成一个看不懂的工具错误
-    throw new Error(`工具参数不是合法 JSON：${args}`);
-  }
+  /**
+   * **一行一次工具调用**。多行表示同一轮里连着调几次——"撤销这一轮"要一次回放好几个
+   * 文件，E2E 必须造得出这种回合，而模型的脚本里没有别的办法表达"同一个回合里再调一次"。
+   *
+   * 沿用单行的老脚本行为完全不变：第 1 轮调那一次，之后回文本收尾。
+   */
+  const steps = script
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .map((line) => {
+      const parsed = /^tool_call:([A-Za-z0-9_]+):(.+)$/s.exec(line);
+      const toolName = parsed?.[1];
+      const args = parsed?.[2];
+      if (!toolName || !args) {
+        throw new Error(`脚本格式应为 tool_call:<工具名>:<JSON 参数>，收到：${line}`);
+      }
+      try {
+        JSON.parse(args);
+      } catch {
+        // 早失败：参数不合法是脚本写错了，别等到回合里变成一个看不懂的工具错误
+        throw new Error(`工具参数不是合法 JSON：${args}`);
+      }
+      return { toolName, args };
+    });
+  if (steps.length === 0) throw new Error("脚本里没有任何工具调用");
 
   let round = 0;
   return createMockProvider(() => {
+    const step = steps[round];
     round += 1;
-    if (round === 1) {
+    if (step === undefined) {
       return [
-        { type: "tool_call_start", index: 0, id: "mock-tool-call", name: toolName },
-        { type: "tool_call_delta", index: 0, argumentsDelta: args },
-        { type: "tool_call_end", index: 0 },
-        { type: "done", finishReason: "tool_calls" },
+        { type: "text_delta", text: finalText },
+        { type: "usage", inputTokens: 10, outputTokens: 5 },
+        { type: "done", finishReason: "stop" },
       ];
     }
     return [
-      { type: "text_delta", text: finalText },
-      { type: "usage", inputTokens: 10, outputTokens: 5 },
-      { type: "done", finishReason: "stop" },
+      { type: "tool_call_start", index: 0, id: `mock-tool-call-${round}`, name: step.toolName },
+      { type: "tool_call_delta", index: 0, argumentsDelta: step.args },
+      { type: "tool_call_end", index: 0 },
+      { type: "done", finishReason: "tool_calls" },
     ];
   });
 }

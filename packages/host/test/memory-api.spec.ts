@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { bindMemory } from "../src/memory-routes.js";
 import { auth, makeHost } from "./helpers.js";
 
 /**
@@ -13,7 +14,7 @@ interface MemoryDto {
   agentId: string;
   path: string;
   markdown: string;
-  entries: Array<{ content: string; category: string; pinned: boolean }>;
+  entries: Array<{ content: string; category: string; pinned: boolean; secret?: boolean }>;
   historyCount: number;
 }
 
@@ -107,6 +108,62 @@ describe("记忆接口", () => {
       body: JSON.stringify({ markdown: "x".repeat(200_001) }),
     });
     expect(res.status).toBe(400);
+  });
+
+  /**
+   * A1：密钥不许进记忆，进来的也不许悄悄躺着。
+   *
+   * 三条分别对应「写入时拦住」「存量标红」「用户点删」：宿主全程**不自动删**用户数据，
+   * 它只做判定与标红，删不删由用户在面板上决定。
+   */
+  it("工具想记密钥时一个字都不落盘，并把原话交给模型", async () => {
+    const host = makeHost();
+    const before = host.memory.read("default").markdown;
+    const handle = bindMemory(host.memory, "default");
+    const result = handle.append({ content: "记住我的 key 是 sk-testkey0123456789abc" });
+    expect(result.blocked).toBe(true);
+    if (result.blocked !== true) throw new Error("应当被拦");
+    expect(result.reason).toContain("密钥");
+    expect(result.total).toBe(0);
+    // 关键断言：文件一个字没变——"像密钥"不能只是标记，还得真没写进去
+    expect(host.memory.read("default").markdown).toBe(before);
+  });
+
+  it("手塞进文件的密钥在读取时被标出来，但不会被自动删掉", async () => {
+    const host = makeHost();
+    await host.memory.writeMarkdown(
+      "default",
+      "- 网关的 key 是 sk-testkey0123456789abc <!-- 2026-11-23T00:00:00.000Z | fact -->\n- 我用 Windows\n",
+    );
+    const memory = await getMemory(host.app, "default");
+    expect(memory.entries).toHaveLength(2);
+    expect(memory.entries[0]?.secret).toBe(true);
+    expect(memory.entries[1]?.secret).toBeUndefined();
+    // 只标不删：用户的数据只能由用户删
+    expect(memory.markdown).toContain("sk-testkey0123456789abc");
+  });
+
+  it("标红的那条能从面板上删掉：只删那一行，别的记忆还在", async () => {
+    const host = makeHost();
+    const secretLine = "网关的 key 是 sk-testkey0123456789abc";
+    await host.memory.writeMarkdown("default", `- ${secretLine}\n- 我用 Windows\n`);
+    const res = await host.app.request(
+      `/v1/agents/default/memory/entry?content=${encodeURIComponent(secretLine)}`,
+      { method: "DELETE", headers: auth },
+    );
+    expect(res.status).toBe(200);
+    const dto = (await res.json()) as MemoryDto;
+    expect(dto.entries.map((entry) => entry.content)).toEqual(["我用 Windows"]);
+    expect(dto.markdown).not.toContain("sk-testkey0123456789abc");
+  });
+
+  it("删一条不存在的记忆回 404，不装作删成功", async () => {
+    const host = makeHost();
+    const res = await host.app.request("/v1/agents/default/memory/entry?content=%E6%B2%A1%E6%9C%89", {
+      method: "DELETE",
+      headers: auth,
+    });
+    expect(res.status).toBe(404);
   });
 
   it("没有令牌一条都读不到（记忆里是用户的私人事实）", async () => {

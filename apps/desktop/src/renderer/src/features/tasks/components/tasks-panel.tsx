@@ -29,6 +29,7 @@ import {
   taskDuration,
   taskTimeline,
 } from "../task-state.js";
+import { RunRevert } from "../../chat/components/run-revert.js";
 import { outputHeader } from "./output-header.js";
 
 /** 空态引导用的示例：够长、能转后台，又不依赖具体项目结构 */
@@ -127,6 +128,19 @@ export function TasksPanel({
   const [extraTasks, setExtraTasks] = useState<TaskSummary[]>([]);
   // 面板每次被列表轮询重新渲染都会重算"已经跑了多久"，不需要额外定时器
   const now = Date.now();
+  /**
+   * 这条任务改过的文件归在哪些 run 里（B0 文件历史）。
+   *
+   * 从步骤反查而不是另存一份：步骤表已经记着"这一轮调了什么工具"，run_id 记在同一行上，
+   * 文件快照按 run 存。没有 run_id 的历史步骤（0028 之前的）就不出撤销入口。
+   */
+  const revertRuns = [
+    ...new Set(
+      steps
+        .map((step) => step.runId)
+        .filter((runId): runId is string => typeof runId === "string" && runId !== ""),
+    ),
+  ];
 
   // 打开某条任务：先全量，再按 nextOffset 追增量；到终态就停
   useEffect(() => {
@@ -559,6 +573,14 @@ export function TasksPanel({
                 </ul>
               )}
             </div>
+
+            {/*
+              撤销这个任务的所有改动：入口排在产物之后——用户先看清"它产出了什么"，
+              再决定要不要把这一整批改动退回去。二次确认里会逐条列出会动哪些文件。
+            */}
+            {revertRuns.length === 0 ? null : (
+              <RunRevert client={client} runIds={revertRuns} label="撤销这个任务的所有改动" />
+            )}
 
             {taskUsage !== null && taskUsage.total.totalTokens > 0 ? (
               /*

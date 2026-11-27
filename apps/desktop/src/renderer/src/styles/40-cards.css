@@ -486,8 +486,12 @@
   line-height: 18px;
 }
 
-/* 挂起说明是一整句话，不是一个标签：给成一条琥珀浅底横幅才读得顺 */
-.approval__suspended {
+/* 挂起说明是一整句话，不是一个标签：给成一条琥珀浅底横幅才读得顺。
+   审批快过期（后台回合）的提醒、历史里的「复核未通过」原因也是同一种整句话横幅，
+   共用这套样式——它们都是"这件事还要你看一眼"，不是错误 */
+.approval__suspended,
+.approval__expiring,
+.history__revoked-reason {
   display: block;
   margin: 0 0 10px;
   padding: 8px 10px;

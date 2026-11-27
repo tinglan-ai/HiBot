@@ -28,6 +28,12 @@ export interface TaskStepInput {
   finishedAt: number;
   /** 工具卡上那句结果摘要，界面上鼠标悬停才看 */
   note: string | null;
+  /**
+   * 这一步属于哪一轮（B0）。任务详情靠它反查"这条任务改过哪些文件"——
+   * 文件快照按 run 存，没有这一列就不知道要撤销哪个 run。
+   * 0028 之前的历史步骤没有它，读回 null。
+   */
+  runId?: string | null;
 }
 
 export interface TaskStepRow extends TaskStepInput {
@@ -65,6 +71,7 @@ interface RawTaskStep {
   started_at: number;
   finished_at: number;
   note: string | null;
+  run_id: string | null;
 }
 
 interface RawTaskArtifact {
@@ -87,6 +94,7 @@ const toStepRow = (r: RawTaskStep): TaskStepRow => ({
   startedAt: r.started_at,
   finishedAt: r.finished_at,
   note: r.note ?? null,
+  runId: r.run_id ?? null,
 });
 
 const toArtifactRow = (r: RawTaskArtifact): TaskArtifactRow => ({
@@ -121,8 +129,8 @@ export function createTaskStepsRepo(db: Db) {
         seq = (row?.last ?? 0) + 1;
         db.prepare(
           `INSERT INTO task_steps (id, task_id, seq, message_id, tool_name, label, status,
-                                    started_at, finished_at, note)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                    started_at, finished_at, note, run_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           id,
           input.taskId,
@@ -134,6 +142,7 @@ export function createTaskStepsRepo(db: Db) {
           input.startedAt,
           input.finishedAt,
           input.note,
+          input.runId ?? null,
         );
         db.exec("COMMIT");
       } catch (error) {
@@ -151,6 +160,7 @@ export function createTaskStepsRepo(db: Db) {
         startedAt: input.startedAt,
         finishedAt: input.finishedAt,
         note: input.note,
+        runId: input.runId ?? null,
       };
     },
 

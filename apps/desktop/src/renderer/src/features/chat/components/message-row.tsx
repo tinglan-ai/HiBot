@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Markdown } from "../../../components/markdown.js";
-import { blobUrl, type MessageView, type PartView } from "../../../lib/client.js";
+import { blobUrl, type HibotClient, type MessageView, type PartView } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
 import { delegationAriaLabel, delegationLabel } from "../../../lib/delegation-label.js";
 import {
@@ -227,9 +227,15 @@ export function MessageRow({
   posInSet,
   setSize,
   prev = null,
+  client,
 }: {
   message: MessageView;
   streaming: boolean;
+  /**
+   * 宿主客户端：工具卡上的「撤销这一轮」要用它。不传就没有那颗按钮——
+   * 静态渲染的用例与"没有宿主的壳"都走这条路。
+   */
+  client?: HibotClient;
   /** 兜底名字：消息没记作者（旧数据/单聊）时用它 */
   botName: string;
   /** 群聊里这条消息的作者；单聊为 null */
@@ -346,7 +352,9 @@ export function MessageRow({
     if (rest <= 0) break;
     if (part.kind === "tool_call") {
       const card = parseToolCard(part.content);
-      if (card !== null) body.push(<ToolCardView key={part.id} card={card} />);
+      if (card !== null) {
+        body.push(<ToolCardView key={part.id} card={card} {...(client === undefined ? {} : { client })} />);
+      }
       continue;
     }
     // 推理过程单独在上面渲染，这里只排正文

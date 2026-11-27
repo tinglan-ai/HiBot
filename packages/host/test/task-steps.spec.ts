@@ -63,6 +63,11 @@ describe("任务步骤与产物（HIB-068）", () => {
         expect((steps[1]?.finishedAt ?? 0) - (steps[1]?.startedAt ?? 0)).toBeGreaterThan(0);
         // 这一步的 message_id 也落库：以后要从步骤反查是哪条消息干的
         expect(steps[0]?.messageId).not.toBeNull();
+        // B0：两步属于同一轮，都记着那个 run_id——任务详情的「撤销这个任务的所有改动」
+        // 就是靠它反查文件快照的
+        const stepRuns = new Set(steps.map((s) => s.runId));
+        expect(stepRuns.size).toBe(1);
+        expect([...stepRuns][0]).toBeTruthy();
 
         // 产物：只有写入的那个文件；run_command 不产生产物（它碰了什么我们不知道）
         expect(artifacts).toHaveLength(1);

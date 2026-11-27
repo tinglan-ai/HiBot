@@ -178,6 +178,83 @@ describe("delete_path", () => {
   });
 });
 
+describe("这一轮的快照（B0）", () => {
+  it("有 runId 时走文件历史，不再自己算时间戳目录", async () => {
+    writeFileSync(join(root, "a.txt"), "原始内容\n", "utf8");
+    const tracked: string[] = [];
+    const r = await writeFileTool.execute(
+      { path: "a.txt", content: "新内容\n" },
+      {
+        ...ctx(),
+        runId: "run-1",
+        fileSnapshots: {
+          track: (abs: string) => {
+            tracked.push(abs);
+            return { note: "原内容已留快照" };
+          },
+        },
+      },
+    );
+    expect(tracked).toEqual([join(root, "a.txt")]);
+    expect(r.content).toContain("原内容已留快照");
+    // 两套备份同时存在，用户会去错的地方找
+    expect(existsSync(join(root, ".backup"))).toBe(false);
+  });
+
+  it("新建文件时也叫一声：引擎要靠它记 absent，撤销才能删掉这个新文件", async () => {
+    const tracked: string[] = [];
+    const r = await writeFileTool.execute(
+      { path: "new.txt", content: "x" },
+      {
+        ...ctx(),
+        runId: "run-2",
+        fileSnapshots: {
+          track: (abs: string) => {
+            tracked.push(abs);
+            return { note: "" };
+          },
+        },
+      },
+    );
+    expect(tracked).toEqual([join(root, "new.txt")]);
+    // 空 note 不该在结果里留一个空行
+    expect(r.content).not.toContain("备份");
+  });
+
+  it("没有 runId 时仍走旧的时间戳备份：老调用方不能失去备份", async () => {
+    writeFileSync(join(root, "b.txt"), "原始\n", "utf8");
+    const r = await writeFileTool.execute({ path: "b.txt", content: "新\n" }, ctx());
+    expect(r.content).toContain(".backup");
+  });
+
+  it("有 runId 却没有快照入口时退回旧备份，而不是悄悄不备", async () => {
+    writeFileSync(join(root, "c.txt"), "原始\n", "utf8");
+    const r = await writeFileTool.execute({ path: "c.txt", content: "新\n" }, { ...ctx(), runId: "run-3" });
+    expect(r.content).toContain(".backup");
+  });
+
+  it("delete_path 删文件前也记快照，否则删掉的东西撤销不回来", async () => {
+    writeFileSync(join(root, "gone.txt"), "x", "utf8");
+    const tracked: string[] = [];
+    const r = await deletePathTool.execute(
+      { path: "gone.txt" },
+      {
+        ...ctx(),
+        runId: "run-4",
+        fileSnapshots: {
+          track: (abs: string) => {
+            tracked.push(abs);
+            return { note: "原内容已留快照" };
+          },
+        },
+      },
+    );
+    expect(tracked).toEqual([join(root, "gone.txt")]);
+    expect(r.content).toContain("原内容已留快照");
+    expect(existsSync(join(root, "gone.txt"))).toBe(false);
+  });
+});
+
 describe("工作区外路径的批准标记", () => {
   it("full 档带批准标记时真的写到工作区外", async () => {
     const outside = mkdtempSync(join(tmpdir(), "hibot-write-outside-"));

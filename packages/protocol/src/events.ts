@@ -129,6 +129,13 @@ export const ToolCallStarted = z.object({
   toolName: z.string(),
   /** 给人看的一句话摘要，不含完整参数 */
   argsPreview: z.string().max(500),
+  /**
+   * 这次调用属于哪一轮（B0 文件历史）。界面靠它找到「撤销这一轮」的对象。
+   *
+   * 可选而不是必填：升级前录制的 fixture 与老宿主都没有这个字段，缺了就当"这一轮
+   * 不可撤销"——不给按钮，而不是给一个点了就报错的按钮。
+   */
+  runId: z.string().optional(),
 });
 
 /** 工具调用结束（含被拒、超时、失败）。 */
@@ -144,6 +151,15 @@ export const ToolCallFinished = z.object({
   /** 结果摘要，给 UI 展示；模型拿到的是完整内容，不在这里 */
   summary: z.string().max(500),
   truncated: z.boolean(),
+  /** 与 started 同一个 run_id（B0）。老宿主不带 */
+  runId: z.string().optional(),
+  /**
+   * 这一轮有没有可撤销的文件改动（宿主查 file_snapshots 得出）。
+   *
+   * **只在为 true 时界面才给「撤销这一轮」**：这个回合只读了文件、或者写入在审批处
+   * 被拒，都不该出现一个点下去说"没有可撤销的改动"的按钮。
+   */
+  revertable: z.boolean().optional(),
 });
 
 /**
@@ -178,6 +194,13 @@ export const ApprovalRequested = z.object({
   /** 允许"记住"的粒度；null = 不提供记住按钮（密钥/递归删除/系统目录） */
   grantScope: z.enum(["exact_args", "command_text", "path", "host"]).nullable(),
   expiresAt: z.number().int(),
+  /**
+   * 这条审批属于后台回合（定时规则、重启后补跑）：等 12 小时，临近过期要提醒（A4）。
+   *
+   * 会话底部那张卡就是靠它知道"这一张要不要说今晚不处理会失效"；
+   * 不传的旧宿主按交互回合处理。
+   */
+  background: z.boolean().optional(),
 });
 
 /** 审批有了结果。 */
@@ -186,7 +209,15 @@ export const ApprovalResolved = z.object({
   type: z.literal("approval.resolved"),
   sessionId: z.string(),
   approvalId: z.string(),
-  decision: z.enum(["once", "always", "deny"]),
+  /**
+   * revoked = 用户批准了，但执行前的复核没过，操作一次都没有执行（A2）。
+   *
+   * 它不是用户做出的一个决定，所以事件里必须带上原因：卡片会在收到这一帧后消失，
+   * 而「复核未通过」这四个字本身说明不了是哪条规则变了。
+   */
+  decision: z.enum(["once", "always", "deny", "revoked"]),
+  /** 复核没过的原因（只有 revoked 带），与库里 revoked_reason 同一句话 */
+  reason: z.string().max(200).optional(),
 });
 
 export const DomainEvent = z.discriminatedUnion("type", [

@@ -53,6 +53,14 @@ export interface JournalRow {
    * turn_plans 单独维护（journal 只描述挂起的这一只 Bot 的现场）。
    */
   participants: ParticipantSnapshot[] | null;
+  /**
+   * 这一轮的文件改动归到哪个 run（B0）。
+   *
+   * 续跑必须用同一个值：不存的话，重启后续跑的那次工具调用会落进另一个 run，
+   * 同一轮的文件改动被劈成两组，用户点一次「撤销这一轮」只回滚一半。
+   * 0028 之前的老断点没有这一列，读回 null，续跑时按新的一轮处理。
+   */
+  runId: string | null;
   createdAt: number;
 }
 
@@ -72,6 +80,8 @@ export interface JournalInput {
   requestedTools: readonly string[];
   authorName: string;
   participants: readonly ParticipantSnapshot[] | null;
+  /** 这一轮的 run_id（B0）。老调用方不传就是 null：断点仍能续跑，只是不接进文件历史 */
+  runId?: string | null;
 }
 
 interface RawJournal {
@@ -91,6 +101,7 @@ interface RawJournal {
   requested_tools: string;
   author_name: string;
   participants: string | null;
+  run_id: string | null;
   created_at: number;
 }
 
@@ -155,6 +166,7 @@ const toRow = (r: RawJournal): JournalRow => ({
     r.participants === null
       ? null
       : parseColumn(r.participants, z.array(ParticipantShape), r.id, "participants"),
+  runId: r.run_id ?? null,
   createdAt: r.created_at,
 });
 
@@ -165,8 +177,8 @@ export function createJournalRepo(db: Db) {
       db.prepare(
         `INSERT INTO turn_journal (id, session_id, agent_id, message_id, tool_part_id, approval_id, tool_call_id,
                                    tool_name, arguments, pending_calls, chat_messages, remaining_rounds,
-                                   user_text, requested_tools, author_name, participants, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                   user_text, requested_tools, author_name, participants, run_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         input.sessionId,
@@ -184,6 +196,7 @@ export function createJournalRepo(db: Db) {
         JSON.stringify(input.requestedTools),
         input.authorName,
         input.participants === null ? null : JSON.stringify(input.participants),
+        input.runId ?? null,
         Date.now(),
       );
       return this.get(id) as JournalRow;

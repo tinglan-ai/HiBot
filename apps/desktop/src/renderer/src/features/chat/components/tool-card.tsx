@@ -2,7 +2,9 @@ import { useState } from "react";
 // 值走 /pure 子路径：主入口带 zod，渲染器只要 import 一个值就会把 50KB 的 zod 拉进首屏
 import { toolActionLabel } from "@hibot/protocol/pure";
 import { type ToolCard, humanArgs } from "../../../state/chat.js";
+import { type HibotClient } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
+import { RunRevert } from "./run-revert.js";
 import {
   ToolCommandIcon,
   ToolReadIcon,
@@ -81,7 +83,17 @@ const FOLD_HEAD_LINES = 20;
  * 结果是什么（输出块，可复制）。参数默认折起来——它们是给"要核对"的人看的，
  * 不是给每个人每次都读一遍的。
  */
-export function ToolCardView({ card }: { card: ToolCard }): React.JSX.Element {
+export function ToolCardView({
+  card,
+  client,
+}: {
+  card: ToolCard;
+  /**
+   * 宿主客户端。只有它且这一轮确实有可撤销的改动时，卡片底部才出「撤销这一轮」——
+   * 不给 client 的调用方（单测静态渲染）就只是没有那颗按钮，别的什么都不变。
+   */
+  client?: HibotClient;
+}): React.JSX.Element {
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
   const [expanded, setExpanded] = useState(false);
   const kind = TOOL_KIND[card.toolName] ?? DEFAULT_KIND;
@@ -171,6 +183,13 @@ export function ToolCardView({ card }: { card: ToolCard }): React.JSX.Element {
             {shownOutput.join("\n")}
           </pre>
         </div>
+      )}
+      {/*
+        撤销入口挂在卡片里而不是消息上：用户看到的是"这一步改了文件"，撤销的念头也在这里。
+        revertable 由宿主查库得出（这一轮确实记过快照），界面不自己猜。
+      */}
+      {client === undefined || card.revertable !== true || card.runId === undefined ? null : (
+        <RunRevert client={client} runIds={[card.runId]} label="撤销这一轮" />
       )}
     </div>
   );

@@ -6,7 +6,13 @@ import { errorText } from "../../lib/error.js";
 import { formatLastActive } from "../../lib/time.js";
 import { keepFocusInside, useDialogFocus } from "../../hooks/use-dialog-focus.js";
 import { EmptyState, ErrorState, Skeleton } from "../../components/feedback.js";
-import { readMemory, readMemoryVersions, restoreMemory, saveMemory } from "./memory-api.js";
+import {
+  deleteMemoryEntry,
+  readMemory,
+  readMemoryVersions,
+  restoreMemory,
+  saveMemory,
+} from "./memory-api.js";
 import "./memory-panel.css";
 
 /** 三个页签。默认落在「记忆」：打开面板是想看它记住了什么，不是来改文件的 */
@@ -114,6 +120,12 @@ export function MemoryPanel({
     await loadVersions();
   };
 
+  const handleDelete = async (content: string): Promise<void> => {
+    setLoad({ kind: "ready", memory: await deleteMemoryEntry(origin, token, agentId, content) });
+    // 删一条也会先留快照：历史列表必须跟着变，否则"留了一份"只是嘴上说
+    await loadVersions();
+  };
+
   return (
     <MemoryPanelView
       agentName={agentName}
@@ -125,6 +137,7 @@ export function MemoryPanel({
       onRetryVersions={() => void loadVersions()}
       onSave={handleSave}
       onRestore={handleRestore}
+      onDeleteEntry={handleDelete}
       onClose={onClose}
     />
   );
@@ -143,6 +156,7 @@ export function MemoryPanelView({
   onRetryVersions,
   onSave,
   onRestore,
+  onDeleteEntry,
   onClose,
 }: {
   agentName: string;
@@ -154,6 +168,8 @@ export function MemoryPanelView({
   onRetryVersions: () => void;
   onSave: (markdown: string) => Promise<void>;
   onRestore: (stamp: string) => Promise<void>;
+  /** 删掉一条命中密钥判据的记忆：宿主只标不删，这一步必须由用户点 */
+  onDeleteEntry: (content: string) => Promise<void>;
   onClose: () => void;
 }): React.JSX.Element {
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
@@ -166,6 +182,9 @@ export function MemoryPanelView({
   const [restoring, setRestoring] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [copied, setCopied] = useState<CopyState>("idle");
+  /** 正在删的那一条的正文。null = 没有在删 */
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   // 相对时间按"打开这一刻"算一次：每条各取一个 Date.now() 会让同一屏里的时间基准不一致
   const now = Date.now();
   const memory = load.kind === "ready" ? load.memory : null;
@@ -185,6 +204,19 @@ export function MemoryPanelView({
     } catch (error) {
       // 草稿留在框里：存失败了还把用户改的东西擦掉，等于让他重敲一遍
       setSaveState({ kind: "error", detail: errorText(error) });
+    }
+  };
+
+  const remove = async (content: string): Promise<void> => {
+    setDeleting(content);
+    setDeleteError(null);
+    try {
+      await onDeleteEntry(content);
+    } catch (error) {
+      // 删失败要留在面板里说清楚：静默失败会让用户以为那条密钥已经不在了
+      setDeleteError(errorText(error));
+    } finally {
+      setDeleting(null);
     }
   };
 
@@ -261,6 +293,11 @@ export function MemoryPanelView({
                   {copied === "ok" ? "已复制" : copied === "bad" ? "复制失败" : "复制路径"}
                 </button>
               </div>
+              {deleteError === null ? null : (
+                <p className="settings__status settings__status--bad" role="alert" data-testid="memory-delete-error">
+                  没删掉：{deleteError}
+                </p>
+              )}
               {memory.entries.length === 0 ? (
                 <EmptyState
                   title="还没有记忆"
@@ -270,7 +307,13 @@ export function MemoryPanelView({
               ) : (
                 <ul className="panel__list">
                   {memory.entries.map((entry, index) => (
-                    <MemoryEntryRow entry={entry} now={now} key={`${entry.createdAt}:${index}`} />
+                    <MemoryEntryRow
+                      entry={entry}
+                      now={now}
+                      deleting={deleting === entry.content}
+                      onDelete={() => void remove(entry.content)}
+                      key={`${entry.createdAt}:${index}`}
+                    />
                   ))}
                 </ul>
               )}
@@ -430,10 +473,47 @@ function LoadFallback({
  * 冲突提示排在最前（紧跟正文）：它是这一行里唯一需要用户做决定的东西，
  * 挤到最后会被时间和分类挡在视线外。
  */
-function MemoryEntryRow({ entry, now }: { entry: MemoryEntry; now: number }): React.JSX.Element {
+function MemoryEntryRow({
+  entry,
+  now,
+  deleting,
+  onDelete,
+}: {
+  entry: MemoryEntry;
+  now: number;
+  deleting: boolean;
+  onDelete: () => void;
+}): React.JSX.Element {
   return (
-    <li className="memory-entry" data-testid="memory-entry">
+    <li
+      className={`memory-entry${entry.secret === true ? " memory-entry--secret" : ""}`}
+      data-testid="memory-entry"
+    >
       <span className="memory-entry__content">{entry.content}</span>
+      {/*
+        像密钥的条目：标红 + 给一个删除入口，**宿主不替用户删**。
+        这一条留在文件里就会被注入下一轮上下文，等于把密钥发给网关。
+      */}
+      {entry.secret === true ? (
+        <>
+          <span
+            className="memory-entry__secret"
+            data-testid="memory-entry-secret"
+            title="这条看起来是密钥。它会被带进下一轮对话，删掉更安全。"
+          >
+            疑似密钥
+          </span>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            data-testid="memory-delete-entry"
+            disabled={deleting}
+            onClick={onDelete}
+          >
+            {deleting ? "删除中…" : "删掉这条"}
+          </button>
+        </>
+      ) : null}
       {/* 标记是宿主解析时算出来的（§5.4）：两条都留着，等用户说哪条对 */}
       {entry.conflicting === true ? (
         <span

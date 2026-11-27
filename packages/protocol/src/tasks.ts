@@ -110,6 +110,11 @@ export const TaskStep = z.object({
   finishedAt: z.number().int(),
   /** 工具卡上那句结果摘要（「退出码 1」），悬停才看得到 */
   note: z.string().nullable(),
+  /**
+   * 这一步属于哪一轮（B0）。任务详情靠它反查"这条任务改过哪些文件"，
+   * 从而给「撤销这个任务的所有改动」。0028 之前的历史步骤为 null。
+   */
+  runId: z.string().nullable().optional(),
 });
 export type TaskStep = z.infer<typeof TaskStep>;
 

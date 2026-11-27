@@ -85,6 +85,27 @@ describe("remember 的回执", () => {
     expect(result.content).toContain("等 3 条");
   });
 
+  it("宿主判定像密钥时把原话交给模型，并说清「没记成」", async () => {
+    const result = await rememberTool.execute(
+      { content: "我的 key 是 sk-testkey0123456789abc" },
+      context(
+        fakeMemory({
+          append: () => ({
+            blocked: true,
+            reason: "这条像密钥（sk- 开头的 API Key），没记。",
+            total: 2,
+          }),
+        }),
+      ),
+    );
+    // reason 是宿主写的原话：模型照它才知道"该换个说法记"
+    expect(result.content).toContain("这条像密钥");
+    expect(result.content).toContain("没记成");
+    expect(result.content).toContain("2 条");
+    // 不许出现"记住了"：那会让模型以为已经记上，之后照着幻觉编一个 key 给用户
+    expect(result.content).not.toContain("记住了");
+  });
+
   it("宿主没提供记忆服务时明说，不假装写成功", async () => {
     await expect(rememberTool.execute({ content: "x" }, context(undefined))).rejects.toThrow("记忆服务");
   });

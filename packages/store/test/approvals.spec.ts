@@ -115,6 +115,45 @@ describe("resumeError（续跑失败）", () => {
   });
 });
 
+describe("revoke（复核未通过，批次 A2）", () => {
+  it("已批准的能改判成 revoked；revoked 是终态，再决定与超时清理都不动它", () => {
+    const { db, session, approvals } = setup();
+    const approved = addApproval(approvals, session.id);
+    approvals.decide(approved.id, "once");
+    const decidedAt = approvals.get(approved.id)?.decidedAt;
+
+    expect(approvals.revoke(approved.id, "这个目录不允许访问：D:\\work\\.git", 999)).toBe(true);
+    const row = approvals.get(approved.id);
+    expect(row?.status, "批准过但没执行，不能再写着 approved").toBe("revoked");
+    expect(row?.revokedReason).toContain(".git");
+    expect(row?.revokedAt).toBe(999);
+    expect(row?.decidedAt, "用户点批准的时间要留着，不被复核时刻覆盖").toBe(decidedAt);
+
+    // 终态：再决定只能拿回现状（路由层据此 409），超时清理也不许把它改成 expired
+    expect(approvals.decide(approved.id, "deny")?.status).toBe("revoked");
+    expect(approvals.expire(approved.id)).toBe(false);
+    expect(approvals.get(approved.id)?.status).toBe("revoked");
+    // 待办里没有它，历史里有——用户翻得到"我批过，但没执行"
+    expect(approvals.listPendingAll()).toEqual([]);
+    expect(approvals.listHistoryAll().map((a) => a.id)).toContain(approved.id);
+    db.close();
+  });
+
+  it("已经是拒绝/超时的不会被复核改判覆盖：别的结论不能被这次改判重新解释", () => {
+    const { db, session, approvals } = setup();
+    const denied = addApproval(approvals, session.id, { toolName: "fs.read" });
+    approvals.decide(denied.id, "deny");
+    const expired = addApproval(approvals, session.id, { toolName: "fs.write", ttlMs: -1 });
+    approvals.expireStale();
+
+    expect(approvals.revoke(denied.id, "复核没过")).toBe(false);
+    expect(approvals.revoke(expired.id, "复核没过")).toBe(false);
+    expect(approvals.get(denied.id)?.status).toBe("denied");
+    expect(approvals.get(expired.id)?.status).toBe("expired");
+    db.close();
+  });
+});
+
 describe("expire（中断回合）", () => {
   it("只把 pending 转成 expired，已决定的不会被改写", () => {
     const { db, session, approvals } = setup();

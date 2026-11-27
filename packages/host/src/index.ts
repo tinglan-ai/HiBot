@@ -6,6 +6,7 @@ import {
   createApprovalsRepo,
   createAuditRepo,
   createGrantsRepo,
+  createFileSnapshotsRepo,
   createGroupSummariesRepo,
   createJournalRepo,
   createMemoryService,
@@ -270,6 +271,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const tasks = createTaskRunsRepo(db);
   // 定时规则（PRD E7）：到点自己干活的那张表
   const rules = createRulesRepo(db);
+  // 文件快照（B0「撤销这一轮」）：一卷一卷地记下这一轮改了哪些文件，撤销按卷回放
+  const fileSnapshots = createFileSnapshotsRepo(db);
   const interrupted = tasks.interruptRunning();
   if (interrupted > 0) {
     /**
@@ -368,6 +371,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     groupSummaries,
     transfer,
     rules,
+    fileSnapshots,
     // 启动时就把定时器定到最近的一条：到点自己干活，不靠用户点任何东西
     onRuleScheduler: (scheduler) => {
       ruleScheduler = scheduler;

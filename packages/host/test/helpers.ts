@@ -5,6 +5,7 @@ import type { Db } from "@hibot/store";
 import {
   createAgentsRepo,
   createApprovalsRepo,
+  createFileSnapshotsRepo,
   createMemoryService,
   createAuditRepo,
   createGrantsRepo,
@@ -74,6 +75,7 @@ export function makeHost(options: HostOptions = {}) {
   const grants = createGrantsRepo(db);
   const audit = createAuditRepo(db);
   const personaVersions = createPersonaRepo(db);
+  const fileSnapshots = createFileSnapshotsRepo(db);
   const journal = createJournalRepo(db);
   const turnPlans = createTurnPlansRepo(db);
   const tasks = createTaskRunsRepo(db);
@@ -136,6 +138,7 @@ export function makeHost(options: HostOptions = {}) {
     tasks,
     usage,
     transfer,
+    fileSnapshots,
     ...(options.provider === null ? {} : { provider: options.provider ?? createMockProvider() }),
     defaultModel: "mock-model",
     dbVersion: schemaVersion(db),
@@ -161,6 +164,7 @@ export function makeHost(options: HostOptions = {}) {
     audit,
     personaVersions,
     journal,
+    fileSnapshots,
     turnPlans,
     tasks,
     usage,

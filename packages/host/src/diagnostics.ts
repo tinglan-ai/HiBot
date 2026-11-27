@@ -11,7 +11,15 @@
  */
 import { join } from "node:path";
 import type { HealthResponse } from "@hibot/protocol";
+import { scanSecrets, type SecretHit } from "./secret-scan.js";
 import type { ZipEntry } from "./zip.js";
+
+/**
+ * 密钥判据与扫描在 ./secret-scan.js：**诊断包与记忆共用同一份规则**
+ * （两处各写一套正则，迟早出现「诊断包能拦、记忆不拦」）。
+ * 这里转出去，是为了让已有调用方继续从诊断包模块拿。
+ */
+export { describeSecretHit, scanSecrets, type SecretHit } from "./secret-scan.js";
 
 /**
  * 带几份日志：当前文件 + 两份轮转。
@@ -65,35 +73,11 @@ export interface DiagnosticsDeps {
   dbStats(): DbStats | null;
 }
 
-/**
- * 密钥扫描的命中结果。
- *
- * **故意不含命中的那串字符**：错误信息会显示给用户、会进日志、会出现在截图里，
- * 把它带出来等于用一份"报错"泄漏一次密钥。只报规则名与位置，足够定位代码里的泄漏点。
- */
-export interface SecretHit {
-  rule: string;
-  file: string;
-  line: number;
-}
-
 export interface DiagnosticsBundle {
   entries: ZipEntry[];
   /** 命中疑似密钥时整包作废：entries 为空，导出中止 */
   blocked?: SecretHit;
 }
-
-/**
- * 三条密钥模式，与《06》§4.3 的第 3 步对齐。
- *
- * 阈值取得比"厂商真密钥"短一点也不行：短了会命中普通单词（误报会让用户永远导不出包），
- * 长了会漏掉截断的密钥。20 / 20 / 16 这三个数是设计文档定的，不在这里自己调。
- */
-const SECRET_RULES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
-  { name: "sk- 开头的 API Key", pattern: /sk-[A-Za-z0-9_-]{20,}/g },
-  { name: "Bearer 认证头", pattern: /Bearer\s+[A-Za-z0-9._-]{20,}/g },
-  { name: "api_key 赋值", pattern: /api[_-]?key["'\s:=]+[A-Za-z0-9_-]{16,}/gi },
-];
 
 /** 配置里这些键名的值换成 ***：名字比内容可信，字段名对上了就直接抹 */
 const SECRET_FIELD_RE = /^(?:api[_-]?key|apikey|token|secret|password|authorization)$/i;
@@ -106,7 +90,6 @@ const WIN_HOME_RE = /[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/gi;
 const POSIX_HOME_RE = /\/(?:Users|home)\/[^/\s"']+/g;
 
 const ENCODER = new TextEncoder();
-const DECODER = new TextDecoder();
 
 /**
  * 路径脱敏。
@@ -192,33 +175,6 @@ export function tailText(text: string, maxBytes: number): Uint8Array {
 
 function textEntry(name: string, text: string): ZipEntry {
   return { name, data: ENCODER.encode(text) };
-}
-
-/**
- * 扫描所有 entry，返回第一条命中。
- *
- * 只报第一条：反正整包都要作废，列出十条只会让人觉得"到处都漏了"。
- * 命中的内容一个字都不进返回值（见 SecretHit 的注释）。
- */
-export function scanSecrets(entries: readonly ZipEntry[]): SecretHit | null {
-  for (const entry of entries) {
-    const text = DECODER.decode(entry.data);
-    const lines = text.split("\n");
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index] ?? "";
-      for (const rule of SECRET_RULES) {
-        // 正则带 g，跨行复用必须把 lastIndex 归零，否则第二行开始会漏检
-        rule.pattern.lastIndex = 0;
-        if (rule.pattern.test(line)) return { rule: rule.name, file: entry.name, line: index + 1 };
-      }
-    }
-  }
-  return null;
-}
-
-/** 命中时给用户看的那句话：说清位置与规则，但**不含命中的内容本身** */
-export function describeSecretHit(hit: SecretHit): string {
-  return `诊断包里检测到疑似密钥（${hit.rule}，${hit.file} 第 ${hit.line} 行），已中止导出。这不是你的操作问题：请把这句话反馈给我们，代码里有一个该修的地方。`;
 }
 
 function readmeText(input: { version: string; now: number; entryNames: readonly string[] }): string {

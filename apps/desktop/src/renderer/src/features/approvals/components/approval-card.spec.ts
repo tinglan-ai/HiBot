@@ -80,6 +80,27 @@ describe("ApprovalCard", () => {
     expect(render({ ...base, status: "suspended" })).toContain("approval--suspended");
   });
 
+  it("revoked 的卡没有审批按钮：它已经是终态，再点只会 409", () => {
+    const html = render({ ...base, status: "revoked" });
+    expect(html).not.toContain('data-testid="approval-once"');
+    expect(html).not.toContain('data-testid="approval-deny"');
+    expect(html).not.toContain('data-testid="approval-always"');
+  });
+
+  it("后台回合快过期时提醒「今晚不处理它会失效」；交互回合与还早着的不打扰", () => {
+    const halfHourLeft = Date.now() + 30 * 60 * 1000;
+    const soon = render({ ...base, background: true, expiresAt: halfHourLeft });
+    expect(soon).toContain('data-testid="approval-expiring"');
+    expect(soon).toContain("今晚不处理它会失效");
+
+    // 交互回合的 1 小时本来就在眼前，再提醒就是噪声
+    expect(render({ ...base, background: false, expiresAt: halfHourLeft })).not.toContain("今晚不处理它会失效");
+    // 后台回合但还剩 11 小时：还没到该催的时候
+    expect(render({ ...base, background: true, expiresAt: Date.now() + 11 * 60 * 60 * 1000 })).not.toContain(
+      "今晚不处理它会失效",
+    );
+  });
+
   it("按钮分三档：主操作实心、记住描边、拒绝是文字危险按钮", () => {
     const html = render({ ...base, highRisk: false, grantScope: "exact_args" });
     expect(html).toContain('class="btn btn--text btn--danger" data-testid="approval-deny"');

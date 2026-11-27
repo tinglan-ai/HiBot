@@ -6,14 +6,16 @@ import {
   SaveMemoryInput,
   makeProblem,
   type MemoryCategory,
+  type MemoryEntry,
 } from "@hibot/protocol";
 import type { MemoryService } from "@hibot/store";
 import type { AgentsRepo, MemoryHandle } from "./ports.js";
+import { scanText } from "./secret-scan.js";
 
 /**
  * 长期记忆的 HTTP 面（《10-架构/03》§5）。
  *
- * 四条都挂在 `/v1/agents/:id/memory` 下面。**必须注册在鉴权中间件之后**——
+ * 五条都挂在 `/v1/agents/:id/memory` 下面。**必须注册在鉴权中间件之后**——
  * 记忆文件里有用户的私人事实（客户名字、项目约定、他纠正过你什么），
  * 而宿主只监听 127.0.0.1 不构成防护：同机任何程序都能读走。
  * 这条教训在群聊摘要那里已经吃过一次（无令牌拿到 200）。
@@ -25,10 +27,39 @@ const API_PREFIX = "/v1";
 const notFound = (id: string): ReturnType<typeof makeProblem> =>
   makeProblem("NOT_FOUND", { detail: `找不到这个 Bot：${id}` });
 
+/**
+ * 把「像密钥」的条目标出来（A1 的存量清理）。
+ *
+ * **只标、不删**：记忆是用户的数据，删不删由他在面板上决定。
+ * 与 conflicting 同一套做法——读取时现算、不落盘：用户手动删掉那一行之后，
+ * 下次打开面板自然就不红了，文件里也不会多出我们自己的语法。
+ *
+ * 也**故意不做"启动后空闲扫一遍"**：那要么缓存一份会过期的扫描结果，要么让
+ * "面板标不标红"取决于宿主启动之后有没有跑到那一步。扫一次内存里的几十条记忆
+ * 是微秒级的事，每次读的时候现算最省事，也永远不会和文件正文对不上。
+ */
+function markSecrets(entries: MemoryEntry[]): MemoryEntry[] {
+  return entries.map((entry) => (scanText(entry.content) === null ? entry : { ...entry, secret: true }));
+}
+
 /** 把一个 Bot 的记忆绑成工具看得到的形状（工具不知道自己是"谁的记忆"）。 */
 export function bindMemory(memory: MemoryService, agentId: string): MemoryHandle {
   return {
     append(input) {
+      /**
+       * 先过密钥判据，再碰文件。
+       *
+       * 用户随口一句「我的 key 是 sk-…」，写进 memory.md 之后就会被注入下一轮上下文——
+       * 那等于把密钥发给网关。判据与诊断包共用 secret-scan，不各写一套。
+       */
+      const hit = scanText(input.content);
+      if (hit !== null) {
+        return {
+          blocked: true,
+          reason: `这条像密钥（${hit.rule}），没记。要记的话别把完整密钥写进记忆，写成「某个服务的 Key 存在密码库里」这种不带密钥的说法就行。`,
+          total: memory.read(agentId).entries.length,
+        };
+      }
       const result = memory.append(agentId, input);
       return {
         deduped: result.deduped,
@@ -59,24 +90,27 @@ export function createMemoryRoutes(input: { memory: MemoryService; agents: Agent
 
   const agentExists = (id: string): boolean => agents.getAny(id) !== null;
 
-  const snapshot = (agentId: string): ReturnType<MemoryService["read"]> & { historyCount: number } => {
+  /**
+   * 读一次记忆并转成对外形状。
+   *
+   * 冲突标记与密钥标记都在这里现算（不落盘）：读的那一刻的正文说了算，
+   * 用户手改了文件，标记下次读就跟着变。
+   */
+  const snapshot = (agentId: string): AgentMemory => {
     const store = memory.read(agentId);
-    return { ...store, historyCount: memory.versions(agentId).length };
+    return AgentMemory.parse({
+      agentId,
+      path: store.path,
+      markdown: store.markdown,
+      entries: markSecrets(store.entries),
+      historyCount: memory.versions(agentId).length,
+    });
   };
 
   app.get(`${API_PREFIX}/agents/:id/memory`, (c) => {
     const id = c.req.param("id");
     if (!agentExists(id)) return c.json(notFound(id), 404);
-    const store = snapshot(id);
-    return c.json(
-      AgentMemory.parse({
-        agentId: id,
-        path: store.path,
-        markdown: store.markdown,
-        entries: store.entries,
-        historyCount: store.historyCount,
-      }),
-    );
+    return c.json(snapshot(id));
   });
 
   app.put(`${API_PREFIX}/agents/:id/memory`, async (c) => {
@@ -87,16 +121,7 @@ export function createMemoryRoutes(input: { memory: MemoryService; agents: Agent
       return c.json(makeProblem("VALIDATION_FAILED", { detail: "记忆内容格式不对" }), 400);
     }
     memory.writeMarkdown(id, parsed.data.markdown);
-    const store = snapshot(id);
-    return c.json(
-      AgentMemory.parse({
-        agentId: id,
-        path: store.path,
-        markdown: store.markdown,
-        entries: store.entries,
-        historyCount: store.historyCount,
-      }),
-    );
+    return c.json(snapshot(id));
   });
 
   app.get(`${API_PREFIX}/agents/:id/memory/versions`, (c) => {
@@ -123,16 +148,27 @@ export function createMemoryRoutes(input: { memory: MemoryService; agents: Agent
         404,
       );
     }
-    const store = snapshot(id);
-    return c.json(
-      AgentMemory.parse({
-        agentId: id,
-        path: store.path,
-        markdown: store.markdown,
-        entries: store.entries,
-        historyCount: store.historyCount,
-      }),
-    );
+    return c.json(snapshot(id));
+  });
+
+  /**
+   * 删一条记忆（按正文精确匹配）。
+   *
+   * 面板里「疑似密钥」旁边的删除入口走这里：宿主自己不替用户删数据，
+   * 但用户点了就该真的删掉——store 只删那一行，文件里别的分组标题与备注不动。
+   */
+  app.delete(`${API_PREFIX}/agents/:id/memory/entry`, (c) => {
+    const id = c.req.param("id");
+    if (!agentExists(id)) return c.json(notFound(id), 404);
+    const content = c.req.query("content") ?? "";
+    if (content.trim() === "") {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "要说清删哪一条。" }), 400);
+    }
+    if (!memory.remove(id, content).removed) {
+      // 已经删掉了 / 正文对不上：都不该当成"删成功"，否则面板会以为那条没了
+      return c.json(makeProblem("NOT_FOUND", { detail: "没找到完全一致的那条记忆，可能已经删掉了。" }), 404);
+    }
+    return c.json(snapshot(id));
   });
 
   return app;

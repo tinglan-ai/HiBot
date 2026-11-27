@@ -135,7 +135,8 @@ const CHECKS: Readonly<Record<string, Check>> = {
   "approval.resolved": (e) =>
     isText(e.sessionId) &&
     isText(e.approvalId) &&
-    (e.decision === "once" || e.decision === "always" || e.decision === "deny"),
+    // revoked：复核没过、操作没执行。少这一个值，那一帧会被整条丢掉——卡片永远留在界面上
+    (e.decision === "once" || e.decision === "always" || e.decision === "deny" || e.decision === "revoked"),
   "agent.typing": (e) => isText(e.sessionId) && isText(e.agentId) && isFlag(e.active),
   "health.warning": (e) => isText(e.code) && isText(e.message),
   error: (e) => isText(e.code) && isText(e.message) && isFlag(e.retryable),

@@ -228,7 +228,9 @@ test("截图（窄窗）：对话区的工具卡与审批卡 @shot", async () =>
             "px，卡片头部与按钮无法同屏",
         });
       }
-      await expectInViewport(win, "[data-testid=approval-target]", "审批卡目标路径");
+      // 目标路径是允许省略号的（overflow:hidden + ellipsis，全文靠复制按钮与 title 拿回）：
+      // 对它用 expectInViewport 等于要求长绝对路径必须完整显示，那和「换个长一点的临时目录就红」没区别。
+      await expectOnScreen(win, "[data-testid=approval-target]", "审批卡目标路径");
       // 工具卡与状态胶囊也要在视口里
       await win.locator("[data-testid=tool-card]").scrollIntoViewIfNeeded().catch(() => undefined);
       await expectInViewport(win, "[data-testid=tool-card]", "工具卡");

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describeToolCall } from "@hibot/protocol";
@@ -578,6 +578,112 @@ describe("记住的授权", () => {
       body: JSON.stringify({ decision: "deny" }),
     });
     await third;
+    db.close();
+  });
+});
+
+describe("复核未通过（批次 A2）", () => {
+  it("批准后文件被换掉：审批改判成 revoked，历史不再写「已批准」", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-recheck", "delete_path", { path: "keep.txt", recursive: true }),
+      textEvents("好，我不删了"),
+    ]);
+    const { app, bus, approvals, audit, db, workspaceRoot } = makeHost({ provider });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+    // 工作区里先放一个普通目录：删它只弹审批（递归删除永远要问）
+    const target = join(workspaceRoot, "keep.txt");
+    mkdirSync(target, { recursive: true });
+    mkdirSync(join(workspaceRoot, ".git"), { recursive: true });
+
+    const sessionId = await createSession(app);
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "删掉 keep.txt", clientMessageId: "recheck-1" }),
+    });
+    const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+    const approvalId = approvalIdOf(all);
+
+    /*
+     * 用户看着卡片的这段时间里，目标被换成了指向 .git 的联接——
+     * 这正是红线 8 要防的那件事（批准的是几分钟前的世界）。
+     */
+    rmSync(target, { recursive: true, force: true });
+    symlinkSync(join(workspaceRoot, ".git"), target, "junction");
+
+    const decided = await app.request(`/v1/approvals/${approvalId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "once" }),
+    });
+    expect(decided.status).toBe(200);
+    await pending;
+
+    // 库里必须改判：批准过但一次都没执行，不能停在 approved
+    const row = approvals.get(approvalId);
+    expect(row?.status, "复核没过就是 revoked，不是 approved").toBe("revoked");
+    // 原因用的是用户看见的那个路径（keep.txt），判定命中的是它解析后的 .git——两件事都要对得上
+    expect(row?.revokedReason, "改判的原因要落库，历史里才显示得出为什么").toContain("不允许访问");
+    expect(row?.decidedAt, "用户点批准的时间要留着").not.toBeNull();
+
+    // 审计写的是复核失败，不是"系统放行"
+    const auditRow = audit.listBySession(sessionId)[0];
+    expect(auditRow?.ruleId).toBe("recheck.failed");
+    expect(auditRow?.outcome).toBe("denied");
+
+    // 事件也如实说：decision 是 revoked，并带上原因
+    expect(events.join("")).toContain('"decision":"revoked"');
+    expect(events.join("")).toContain('"reason":"这个目录不允许访问');
+
+    // 历史接口里那条的结论就是 revoked（界面据此写「已批准 · 复核未通过」）
+    const history = (await (await app.request("/v1/approvals/history", { headers: auth })).json()) as {
+      approvals: Array<{ id: string; status: string; revokedReason?: string | null }>;
+    };
+    const stored = history.approvals.find((item) => item.id === approvalId);
+    expect(stored?.status).toBe("revoked");
+    expect(stored?.revokedReason).toContain("不允许访问");
+
+    // 终态不许再改：approval 已批准但没执行，再点批准只能是 409
+    const again = await app.request(`/v1/approvals/${approvalId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "once" }),
+    });
+    expect(again.status, "revoked 是终态，再决定必须被拒").toBe(409);
+    expect(approvals.get(approvalId)?.status).toBe("revoked");
+    db.close();
+  });
+
+  it("交互回合的审批等 1 小时（批次 A4）", async () => {
+    const provider = scriptedProvider([
+      toolCallEvents("call-ttl", "delete_path", { path: "keep.txt", recursive: true }),
+      textEvents("好"),
+    ]);
+    const { app, bus, approvals, db } = makeHost({ provider });
+    const events: string[] = [];
+    bus.subscribe({ write: (c) => events.push(c), close: () => {} });
+
+    const sessionId = await createSession(app);
+    const pending = app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "删掉 keep.txt", clientMessageId: "ttl-1" }),
+    });
+    const all = await waitForEvent(events, (s) => s.includes("event: approval.requested"));
+    const approvalId = approvalIdOf(all);
+
+    const row = approvals.get(approvalId);
+    expect(row?.background, "用户在电脑前发的消息：不是后台回合").toBe(false);
+    expect((row?.expiresAt ?? 0) - (row?.createdAt ?? 0)).toBe(60 * 60 * 1000);
+
+    await app.request(`/v1/approvals/${approvalId}/decide`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ decision: "deny" }),
+    });
+    await pending;
     db.close();
   });
 });

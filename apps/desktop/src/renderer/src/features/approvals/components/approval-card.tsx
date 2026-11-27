@@ -1,6 +1,15 @@
 import { useState } from "react";
 import { type ApprovalView } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
+import { formatGrantExpiry } from "../../../lib/time.js";
+
+/**
+ * 「今晚不处理它会失效」从剩余多久开始说。
+ *
+ * 后台回合的审批能等 12 小时（计划 A4），而快到点的那一刻恰恰最容易被错过：
+ * 卡片上只写一个过期时间点，凌晨扫一眼的人不会去心算还剩多久。
+ */
+const EXPIRING_SOON_MS = 60 * 60 * 1000;
 
 /**
  * 卡片能拿到的审批单：宿主 DTO 一直带发起人（ApprovalSummary.agentName），
@@ -54,6 +63,14 @@ export function ApprovalCard({
   // 点了只会 409。这不是"按钮区变了"，是它本来就不该有按钮。
   const decidable =
     approval.status === undefined || approval.status === "pending" || approval.status === "suspended";
+  /**
+   * 快过期的提醒只给后台回合的审批。
+   *
+   * 交互回合的 1 小时本来就在眼前，到点自然会转成「已超时」；只有"夜里跑起来、
+   * 早上才有人看"的那些才需要被提前喊一声。旧宿主不带 background，按交互回合算。
+   */
+  const leftMs = approval.expiresAt - Date.now();
+  const expiringSoon = approval.background === true && leftMs > 0 && leftMs < EXPIRING_SOON_MS;
 
   return (
     <div
@@ -89,6 +106,11 @@ export function ApprovalCard({
       ) : null}
       <div className="approval__desc">{approval.description}</div>
       <div className="approval__reason">{approval.reason}</div>
+      {expiringSoon ? (
+        <div className="approval__expiring" role="status" data-testid={`${testIdPrefix}-expiring`}>
+          今晚不处理它会失效（{formatGrantExpiry(approval.expiresAt, Date.now())}）
+        </div>
+      ) : null}
       <ApprovalFacts approval={approval} testIdPrefix={testIdPrefix} />
       {approval.resumeError ? (
         <div className="approval__resume-error" data-testid={`${testIdPrefix}-resume-error`}>

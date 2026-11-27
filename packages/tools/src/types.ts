@@ -152,22 +152,39 @@ export type MemoryCategoryName = "fact" | "preference" | "project" | "lesson" | 
 
 export interface MemoryHandle {
   /**
-   * 记一条。内容完全一样时 deduped: true，不重复写。
+   * 记一条。
    *
-   * `conflictsWith` 是"像但不等"的已有条目（《10-架构/03》§5.4）：这些不会被删、
-   * 也不会阻止写入，但要回给模型——它才知道"我之前记过一条差不多的"，而不是
-   * 以为这是个全新的事实。
+   * 两种"没写"与两种"写了"都在返回值里说清楚，**是一个可辨识联合**：
+   * 不先判 `blocked` 就取 `deduped`，TypeScript 会直接拦下来——这条闸不能靠自觉。
+   *
+   * - `blocked: true` → **一个字都没写**：内容像密钥（判据见宿主的 secret-scan）。
+   *   `reason` 是给模型看的原话，工具层必须原样转达，并让模型知道这次没记成；
+   * - 内容完全一样 → `deduped: true`，不重复写；
+   * - `conflictsWith` → "像但不等"的已有条目（《10-架构/03》§5.4）：照写，只把相似的旧条目报回去。
    */
-  append(input: { content: string; category?: MemoryCategoryName; pinned?: boolean }): {
-    deduped: boolean;
-    total: number;
-    conflictsWith?: readonly string[];
-  };
+  append(input: { content: string; category?: MemoryCategoryName; pinned?: boolean }):
+    | { blocked: true; reason: string; total: number }
+    | { blocked?: false; deduped: boolean; total: number; conflictsWith?: readonly string[] };
   /** 删一条（按内容精确匹配） */
   remove(content: string): { removed: boolean; total: number };
   count(): number;
   /** 全部条目（灌给模型看） */
   list(): Array<{ content: string; category: MemoryCategoryName; pinned: boolean; updatedAt: number }>;
+}
+
+/**
+ * 「这一轮改了什么」的快照入口（B0 文件历史）。
+ *
+ * 由宿主注入并已绑好存储与工作区：工具不知道备份存在哪个目录、也不知道撤销怎么回放，
+ * 它只需要在动手之前叫一声。返回的那句话会被原样贴进工具结果——备份失败、
+ * 或者"这类文件根本备份不了"，必须让模型看见；否则用户会以为改错了还能撤销。
+ *
+ * 没有它、或没有 runId 时，写工具退回按时间戳的旧备份：老调用方不能因为
+ * "不在某一轮里"就失去备份。
+ */
+export interface FileSnapshots {
+  /** 改之前调一次。同一轮同一文件重复调只记第一次。note 为空串表示没什么要说的 */
+  track(absPath: string, runId: string): { note: string };
 }
 
 /** 生图尺寸档。像素值由宿主换算（它才知道网关要什么格式） */
@@ -208,6 +225,15 @@ export interface ToolContext {
   jobs?: JobService;
   /** 这个 Bot 的记忆。没有它时记忆类工具直接报"宿主没提供"，不假装写成功 */
   memory?: MemoryHandle;
+  /**
+   * 这一轮的标识（B0）。没有它 = 不在某一轮里（老调用方、单测），写工具退回旧备份。
+   *
+   * 与 fileSnapshots 同时给、缺一不可：只有 runId 却没有快照入口，说明宿主接线漏了，
+   * 这时照样走旧备份比"悄悄不备"安全。
+   */
+  runId?: string;
+  /** 这一轮的文件快照入口（B0），与 runId 配套 */
+  fileSnapshots?: FileSnapshots;
   /** 生图。没有它时生图工具直接报"宿主没提供"，不假装画了一张 */
   images?: ImageGenerator;
 }

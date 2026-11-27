@@ -47,6 +47,7 @@ import type {
   SessionRow,
   TaskRunRow,
   MemoryService,
+  FileSnapshotsRepo,
 } from "@hibot/store";
 import { newId } from "@hibot/store";
 import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
@@ -89,6 +90,8 @@ import {
 } from "./usage.js";
 import { GROUP_REPLY_CONCURRENCY, createRecovery, runInPool } from "./recovery.js";
 import { createMemoryRoutes, bindMemory } from "./memory-routes.js";
+import { createFileHistory } from "./file-history.js";
+import { createRunRoutes } from "./routes/runs.js";
 import type { RuleScheduler } from "./rules.js";
 import { isModelAllowed, readPolicy, stricterTier, tighterBudget } from "./policy.js";
 import type {
@@ -210,6 +213,13 @@ export interface BuildAppOptions {
    * 为了它们都得造一个库不值得；而"没挂载"比"挂了一个永远空着的列表"更容易发现缺线。
    */
   rules?: RulesRepo;
+  /**
+   * 文件快照（B0「撤销这一轮」）。
+   *
+   * 必填而不是可选：漏传的后果是"撤销"整块静默消失（没有记录 → 界面不给按钮），
+   * 而用户只会觉得这个功能没做。必填至少让接线错误在类型检查这一关炸出来。
+   */
+  fileSnapshots: FileSnapshotsRepo;
   /**
    * 调度器建好之后交出去。start()/stop() 必须由宿主的生命周期管：
    * 关窗后还留着定时器，到点会往一个已经关闭的库里写一行，日志里只会是一串异常。
@@ -608,6 +618,15 @@ export function buildApp(options: BuildAppOptions): Hono {
   const memoryService = options.memory ?? null;
 
   /**
+   * 文件历史引擎（B0）。
+   *
+   * 整个宿主一份：它只吃仓储，工作区根按调用传入（一个宿主一个工作区，但引擎不假设
+   * 这件事，测试才好用两个临时目录验越界）。回合与撤销接口共用它，两条路的判定
+   * 才不会各写一套。
+   */
+  const fileHistory = createFileHistory({ repo: options.fileSnapshots });
+
+  /**
    * 公司策略：**现读**。
    *
    * 唯一要求是"策略变更 1 分钟内生效"，现读天然满足；文件只有几百字节，OS 缓存兜底。
@@ -778,6 +797,8 @@ export function buildApp(options: BuildAppOptions): Hono {
   if (memoryService !== null) {
     app.route("/", createMemoryRoutes({ memory: memoryService, agents }));
   }
+  // 撤销这一轮（B0）：读清单 + 回放。挂在鉴权之后，和其余路由一样
+  app.route("/", createRunRoutes({ fileHistory, workspaceRoot: options.workspaceRoot }));
   /**
    * 公司策略（M4）：界面要能显示"哪些设置被管理员锁了"。
    *
@@ -940,6 +961,8 @@ export function buildApp(options: BuildAppOptions): Hono {
         : {
             memory: (agentId: string | null) => (agentId === null ? null : bindMemory(memoryService, agentId)),
           }),
+      // 文件历史（B0）：一轮改了哪些文件，以及能不能撤销。四条回合路径共用这一份
+      fileHistory,
     };
   }
 
@@ -1028,6 +1051,13 @@ export function buildApp(options: BuildAppOptions): Hono {
      * 不落计划的话，剩下的参与者永远轮不到，用户只看到半场回复。
      */
     userMessageId?: string;
+    /**
+     * 这一轮是不是后台发起的（定时规则到点）。
+     *
+     * 只影响审批等多久：后台 12 小时、交互 1 小时（计划 A4）。不传按交互算——
+     * 猜错的代价是"等待时间变短"，而人不在电脑前正是现在的毛病。
+     */
+    background?: boolean;
   }): Promise<string[]> {
     /**
      * 一次 runReplies 调用 = 一个 attempt。
@@ -1084,6 +1114,10 @@ export function buildApp(options: BuildAppOptions): Hono {
         systemPrompt: `${systemPromptFor(agent)}${groupNote(replyInput.mentionNote ?? "")}`,
         ...(replyInput.historyUpToSeq !== undefined ? { historyUpToSeq: replyInput.historyUpToSeq } : {}),
         ...(replyInput.delegation === undefined ? {} : { delegation: replyInput.delegation }),
+        background: input.background === true,
+        // 这一轮的文件改动归到这个 attempt 名下：界面拿工具卡上的 runId 找它撤销。
+        // 用户点重试会重新进 runReplies，拿到新 attempt——旧那一轮的改动仍然单独可撤。
+        runId: attemptId,
         signal,
       });
       /**
@@ -1715,6 +1749,13 @@ export function buildApp(options: BuildAppOptions): Hono {
    *
    * 默认 Bot 拒绝：ensureDefault() 在每次启动时都会把它恢复回来——
    * "删了又自己回来"比"不让删"更让人困惑。想换掉它，改名字和人格即可。
+   *
+   * **为什么这里不动 grants**：授权是「用户批准了这个工具配这组参数」
+   * （fingerprint 只吃 toolName + 规范化后的参数，见 @hibot/tools 的 fingerprint.ts），
+   * 与哪只 Bot 无关，也不存在「属于这只 Bot 的授权」这个集合，所以无从删起。
+   * 要按 Bot 撤销，得先给 grants 加归属字段——那是改授权语义（用户的许可是针对动作，
+   * 不是某只 Bot 的财产），不在这条里做。归档真正要收口的是「它的会话还能不能被读」，
+   * 见 GET /v1/sessions/:id/messages 里的 AGENT_ARCHIVED。
    */
   app.delete(`${API_PREFIX}/agents/:id`, (c) => {
     const id = c.req.param("id");
@@ -2038,6 +2079,20 @@ export function buildApp(options: BuildAppOptions): Hono {
     const id = c.req.param("id");
     if (!findLiveSession(id)) {
       return c.json(makeProblem("NOT_FOUND", { detail: "会话不存在。" }), 404);
+    }
+    /**
+     * 归档的 Bot 名下没有"能直接读的历史"（A3）。
+     *
+     * 判据是「这个会话里还有没有一个没归档的参与者」，不是「主 Bot 归档了没有」：
+     * 群聊里归档其中一只，别的参与者还在，那段历史仍然是他们的对话，不该被连坐锁死。
+     * 一个都不剩时才 403——恢复之后同一个请求立刻恢复 200，所以这里不能靠删数据，
+     * 也不给"绕过参数"：需要看历史就先恢复（授权同理，恢复 Bot 不等于恢复权限）。
+     */
+    if (liveResponders(id).length === 0) {
+      return c.json(
+        makeProblem("AGENT_ARCHIVED", { detail: "这个会话里的同事都已归档。先恢复它们，再读这段对话。" }),
+        403,
+      );
     }
 
     const rawBefore = c.req.query("before");

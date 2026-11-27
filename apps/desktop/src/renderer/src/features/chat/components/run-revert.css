@@ -1,0 +1,104 @@
+/* run-revert.css —— 「撤销这一轮」那一块（B0 文件历史）
+ *
+ * 它出现在两个地方：会话里的工具卡下面、任务详情的展开区。两处的容器宽度差很多，
+ * 所以这里的样式只管"内容怎么排"，宽度交给父容器（不写死 max-width）。
+ * 颜色一律走 token：这里是警示性动作，但不是错误——红底留给真正的失败。 */
+
+.run-revert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+/* 确认块要占满一行：文件清单一旦挤成半行，路径就只剩省略号 */
+.run-revert--confirm,
+.run-revert--done {
+  display: block;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-raised);
+}
+
+.run-revert__note {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+/* 文件清单：最多十几个，逐个列出来比"共 N 个"有用——用户要认出哪个是自己的文件 */
+.run-revert__files {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.run-revert__file {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+/* 动作词固定在左边一列：一列"恢复/删除/撤不回来"扫下来就知道会动什么 */
+.run-revert__action {
+  flex: 0 0 auto;
+  min-width: 4.5em;
+  color: var(--color-text-tertiary);
+  font-weight: 600;
+}
+
+.run-revert__file--restore .run-revert__action {
+  color: var(--color-ok-fg);
+}
+
+.run-revert__file--delete .run-revert__action {
+  color: var(--color-warn-fg);
+}
+
+/* 撤不回来的那两个：红字但不上红底，这里是"提醒"不是"报错" */
+.run-revert__file--skip .run-revert__action {
+  color: var(--color-bad-fg);
+}
+
+.run-revert__path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-revert__reason {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+}
+
+.run-revert__warn {
+  margin: 0 0 var(--space-2);
+  color: var(--color-warn-fg);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+.run-revert__error {
+  color: var(--color-bad-fg);
+  font-size: var(--text-xs);
+}
+
+.run-revert__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}

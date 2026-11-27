@@ -41,6 +41,7 @@ function render(load: MemoryLoad): string {
       onRetryVersions: noop,
       onSave: async () => undefined,
       onRestore: async () => undefined,
+      onDeleteEntry: async () => undefined,
       onClose: noop,
     }),
   );
@@ -137,6 +138,23 @@ describe("MemoryPanelView 的四种状态", () => {
     expect(count(html, "memory-entry")).toBe(3);
     expect(count(html, "memory-entry-conflict")).toBe(2);
     expect(html).toContain("可能和另一条冲突");
+  });
+
+  it("疑似密钥的那条标红并给删除入口，其它条不标（宿主只标不删）", () => {
+    const html = render({
+      kind: "ready",
+      memory: memoryOf([
+        entry("网关的 key 是 sk-1234567890123456789012", { secret: true }),
+        entry("我用 Windows"),
+      ]),
+    });
+    expect(count(html, "memory-entry")).toBe(2);
+    expect(count(html, "memory-entry-secret")).toBe(1);
+    expect(count(html, "memory-delete-entry")).toBe(1);
+    // 红底只落在命中那一行
+    expect((html.match(/memory-entry--secret/g) ?? []).length).toBe(1);
+    expect(html).toContain("疑似密钥");
+    expect(html).toContain("删掉这条");
   });
 
   it("没有冲突标记时一个胶囊都不画：别把好好的记忆标得满屏黄", () => {

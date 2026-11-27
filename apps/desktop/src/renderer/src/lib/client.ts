@@ -35,6 +35,8 @@ import type {
   SaveProviderInput,
   SearchHit,
   SessionSummary,
+  RunPreview,
+  RunRevertResult,
   TaskOutput,
   TaskSteps,
   TaskSummary,
@@ -142,6 +144,10 @@ export interface HibotClient {
   getTaskSteps(taskId: string): Promise<TaskSteps>;
   /** 停止任务。幂等：已结束或找不到对应进程返回 false */
   stopTask(taskId: string): Promise<boolean>;
+  /** 撤销前的清单（B0）：一次请求拿到"会动哪些文件" */
+  previewRun(runId: string): Promise<RunPreview>;
+  /** 撤销一轮；返回三块结果与一个 undoRunId（撤销本身可撤销） */
+  revertRun(runId: string): Promise<RunRevertResult>;
   /**
    * 续跑一条被宿主重启打断的任务（M3 断点续跑）。
    *
@@ -344,9 +350,21 @@ export interface ApprovalView {
   grantScope: "exact_args" | "command_text" | "path" | "host" | null;
   expiresAt: number;
   /** 待办列表里才有：suspended 的卡要标"已挂起" */
-  status?: "pending" | "suspended" | "approved_once" | "approved_always" | "denied" | "expired" | undefined;
+  status?:
+    | "pending"
+    | "suspended"
+    | "approved_once"
+    | "approved_always"
+    | "denied"
+    | "expired"
+    | "revoked"
+    | undefined;
   /** 上次续跑失败的原因（恢复不了的断点） */
   resumeError?: string | null | undefined;
+  /** 复核没过的原因：只有 revoked 带，历史里要写出来（批次 A2） */
+  revokedReason?: string | null | undefined;
+  /** 后台回合的审批（定时规则、重启后补跑）：等 12 小时，临近过期要提醒（批次 A4） */
+  background?: boolean | undefined;
 }
 
 export interface MessageView {
@@ -623,6 +641,21 @@ export function createClient(origin: string, token: string): HibotClient {
         method: "POST",
       });
       return body.stopped;
+    },
+
+    /** 撤销前的清单（B0）：会恢复哪些、会删哪些、哪几个撤不回来 */
+    async previewRun(runId) {
+      return await json<RunPreview>(`/v1/runs/${encodeURIComponent(runId)}`);
+    },
+
+    /**
+     * 撤销一轮。
+     *
+     * 返回值里的 undoRunId 是"撤销这次撤销"的入口——撤销前宿主先把当前内容记了下来，
+     * 所以误点一次也回得去。
+     */
+    async revertRun(runId) {
+      return await json<RunRevertResult>(`/v1/runs/${encodeURIComponent(runId)}/revert`, { method: "POST" });
     },
 
     async resumeTask(taskId, options) {

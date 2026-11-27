@@ -2981,6 +2981,8 @@ export function App(): React.JSX.Element {
                         setSize={state.messages.length}
                         // 前一条：紧排/松排与日期分隔都靠它判断，行内排版不必再回头查列表
                         prev={state.messages[virtual.range.start + index - 1] ?? null}
+                        // 工具卡上的「撤销这一轮」要用它（B0 文件历史）
+                        client={client}
                       />
                     ))}
                     <li

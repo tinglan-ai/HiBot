@@ -34,8 +34,13 @@ const GRANT_SCOPE_LABEL: Record<GrantSummary["grantScope"], string> = {
 /** 两个页签。待处理是"现在有几件事等我"，已处理是"过去它想干什么、我怎么答的" */
 type ApprovalTab = "pending" | "history";
 
-/** 「结论」筛选：批准把 once/always 合并成一档——用户此刻问的是"我同意了没有" */
-type DecisionFilter = "all" | "approved" | "denied" | "expired";
+/**
+ * 「结论」筛选：批准把 once/always 合并成一档——用户此刻问的是"我同意了没有"。
+ *
+ * revoked 必须单独一档：它既不是"我同意了"（操作没执行），也不是拒绝。
+ * 混进「批准」里，用户筛"批过什么"时会看到一堆其实没发生的事。
+ */
+type DecisionFilter = "all" | "approved" | "denied" | "expired" | "revoked";
 
 /** 「时间」筛选：只有三档。再细下去是"日期选择器"，那不是这块面板要解决的问题 */
 type TimeFilter = "all" | "today" | "week";
@@ -394,6 +399,7 @@ export function ApprovalsPanel({
                       <option value="approved">批准</option>
                       <option value="denied">拒绝</option>
                       <option value="expired">超时</option>
+                      <option value="revoked">复核未通过</option>
                     </select>
                   </label>
                   <label className="approvals-filters__field">
@@ -526,6 +532,15 @@ function ApprovalHistoryItem({
       <div className="history__desc">{item.description}</div>
       <div className="history__reason">{item.reason}</div>
       <ApprovalFacts approval={item} testIdPrefix="history" />
+      {/*
+        复核没过的原因。徽标已经写了「已批准 · 复核未通过」，这里补"为什么"——
+        只给结论等于让用户自己去猜是文件被换了还是规则收紧了（批次 A2）。
+      */}
+      {item.revokedReason ? (
+        <div className="history__revoked-reason" data-testid="history-revoked-reason">
+          复核未通过：{item.revokedReason}
+        </div>
+      ) : null}
       {item.resumeError ? (
         <div className="history__resume-error" data-testid="history-resume-error">
           上次续跑失败：{item.resumeError}
@@ -553,6 +568,7 @@ function matchesDecision(status: ApprovalSummary["status"], filter: DecisionFilt
   if (status === "pending" || status === "suspended") return false;
   if (filter === "approved") return status === "approved_once" || status === "approved_always";
   if (filter === "denied") return status === "denied";
+  if (filter === "revoked") return status === "revoked";
   return status === "expired";
 }
 

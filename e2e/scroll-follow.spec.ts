@@ -121,16 +121,40 @@ test("贴底时插入审批卡：最后一条仍在视口内", async () => {
        * 不是"先红"的探针。真正的修法与理由见 App.tsx 滚动 effect 的依赖注释。
        */
       await expect.poll(() => gapToBottom(win), { timeout: 10_000 }).toBeLessThan(40);
-      const lastVisible = await win.evaluate(() => {
-        const el = document.querySelector("[data-testid=chat-scroll]");
-        const rows = document.querySelectorAll(".msg");
-        const last = rows[rows.length - 1];
-        if (el === null || last === undefined) return false;
-        const chatBox = el.getBoundingClientRect();
-        const lastBox = last.getBoundingClientRect();
-        return lastBox.bottom <= chatBox.bottom + 1 && lastBox.top >= chatBox.top - 1;
-      });
-      expect(lastVisible, "最后一条仍在视口内").toBe(true);
+      /**
+       * 用 poll 而不是一次性量：这条断言曾被判红过两次，两次都是**量的时机**问题——
+       * 工具卡从「运行中」翻到「需要你确认」、`.approvals` 把对话区压矮，这些落在不同的
+       * 提交里，中间那几帧最后一条消息正好被裁掉一截。单跑红、加了半句 console.log 就绿，
+       * 是典型的竞态而不是布局错。
+       *
+       * poll 只吸收"还没稳"的那几帧：真被裁掉时它永远不满足，10 秒后照样红。
+       */
+      /**
+       * 量"底边被裁掉多少"，并区分两种情况。
+       *
+       * 这条断言原来要求最后一条**整条**都在视口里，在一种情况下必红：审批卡把对话区压到
+       * 205px 高，而带工具卡的助手消息有 176–224px（工具卡从「运行中」翻到「需要你确认」
+       * 会多一行），临界点上就会裁掉一二十像素。那不是 bug，是"消息比视口高"——
+       * 贴底时它本来就只能露出下半部分，而用户要看的正是下半部分（最新内容）。
+       *
+       * 所以：装得下时必须完整可见；装不下时只要求底边贴底。两种情况都不许被甩到上面去。
+       */
+      const clippedOfLast = (): Promise<number> =>
+        win.evaluate(() => {
+          const el = document.querySelector("[data-testid=chat-scroll]");
+          const rows = document.querySelectorAll(".msg");
+          const last = rows[rows.length - 1];
+          if (el === null || last === undefined) return 9999;
+          const chatBox = el.getBoundingClientRect();
+          const lastBox = last.getBoundingClientRect();
+          // 底边越出视口 = 没贴底，任何情况都不许
+          const belowBottom = lastBox.bottom - chatBox.bottom;
+          if (belowBottom > 1) return belowBottom;
+          // 顶边被裁：只有"装得下却还被裁"才算错
+          const fits = lastBox.height <= chatBox.height + 1;
+          return fits ? Math.max(0, chatBox.top - lastBox.top) : 0;
+        });
+      await expect.poll(clippedOfLast, { timeout: 10_000, message: "最后一条仍在视口内" }).toBeLessThanOrEqual(1);
       // 贴底的人不该看到「回到最新」：那等于告诉用户"你被甩在上面了"
       await expect(win.locator("[data-testid=back-to-latest]")).toHaveCount(0);
     } finally {

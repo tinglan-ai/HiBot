@@ -18,7 +18,7 @@ import {
   type ToolDefinition,
   type ToolResult,
 } from "@hibot/tools";
-import type { ApprovalRow, ApprovalStatus, JournalRow, MessageRow } from "@hibot/store";
+import { newId, type ApprovalRow, type ApprovalStatus, type JournalRow, type MessageRow } from "@hibot/store";
 import type {
   ApprovalsRepo,
   AuditRepo,
@@ -29,6 +29,7 @@ import type {
   TasksRepo,
 } from "./ports.js";
 import type { EventBus } from "./events.js";
+import type { FileHistory } from "./file-history.js";
 import type { Logger } from "./logger.js";
 import type { UsageRepo } from "./usage.js";
 import { describeApproval } from "./approval-info.js";
@@ -51,6 +52,8 @@ export interface RunTurnInput {
   authorAgentId?: string | null;
   /** 群聊里自己的名字（历史消息署名要用）；单聊可省略 */
   authorName?: string;
+  /** 这一轮的 run_id（B0 文件历史）。不传就新生成一个：单聊里没有更细的调用方 */
+  runId?: string;
 }
 
 /**
@@ -91,6 +94,21 @@ export interface AssistantTurnInput {
    * 消息上留一个"由谁委派"的标记，以及给模型的系统提示里说清楚"接着同事的活做"。
    */
   delegation?: { byAgentId: string; byName: string; reason: string };
+  /**
+   * 这一回合是不是后台发起的：定时规则到点、进程重启后补跑。
+   *
+   * 只影响审批等多久（A4）：后台 12 小时、交互 1 小时。不传按交互算——
+   * 猜错的代价是"等待时间变短"，而那正是现在的毛病。
+   */
+  background?: boolean;
+  /**
+   * 这一轮的 run_id（B0 文件历史）：这一轮里所有文件改动都记在它名下。
+   *
+   * 由调用方给（app.ts 用这一轮的 attempt）而不是在这里生成：界面要能凭它找到
+   * 「撤销这一轮」的对象，两处各生成一个就对不上了。不传时新生成一个——
+   * 老调用方（测试、恢复流程补跑）照样能跑，只是那一轮自己是一组。
+   */
+  runId?: string;
 }
 
 export interface RunTurnDeps {
@@ -142,6 +160,13 @@ export interface RunTurnDeps {
   /** 生图（另一个网关）。不传 = 生图工具报"宿主没提供"，不会假装画了一张 */
   images?: ImageGenerator;
   /**
+   * 文件历史（B0）：这一轮改了哪些文件、能不能撤销。
+   *
+   * 不传 = 不记快照（写工具退回旧的时间戳备份）。测试里不传它，老 E2E 与老调用方
+   * 的行为一个字都不变。
+   */
+  fileHistory?: FileHistory;
+  /**
    * 公司策略（M4）。给的是"现读一次"的函数而不是快照：
    * 唯一要求是"策略变更 1 分钟内生效"，现读天然满足，也不用管失效。
    * 不传 = 没有策略（个人版）。
@@ -168,8 +193,19 @@ export class DuplicateMessageError extends Error {
 /** 一条回复里最多几轮工具调用。超过就停：多半是模型在打转。 */
 const MAX_TOOL_ROUNDS = 8;
 
-/** 审批超时。交互对话 1h、后台任务 12h（《10-架构/04》§4.4）。 */
-const APPROVAL_TTL_MS = 60 * 60 * 1000;
+/**
+ * 审批的等待上限（《10-架构/04》§4.4）。
+ *
+ * 分两档只为一件事：人不一定在电脑前。交互对话里 1 小时足够；
+ * 夜里跑起来的任务要到第二天早上才有人看，1 小时等于让它白跑（计划 A4）。
+ */
+const APPROVAL_TTL_INTERACTIVE_MS = 60 * 60 * 1000;
+const APPROVAL_TTL_BACKGROUND_MS = 12 * 60 * 60 * 1000;
+
+/** 这一回合是不是后台发起的：定时规则、重启后补跑。决定审批等多久（A4）。 */
+function approvalTtlMs(background: boolean): number {
+  return background ? APPROVAL_TTL_BACKGROUND_MS : APPROVAL_TTL_INTERACTIVE_MS;
+}
 
 /** 续跑时重新收集"最近用过哪些工具"要看的历史条数。与历史接口的默认值一致。 */
 const RESUME_HISTORY_LIMIT = 30;
@@ -188,6 +224,18 @@ interface ToolPart {
   argsPreview: string;
   status: "running" | "ok" | "error" | "denied";
   summary?: string;
+  /**
+   * 这一轮属于哪个 run（B0 文件历史）。
+   *
+   * 必须存进片段而不是只走事件：用户重开会话时卡片是从库里重画的，事件早就没了。
+   * 没有它，历史里的工具卡就永远给不出「撤销这一轮」。
+   */
+  runId?: string;
+  /**
+   * 这一轮有没有可撤销的文件改动。**只为 true 时界面才给按钮**：
+   * 只读过文件、或者写入在审批处被拒的回合不该出现一个点了没反应的入口。
+   */
+  revertable?: boolean;
 }
 
 /**
@@ -209,6 +257,8 @@ interface PendingStep {
   note: string | null;
   /** 这次调用写下的文件（绝对路径 + 写入那一刻的大小） */
   files: Array<{ path: string; bytes: number }>;
+  /** 这一步属于哪一轮（B0）：任务详情要靠它反查"这条任务改过哪些文件" */
+  runId: string;
 }
 
 /**
@@ -268,6 +318,15 @@ interface TurnState {
   taskIds: string[];
   /** 这一轮的工具步骤与产物（HIB-068）。taskIds 就是上面那个数组 */
   stepLog: TurnStepLog;
+  /** 后台发起的回合（定时规则 / 重启后补跑）：审批的等待上限要按 12 小时算（A4） */
+  background: boolean;
+  /**
+   * 这一轮的 run_id（B0）。工具卡、任务步骤、断点都从这里取，四个出口共用同一个值。
+   *
+   * 续跑时从断点还原成同一个：换一个的话，同一轮的文件改动会被分成两组，
+   * 用户点一次「撤销这一轮」只回滚一半。
+   */
+  runId: string;
 }
 
 /** 执行一次工具调用时的环境（与"这一轮"有关，与"这一次调用"无关）。 */
@@ -289,6 +348,10 @@ interface ToolCallContext {
   onTaskCreated: (taskId: string) => void;
   /** 这一轮的步骤登记簿：调用结束时往里面记一步（见 recordToolStep） */
   steps: TurnStepLog;
+  /** 这一回合是不是后台发起的：审批 TTL 与「今晚不处理会失效」的提醒都看它（A4） */
+  background: boolean;
+  /** 这一轮的 run_id（B0）：工具卡与任务步骤都把它记下来，撤销才有对象 */
+  runId: string;
 }
 
 /**
@@ -421,8 +484,18 @@ export async function runAssistantTurn(
   );
   // 步骤登记簿先建出来：TurnState.taskIds 指向它手里那个数组，宿主只记一份"这一轮起了什么"
   const stepLog: TurnStepLog = { taskIds: [], pending: [] };
+  /**
+   * 这一轮的文件改动记在这个 run 名下（B0）。
+   *
+   * 调用方给（app.ts 用这一轮的 attempt，重试会换新值）；没给就现生成一个——
+   * 老调用方照样能跑，只是那一轮自成一组的撤销单元。
+   */
+  const runId = input.runId ?? newId();
+  // 只校验不建目录：一轮改了 0 个文件时不该在工作区里留下空壳（见 file-history 的 beginRun）
+  deps.fileHistory?.beginRun(runId);
   const state: TurnState = {
     sessionId: input.sessionId,
+    runId,
     messageId: assistant.id,
     agentId: input.authorAgentId,
     authorName: input.authorName,
@@ -439,6 +512,7 @@ export async function runAssistantTurn(
     usage: { input: 0, output: 0 },
     taskIds: stepLog.taskIds,
     stepLog,
+    background: input.background === true,
   };
 
   // 没投喂的工具不能留给模型瞎猜：明确告诉它"缺了哪些、怎么要"
@@ -539,8 +613,15 @@ export async function resumeTurn(
   // approved、断点却没了，操作永远不执行。
 
   const stepLog: TurnStepLog = { taskIds: [], pending: [] };
+  /**
+   * 续跑接着用断点里那个 run：新生成一个的话，挂起前后改的文件会落进两组，
+   * 用户点一次「撤销这一轮」只回滚一半。0028 之前的老断点没有这一列，退回新的一轮。
+   */
+  const runId = journal.runId ?? newId();
+  deps.fileHistory?.beginRun(runId);
   const state: TurnState = {
     sessionId: journal.sessionId,
+    runId,
     messageId: journal.messageId,
     agentId: journal.agentId,
     authorName: journal.authorName,
@@ -559,6 +640,9 @@ export async function resumeTurn(
     usage: { input: 0, output: 0 },
     taskIds: stepLog.taskIds,
     stepLog,
+    // 续跑本身就是后台的：这一趟要么是重启后自动接上，要么是用户很久之后才点的那一下。
+    // 按 12 小时算才不至于让"夜里挂住、早上点批准"的那一次刚好过期。
+    background: true,
   };
 
   const calls: ToolCallPayload[] = [
@@ -574,6 +658,8 @@ export async function resumeTurn(
     availableNames: toolsFor(deps, state).map((tool) => tool.name),
     onTaskCreated: (taskId) => state.taskIds.push(taskId),
     steps: state.stepLog,
+    background: state.background,
+    runId: state.runId,
   };
 
   for (let index = 0; index < calls.length; index += 1) {
@@ -715,6 +801,8 @@ async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed:
       availableNames: toolsFor(deps, state).map((tool) => tool.name),
       onTaskCreated: (taskId) => state.taskIds.push(taskId),
       steps: state.stepLog,
+      background: state.background,
+      runId: state.runId,
     };
 
     let suspended = false;
@@ -1068,6 +1156,8 @@ function writeCheckpoint(
     requestedTools: [...state.requested],
     authorName: state.authorName,
     participants: state.participants ?? null,
+    // 续跑必须接回同一个 run：换了它，挂起前后改的文件会被分成两组撤销单元
+    runId: state.runId,
   });
 }
 
@@ -1166,7 +1256,12 @@ async function runOneTool(
       ? messages.appendPart({
           messageId: ctx.messageId,
           kind: "tool_call",
-          content: JSON.stringify({ toolName: call.name, argsPreview, status: "running" } satisfies ToolPart),
+          content: JSON.stringify({
+            toolName: call.name,
+            argsPreview,
+            status: "running",
+            runId: ctx.runId,
+          } satisfies ToolPart),
         })
       : { id: options.partId };
   bus.emit({
@@ -1176,6 +1271,7 @@ async function runOneTool(
     partId: part.id,
     toolName: call.name,
     argsPreview,
+    runId: ctx.runId,
   });
 
   const finish = (
@@ -1183,7 +1279,15 @@ async function runOneTool(
     status: Exclude<ToolPart["status"], "running">,
     summary: string,
   ): ToolCallOutcome => {
-    const payload: ToolPart = { toolName: call.name, argsPreview, status, summary };
+    /**
+     * 这一轮到底有没有可撤销的改动，在这一刻查库得出。
+     *
+     * 卡片上那颗按钮只在 true 时出现：读文件、被拒的写入都不该给一个点下去才发现
+     * "没有可撤销的改动"的入口。查的是整轮（run），不是这一次调用——同一轮里前面的
+     * 写入也算数，所以同一轮的卡片会一起亮。
+     */
+    const revertable = deps.fileHistory?.hasRun(ctx.runId) === true;
+    const payload: ToolPart = { toolName: call.name, argsPreview, status, summary, runId: ctx.runId, revertable };
     messages.setPartContent(part.id, JSON.stringify(payload));
     audit.append({
       sessionId: ctx.sessionId,
@@ -1205,6 +1309,8 @@ async function runOneTool(
       status,
       summary,
       truncated: result.truncated ?? false,
+      runId: ctx.runId,
+      revertable,
     });
     // 工具产出的图：落成这张工具卡后面的 attachment 片段（见 appendImageAttachment）
     appendImageAttachment(deps, ctx, result, toolArgs);
@@ -1217,6 +1323,7 @@ async function runOneTool(
      */
     recordToolStep(deps, ctx, {
       messageId: ctx.messageId,
+      runId: ctx.runId,
       toolName: call.name,
       // 审批卡、工具卡、步骤表用同一份词表：同一件事不该在三处叫三个名字
       label: describeToolCall(call.name, toolArgs),
@@ -1324,7 +1431,9 @@ async function runOneTool(
       argsRaw: JSON.stringify(parsed.data),
       fingerprint: fp,
       grantScope: decision.grantScope ?? null,
-      ttlMs: APPROVAL_TTL_MS,
+      // 交互 1h / 后台 12h：后台回合是"人不在电脑前"的那种，等不起也会白跑（A4）
+      ttlMs: approvalTtlMs(ctx.background),
+      background: ctx.background,
     });
     consultedApprovalId = approval.id;
     bus.emit({
@@ -1343,6 +1452,7 @@ async function runOneTool(
       highRisk: info.highRisk,
       grantScope: approval.grantScope,
       expiresAt: approval.expiresAt,
+      background: ctx.background,
     });
 
     // 断点必须在 await 之前落库：这一步之后进程随时可能被杀
@@ -1405,11 +1515,23 @@ async function runOneTool(
       auditVerdict = "deny";
       auditRuleId = "recheck.failed";
       discardCheckpoint();
+      /**
+       * 改判，不是"发完事件就完事"。
+       *
+       * 用户刚才点头，库里已经写成 approved_*，而这一次调用一次都没执行。
+       * 不改判的话历史里永远写着「已批准」——他会以为自己批准过的删除真的发生了。
+       * 这是账本撒谎，比不记账更伤（批次 A2）。
+       *
+       * CAS 只从"还没结束"的状态出发：万一并发里别的出口先定了结论（比如刚好过期），
+       * 事件就按移除卡片的语义发 deny，不在界面上编一个 revoked。
+       */
+      const revoked = approvals.revoke(approval.id, recheck.reason);
       bus.emit({
         type: "approval.resolved",
         sessionId: ctx.sessionId,
         approvalId: approval.id,
-        decision: granted.decision,
+        decision: revoked ? "revoked" : "deny",
+        reason: recheck.reason.slice(0, 200),
       });
       return finish(
         {
@@ -1452,14 +1574,25 @@ async function runOneTool(
     const outsideApproved = deps.tier === "full" && (granted !== null || decision.ruleId === "grant.hit");
     // 记忆按"这次是谁在动手"取：群聊里同一条会话会有几只 Bot 轮流调工具
     const memoryHandle = deps.memory?.(ctx.agentId) ?? null;
+    /**
+     * 文件快照入口（B0）：宿主把"存到哪、怎么回放"都绑好，工具只管改之前叫一声。
+     * 没有引擎（测试、老调用方）时不注入，写工具退回按时间戳的旧备份。
+     */
+    const fileHistory = deps.fileHistory;
+    const fileSnapshots =
+      fileHistory === undefined
+        ? undefined
+        : { track: (abs: string, runId: string) => fileHistory.trackEdit(runId, abs, deps.workspaceRoot) };
     const result = await tool.execute(parsed.data, {
       workspaceRoot: deps.workspaceRoot,
       tier: deps.tier,
       signal: ctx.signal,
       jobs: deps.jobs,
       outsideApproved,
+      runId: ctx.runId,
       ...(memoryHandle === null ? {} : { memory: memoryHandle }),
       ...(deps.images === undefined ? {} : { images: deps.images }),
+      ...(fileSnapshots === undefined ? {} : { fileSnapshots }),
     });
     const createdTaskId = recordBackgroundTask(deps, ctx, tool.name, parsed.data, result);
     if (createdTaskId !== null) ctx.onTaskCreated(createdTaskId);
@@ -1744,6 +1877,8 @@ function flushSteps(deps: RunTurnDeps, log: TurnStepLog, taskId: string): void {
       deps.tasks.addStep({
         taskId,
         messageId: step.messageId,
+        // 这一步属于哪一轮：任务详情靠它反查文件快照，给出「撤销这个任务的所有改动」
+        runId: step.runId,
         toolName: step.toolName,
         label: step.label,
         status: step.status,

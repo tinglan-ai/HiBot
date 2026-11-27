@@ -67,6 +67,8 @@ export interface ScheduledTurnDeps {
     plans: ReadonlyArray<RuleReplyPlan>;
     signal: AbortSignal;
     userMessageId?: string;
+    /** 规则回合是后台回合：审批的等待上限按 12 小时算（计划 A4） */
+    background?: boolean;
   }) => Promise<string[]>;
   /**
    * 会话 id → 取消器。与手动发消息共用同一个表：
@@ -137,6 +139,8 @@ export function createScheduledTurn(deps: ScheduledTurnDeps) {
           plans: planned.plans,
           signal: controller.signal,
           userMessageId: userMessage.id,
+          // 到点跑的这一轮没人守在电脑前：它弹出来的审批要能等到第二天早上（A4）
+          background: true,
         });
         deps.logger.info("定时规则跑完一轮", { ruleId: rule.id, sessionId: session.id });
       } finally {

@@ -114,7 +114,7 @@ test("delete_path 必然弹审批：拒绝后文件确实还在", async () => {
   }
 });
 
-test("delete_path 批准后真的删掉，且原内容在 .backup 里找不回（删除不做备份）", async () => {
+test("delete_path 批准后真的删掉；删除不留按时间戳的平铺备份（要撤销走文件快照）", async () => {
   const session = await openApp(script("delete_path", { path: "build", recursive: true }));
   try {
     const { mkdirSync } = await import("node:fs");
@@ -133,6 +133,8 @@ test("delete_path 批准后真的删掉，且原内容在 .backup 里找不回�
     });
 
     expect(existsSync(join(session.workspace, "build"))).toBe(false);
+    // 删除不产生 <文件名>.<时间戳>.bak 那种平铺备份：目录删了本来就备份不了，
+    // 而"撤销这一轮"只认按 run 分目录的快照（见 e2e/revert.spec.ts）
   } finally {
     await session.close();
   }

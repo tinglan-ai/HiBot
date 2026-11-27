@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { basename, dirname, join, relative, sep } from "node:path";
 import { z } from "zod";
 import { assertWritable, hitsDenyDir, isFile, isInside } from "./sandbox.js";
-import { ToolError, type ToolDefinition, type ToolResult } from "./types.js";
+import { ToolError, type ToolContext, type ToolDefinition, type ToolResult } from "./types.js";
 
 /** 备份目录：在工作区根下，list_dir 会跳过（以 . 开头）。 */
 const BACKUP_DIR = ".backup";
@@ -48,6 +48,39 @@ function backupExisting(workspaceRoot: string, abs: string): string | null {
   }
 
   return toPosix(relative(workspaceRoot, dest));
+}
+
+/**
+ * 动手之前留一份，返回要贴进工具结果的那句话（不含换行）。
+ *
+ * 两条路，按有没有这一轮的标识分：
+ * - 有 runId + 快照入口 → 走这一轮的文件历史（`.backup/<runId>/`），撤销能按轮回放；
+ * - 没有（老调用方、单测、越界写入）→ 上层继续用按时间戳的旧备份。
+ *   **老数据不能因为没 runId 就失去备份**，所以这里返回 null 而不是"记一条空的"。
+ *
+ * 越界写入（full 档 + 用户批准）不记快照：撤销只回放工作区里的文件，
+ * 引擎对工作区外的路径是硬拒绝的，调用方不该拿它去试。
+ */
+function snapshotBefore(ctx: ToolContext, abs: string): { note: string } | null {
+  if (ctx.runId === undefined || ctx.fileSnapshots === undefined) return null;
+  if (!isInside(ctx.workspaceRoot, abs)) return null;
+  return ctx.fileSnapshots.track(abs, ctx.runId);
+}
+
+/** 工具结果里那一行备份说明。没有要说的话就是空串 */
+function noteLine(note: string): string {
+  return note === "" ? "" : `\n${note}`;
+}
+
+/**
+ * 备份说明那一整行：走快照时用引擎给的那句话，否则用旧的时间戳备份路径。
+ *
+ * 两条路合并成一句，是因为它们对用户是同一件事——"原内容还能找回来"。
+ * 两处各写一遍三元表达式，早晚出现一份说"已备份"另一份什么都不说。
+ */
+function backupNoteOf(snapshot: { note: string } | null, legacy: string | null): string {
+  if (snapshot !== null) return noteLine(snapshot.note);
+  return legacy === null ? "" : `\n原内容已备份到 ${legacy}`;
 }
 
 /**
@@ -158,13 +191,15 @@ export const writeFileTool: ToolDefinition<z.infer<typeof WriteFileInput>> = {
 
     const existed = isFile(abs);
     const before = existed ? readFileSync(abs, "utf8") : "";
-    const backup = existed ? backupExisting(ctx.workspaceRoot, abs) : null;
+    // 新建的文件也要记（kind = absent）：撤销靠它把这一轮新建的东西删掉
+    const snapshot = snapshotBefore(ctx, abs);
+    const legacy = snapshot === null && existed ? backupExisting(ctx.workspaceRoot, abs) : null;
     atomicWrite(abs, input.content);
 
     const { added, removed } = countLineChange(before, input.content);
     const rel = toPosix(relative(ctx.workspaceRoot, abs));
     const verb = existed ? "已覆盖" : "已创建";
-    const backupNote = backup === null ? "" : `\n原内容已备份到 ${backup}`;
+    const backupNote = backupNoteOf(snapshot, legacy);
     return {
       content: `${verb} ${rel}（+${added} −${removed} 行）${backupNote}`,
       meta: { filesChanged: [abs], totalChars: input.content.length },
@@ -220,13 +255,15 @@ export const editFileTool: ToolDefinition<z.infer<typeof EditFileInput>> = {
 
     // 用回调而不是字符串模板：new_string 里的 $&、$$ 不能被当成正则替换语法
     const after = before.replace(input.old_string, () => input.new_string);
-    const backup = backupExisting(ctx.workspaceRoot, abs);
+    const snapshot = snapshotBefore(ctx, abs);
+    const legacy = snapshot === null ? backupExisting(ctx.workspaceRoot, abs) : null;
     atomicWrite(abs, after);
 
     const { added, removed } = countLineChange(before, after);
     const rel = toPosix(relative(ctx.workspaceRoot, abs));
+    const backupNote = backupNoteOf(snapshot, legacy);
     return {
-      content: `已修改 ${rel}（+${added} −${removed} 行）${backup === null ? "" : `\n原内容已备份到 ${backup}`}`,
+      content: `已修改 ${rel}（+${added} −${removed} 行）${backupNote}`,
       meta: { filesChanged: [abs] },
     };
   },
@@ -261,10 +298,14 @@ export const deletePathTool: ToolDefinition<z.infer<typeof DeletePathInput>> = {
     if (!existsSync(abs)) throw new ToolError("NOT_FOUND", `要删的东西不存在：${input.path}`);
 
     const rel = toPosix(relative(ctx.workspaceRoot, abs));
+    // 删之前也记：普通文件留快照就能撤销回来；目录记成 unsupported（撤销不会恢复它，
+    // 工具结果里会如实说），删目录本身不可逆，绝不能假装它能撤销
+    const snapshot = snapshotBefore(ctx, abs);
+    const deleteNote = snapshot === null ? "" : noteLine(snapshot.note);
     const stat = statSync(abs);
     if (!stat.isDirectory()) {
       rmSync(abs, { force: false });
-      return { content: `已删除 ${rel}`, meta: { filesChanged: [abs] } };
+      return { content: `已删除 ${rel}${deleteNote}`, meta: { filesChanged: [abs] } };
     }
 
     const { count, blocked } = inspectDir(abs);
@@ -286,7 +327,7 @@ export const deletePathTool: ToolDefinition<z.infer<typeof DeletePathInput>> = {
     }
     rmSync(abs, { recursive: true, force: false });
     return {
-      content: `已删除目录 ${rel}（共 ${count >= MAX_COUNT_ENTRIES ? "超过 " : ""}${count} 项）`,
+      content: `已删除目录 ${rel}（共 ${count >= MAX_COUNT_ENTRIES ? "超过 " : ""}${count} 项）${deleteNote}`,
       meta: { filesChanged: [abs] },
     };
   },

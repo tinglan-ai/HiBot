@@ -69,6 +69,13 @@ export {
   type RuleRunStatus,
   type RulesRepo,
 } from "./rules.js";
+export {
+  createFileSnapshotsRepo,
+  type FileSnapshotInput,
+  type FileSnapshotKind,
+  type FileSnapshotRow,
+  type FileSnapshotsRepo,
+} from "./file-history.js";
 export { createSessionsRepo, type SessionRow } from "./sessions.js";
 export { createTurnPlansRepo, type TurnPlanRow, type TurnPlanStatus } from "./turn-plans.js";
 export {

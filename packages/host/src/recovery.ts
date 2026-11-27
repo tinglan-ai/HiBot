@@ -776,6 +776,8 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
             // 委派回合的上界是委派者那条回复（见上面的 historyUpToSeq）。
             historyUpToSeq,
             ...(delegation === undefined ? {} : { delegation }),
+            // 重启后补跑的回合同样是后台的：别让它弹出来的审批按 1 小时过期（A4）
+            background: true,
           });
           turnPlans.markCompleted(plan.id, task.agent.id);
         },

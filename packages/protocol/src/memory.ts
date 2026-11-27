@@ -41,6 +41,13 @@ export const MemoryEntry = z.object({
    * 存进 Markdown 会让它和正文脱节，而且用户打开文件会看见自己的记忆里多出一段不认识的语法。
    */
   conflicting: z.boolean().optional(),
+  /**
+   * **像密钥**（A1）：正文命中了 secret-scan 的判据，别把它留在注入上下文里。
+   *
+   * 与 conflicting 同一套做法：**算出来的，不写进文件**。宿主只标记、不替用户删数据，
+   * 面板上标红并给一个删除入口，删不删由用户决定（用户自己写进记事本的那一份同理）。
+   */
+  secret: z.boolean().optional(),
 });
 export type MemoryEntry = z.infer<typeof MemoryEntry>;
 

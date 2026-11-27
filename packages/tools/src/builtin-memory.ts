@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ToolError, type MemoryCategoryName, type ToolDefinition, type ToolResult } from "./types.js";
+import { ToolError, type MemoryHandle, type ToolContext, type ToolDefinition, type ToolResult } from "./types.js";
 
 /**
  * 长期记忆工具（《10-架构/03》§5）。
@@ -33,11 +33,12 @@ const RememberInput = z.object({
     .describe("重要到每次都要带上的（比如「不要用 emoji」），才填 true。默认不加"),
 });
 
-function requireMemory(ctx: { memory?: { append: unknown } }): NonNullable<{ append: unknown }> {
+/** 宿主没注入记忆服务时明说：假装写成功比报错更糟 */
+function requireMemory(ctx: ToolContext): MemoryHandle {
   if (ctx.memory === undefined) {
     throw new ToolError("BAD_ARGS", "宿主没有提供记忆服务，这次记不下来。");
   }
-  return ctx.memory as NonNullable<{ append: unknown }>;
+  return ctx.memory;
 }
 
 export const rememberTool: ToolDefinition<z.infer<typeof RememberInput>> = {
@@ -51,19 +52,22 @@ export const rememberTool: ToolDefinition<z.infer<typeof RememberInput>> = {
   timeoutMs: 5_000,
   outputBudgetChars: 1_000,
   async execute(input, ctx): Promise<ToolResult> {
-    const memory = requireMemory(ctx);
-    const handle = memory as unknown as {
-      append(input: { content: string; category?: MemoryCategoryName; pinned?: boolean }): {
-        deduped: boolean;
-        total: number;
-        conflictsWith?: readonly string[];
-      };
-    };
-    const result = handle.append({
+    const result = requireMemory(ctx).append({
       content: input.content,
       ...(input.category === undefined ? {} : { category: input.category }),
       ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
     });
+    /**
+     * 没记成必须说成没记成。
+     *
+     * 宿主判定这条像密钥时一个字都没写；这里如果把 reason 埋在"记住了"后面，
+     * 模型会以为已经记上，用户之后问「我的 key 是多少」时它会照着幻觉编一个。
+     * 所以 reason 原话照抄，另起一行把"这条没记成"再说一遍。
+     */
+    if (result.blocked === true) {
+      const content = `${result.reason}\n这条没记成：记忆里还是 ${result.total} 条，没有它。`;
+      return { content, meta: { totalChars: content.length } };
+    }
     /**
      * 冲突要说出来，但**不要替用户做决定**：两条都留着（用户会在界面上看到冲突标记），
      * 模型能做的是"知道有这么回事"。它自己删旧的那条是危险的——"情况变了"和
@@ -101,10 +105,7 @@ export const recallMemoryTool: ToolDefinition<z.infer<typeof RecallInput>> = {
   timeoutMs: 5_000,
   outputBudgetChars: 12_000,
   async execute(input, ctx): Promise<ToolResult> {
-    const memory = requireMemory(ctx) as unknown as {
-      list(): Array<{ content: string; category: MemoryCategoryName; pinned: boolean; updatedAt: number }>;
-    };
-    const all = memory.list();
+    const all = requireMemory(ctx).list();
     const needle = input.query?.trim().toLowerCase() ?? "";
     const hits =
       needle === ""
@@ -147,10 +148,7 @@ export const forgetTool: ToolDefinition<z.infer<typeof ForgetInput>> = {
   timeoutMs: 5_000,
   outputBudgetChars: 1_000,
   async execute(input, ctx): Promise<ToolResult> {
-    const memory = requireMemory(ctx) as unknown as {
-      remove(content: string): { removed: boolean; total: number };
-    };
-    const result = memory.remove(input.content);
+    const result = requireMemory(ctx).remove(input.content);
     const content = result.removed
       ? `那条记忆删掉了。现在还剩 ${result.total} 条。`
       : `没找到完全一致的那条记忆。先用 recall 看看原文是怎么写的——差一个字都匹配不上。`;

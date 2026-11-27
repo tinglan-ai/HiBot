@@ -33,8 +33,19 @@ export const ApprovalSummary = z.object({
    * suspended = 回合已经挂起（宿主重启过），决定之后会从断点续跑。
    * 界面把它和 pending 一样放进「需要你」，但文案要区分：它不是"正在等你"，
    * 而是"停在这里等你"。
+   *
+   * revoked = 用户批准了，但执行前的复核没过（《10-架构/04》§7 红线 8），操作一次都没执行。
+   * 这条是终态，也回答不了"我同意了没有"——界面必须把两件事都写出来（「已批准 · 复核未通过」）。
    */
-  status: z.enum(["pending", "suspended", "approved_once", "approved_always", "denied", "expired"]),
+  status: z.enum([
+    "pending",
+    "suspended",
+    "approved_once",
+    "approved_always",
+    "denied",
+    "expired",
+    "revoked",
+  ]),
   createdAt: z.number().int(),
   expiresAt: z.number().int(),
   decidedAt: z.number().int().nullable(),
@@ -52,6 +63,20 @@ export const ApprovalSummary = z.object({
    * 待办列表把这个字段原样交给用户，说明该恢复 Bot / 补网关后重启。
    */
   resumeError: z.string().nullable().optional(),
+  /**
+   * 复核没过的原因（只有 revoked 会带）。
+   *
+   * 历史里必须能读到"为什么批准了却没执行"：只写「复核未通过」等于让用户自己去猜
+   * 是文件被换掉了还是规则收紧了。
+   */
+  revokedReason: z.string().nullable().optional(),
+  /**
+   * 这条审批所属回合是不是后台发起的（定时规则、重启后补跑）。
+   *
+   * 后台回合的等待上限是 12 小时而不是 1 小时，界面靠它决定要不要说
+   * 「今晚不处理它会失效」——不传/旧宿主按交互回合处理。
+   */
+  background: z.boolean().optional(),
 });
 export type ApprovalSummary = z.infer<typeof ApprovalSummary>;
 

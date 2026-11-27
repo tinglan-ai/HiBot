@@ -82,6 +82,33 @@
   white-space: nowrap;
 }
 
+/*
+ * 疑似密钥（A1）：这一行会被注入下一轮上下文，等于把密钥发给网关，所以用错误红——
+ * 与冲突的警示黄不同，它不请用户"看一眼"，而是请用户"处理掉"。
+ * 底色只染一点点：满屏红会把面板变成报警器，用户就学会无视它了。
+ */
+.memory-entry--secret {
+  border-color: color-mix(in srgb, var(--color-bad-fg) 34%, var(--color-border));
+  background: color-mix(in srgb, var(--color-bad-fg) 8%, var(--color-surface));
+}
+
+.memory-entry__secret {
+  flex: 0 0 auto;
+  padding: 0 var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--color-bad-fg) 26%, transparent);
+  border-radius: var(--radius-full);
+  background: var(--color-bad-bg);
+  color: var(--color-bad-fg);
+  font-size: var(--text-2xs);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+/* 按钮与一行小字一起按基线排会歪：这一行里只有它是控件，单独居中 */
+.memory-entry--secret .btn {
+  align-self: center;
+}
+
 /* 星标用品牌色：它是这一行里唯一"重要"的信号，得比徽标显眼 */
 .memory-entry__pin {
   flex: 0 0 auto;

@@ -22,6 +22,9 @@ const STATUS_LABEL: Record<DecidedStatus, string> = {
   denied: "已拒绝",
   // 超时不是用户拒绝的，文案必须区分开，否则用户会以为自己拒过
   expired: "已超时",
+  // 用户批准过，但执行前的复核没过——两件事都得写出来。
+  // 只写「复核未通过」会让人以为自己没批过，只写「已批准」就是在骗人（批次 A2）
+  revoked: "已批准 · 复核未通过",
 };
 
 /**
@@ -35,6 +38,8 @@ const STATUS_TONE: Record<DecidedStatus, StatusTone> = {
   approved_always: "ok",
   denied: "bad",
   expired: "warn",
+  // 不能是绿：绿色的「已批准」正是要修的那个谎。它也不是拒绝——用户批了，是环境变了
+  revoked: "warn",
 };
 
 export function approvalStatusLabel(status: DecidedStatus): string {

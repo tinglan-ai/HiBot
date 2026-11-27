@@ -282,6 +282,78 @@ describe("归档与恢复", () => {
     db.close();
   });
 
+  /**
+   * A3：归档不只是"从列表里消失"，它名下的对话也不能再被直接读出来。
+   *
+   * 恢复之后同一个请求必须重新 200：收口靠判定，不靠删数据。
+   */
+  it("归档后直接读它会话的消息 403，恢复后同一个请求 200", async () => {
+    const { app, db } = makeHost();
+    const created = await app.request("/v1/agents", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "小周" }),
+    });
+    const id = ((await created.json()) as { agent: AgentDto }).agent.id;
+    const sessionId = await createSession(app, id);
+    await app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "在吗", clientMessageId: "arch-read-1" }),
+    });
+    const read = () => app.request(`/v1/sessions/${sessionId}/messages`, { headers: auth });
+    expect((await read()).status).toBe(200);
+
+    expect((await app.request(`/v1/agents/${id}`, { method: "DELETE", headers: auth })).status).toBe(200);
+    const blocked = await read();
+    expect(blocked.status).toBe(403);
+    const problem = (await blocked.json()) as { code?: string; detail?: string };
+    expect(problem.code).toBe("AGENT_ARCHIVED");
+    expect(problem.detail ?? "").toContain("已归档");
+
+    expect((await app.request(`/v1/agents/${id}/restore`, { method: "POST", headers: auth })).status).toBe(200);
+    const back = await read();
+    expect(back.status).toBe(200);
+    // 历史一条没少：403 是"现在不许读"，不是"已经删了"
+    expect(JSON.stringify(await back.json())).toContain("在吗");
+    db.close();
+  });
+
+  it("群聊里归档其中一只，历史照旧读得出来（一个都不剩才 403）", async () => {
+    const { app, db } = makeHost();
+    const owner = await app.request("/v1/agents", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "群主" }),
+    });
+    const ownerId = ((await owner.json()) as { agent: AgentDto }).agent.id;
+    const guest = await app.request("/v1/agents", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "群友" }),
+    });
+    const guestId = ((await guest.json()) as { agent: AgentDto }).agent.id;
+    const sessionId = await createSession(app, ownerId);
+    expect(
+      (
+        await app.request(`/v1/sessions/${sessionId}/participants`, {
+          method: "POST",
+          headers: auth,
+          body: JSON.stringify({ agentId: guestId }),
+        })
+      ).status,
+    ).toBe(200);
+
+    // 归档群友：群主还在，这段历史仍然是群主的对话，不该被连坐锁死
+    expect((await app.request(`/v1/agents/${guestId}`, { method: "DELETE", headers: auth })).status).toBe(200);
+    expect((await app.request(`/v1/sessions/${sessionId}/messages`, { headers: auth })).status).toBe(200);
+
+    // 群主也归档了：一个人都不剩，这时才 403
+    expect((await app.request(`/v1/agents/${ownerId}`, { method: "DELETE", headers: auth })).status).toBe(200);
+    expect((await app.request(`/v1/sessions/${sessionId}/messages`, { headers: auth })).status).toBe(403);
+    db.close();
+  });
+
   it("归档 Bot 会停掉它参与会话里正在跑的回合", async () => {
     const { app, bus, db } = makeHost({ provider: slowProvider(200) });
     const created = await app.request("/v1/agents", {
