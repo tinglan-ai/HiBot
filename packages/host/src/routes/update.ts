@@ -1,0 +1,181 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Hono } from "hono";
+import {
+  API_PREFIX,
+  DEFAULT_UPDATE_SETTINGS,
+  makeProblem,
+  type UpdateCheckResult,
+  type UpdateSettings,
+} from "@hibot/protocol";
+import { decideUpdateCheck, parseLatestYml, resolveChannelUrl } from "../update.js";
+
+/**
+ * 自动更新的路由（M3 收尾）。
+ *
+ * 只做"检查"：读配置里的源、比版本、把三态交给界面。下载与安装不在这里——
+ * 未签名产物装了也会被 SmartScreen 拦，本机验不了，不写成已实现。
+ *
+ * 依赖通过参数注入，与 routes/budget.ts 同一套写法：路由只读配置、不自己造。
+ */
+export interface UpdateRouteDeps {
+  /** 数据目录：更新设置与其它本机配置放在一起 */
+  dataDir: string;
+  /** 当前应用版本，宿主从 package.json 注入 */
+  version: string;
+}
+
+/**
+ * 检查更新的超时。
+ *
+ * 内网源可能慢，但界面不该无限转圈：8 秒足够覆盖一个慢 nginx，又不会让用户
+ * 以为点下去没反应。超时是"不可用"三态之一，不是错误弹窗。
+ */
+export const UPDATE_CHECK_TIMEOUT_MS = 8_000;
+
+/** 更新设置文件。故意与 providers 配置分开：换网关不该顺手改掉更新源 */
+export function updateSettingsPath(dataDir: string): string {
+  return join(dataDir, "update.json");
+}
+
+/**
+ * 读更新设置。
+ *
+ * 坏 JSON / 坏字段一律退回默认值（没配源）：一个损坏的配置文件不该让设置面板打不开，
+ * 而"没配源"本身就是合法状态——检查会如实说"还没填更新源"。
+ */
+export function readUpdateSettings(dataDir: string): UpdateSettings {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(updateSettingsPath(dataDir), "utf8"));
+    if (typeof raw !== "object" || raw === null) return DEFAULT_UPDATE_SETTINGS;
+    const record = raw as Record<string, unknown>;
+    return {
+      feedUrl: typeof record["feedUrl"] === "string" ? record["feedUrl"] : "",
+      channel: record["channel"] === "beta" ? "beta" : "stable",
+    };
+  } catch {
+    return DEFAULT_UPDATE_SETTINGS;
+  }
+}
+
+/** 原子写：先写临时文件再 rename，中途被杀不会留下半个 JSON */
+export function writeUpdateSettings(dataDir: string, next: UpdateSettings): void {
+  mkdirSync(dataDir, { recursive: true });
+  const target = updateSettingsPath(dataDir);
+  const temp = `${target}.tmp`;
+  writeFileSync(temp, JSON.stringify(next, null, 2), "utf8");
+  renameSync(temp, target);
+}
+
+/**
+ * PUT 的入参校验。
+ *
+ * 这是信任边界：更新源是"能被装上任意代码"的地址，所以只收 http/https，
+ * 并且**允许留空**（= 不检查）。空串而非 400：没配源是一个合法状态，
+ * 用户第一次打开面板时不该被一个他还没填的字段挡住。
+ */
+export function parseUpdateSettings(
+  raw: unknown,
+): { ok: true; settings: UpdateSettings } | { ok: false; detail: string } {
+  if (typeof raw !== "object" || raw === null) return { ok: false, detail: "要给出更新设置。" };
+  const record = raw as Record<string, unknown>;
+  const feedRaw = record["feedUrl"];
+  if (typeof feedRaw !== "string") return { ok: false, detail: "更新源要填地址（不填就留空）。" };
+  const feedUrl = feedRaw.trim();
+  if (feedUrl !== "") {
+    let url: URL;
+    try {
+      url = new URL(feedUrl);
+    } catch {
+      return { ok: false, detail: "更新源不是合法地址，要 http:// 或 https:// 开头。" };
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return { ok: false, detail: "更新源只能是 http:// 或 https:// 开头。" };
+    }
+  }
+  const channel = record["channel"];
+  if (channel !== "stable" && channel !== "beta") {
+    return { ok: false, detail: "通道只能是 stable（稳定）或 beta（内测）。" };
+  }
+  return { ok: true, settings: { feedUrl, channel } };
+}
+
+function timeoutDetail(): string {
+  const seconds = Math.round(UPDATE_CHECK_TIMEOUT_MS / 1000);
+  return `更新源没有响应（超过 ${seconds} 秒）`;
+}
+
+/**
+ * 检查更新：三态里**永远不抛**。
+ *
+ * 网络失败、404、清单损坏全部落成 unavailable + 一句人话：调用方（界面）只需要
+ * 按 state 画，不需要 try/catch 一个"检查更新"按钮。
+ */
+export async function checkForUpdate(
+  settings: UpdateSettings,
+  current: string,
+): Promise<UpdateCheckResult> {
+  if (settings.feedUrl === "") {
+    return { state: "unavailable", current, reason: "还没填更新源，先到设置里填一个地址" };
+  }
+  let manifestUrl: string;
+  try {
+    manifestUrl = resolveChannelUrl(settings.feedUrl, settings.channel, "latest.yml");
+  } catch {
+    return { state: "unavailable", current, reason: "更新源地址拼不出清单地址" };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(manifestUrl, { signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS) });
+  } catch (error) {
+    // AbortSignal.timeout 抛的是英文 DOMException；界面要的是人话
+    if (error instanceof Error && error.name === "TimeoutError") {
+      return { state: "unavailable", current, reason: timeoutDetail() };
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    return { state: "unavailable", current, reason: `连不上更新源：${detail}` };
+  }
+
+  if (!response.ok) {
+    return { state: "unavailable", current, reason: `更新源返回 HTTP ${response.status}` };
+  }
+  const text = await response.text().catch(() => "");
+  const parsed = parseLatestYml(text);
+  if (!parsed.ok) return { state: "unavailable", current, reason: parsed.detail };
+  return decideUpdateCheck({
+    current,
+    channel: settings.channel,
+    feedUrl: settings.feedUrl,
+    manifest: parsed.manifest,
+  });
+}
+
+export function createUpdateRoutes(deps: UpdateRouteDeps): Hono {
+  const routes = new Hono();
+
+  /**
+   * 读设置 + 当前版本。
+   *
+   * 版本一起给：界面要显示"你现在是 0.1.0"，而版本只在宿主手里（package.json），
+   * 让渲染器自己再读一遍就会是第二份真相。
+   */
+  routes.get(`${API_PREFIX}/update/settings`, (c) =>
+    c.json({ settings: readUpdateSettings(deps.dataDir), current: deps.version }),
+  );
+
+  routes.put(`${API_PREFIX}/update/settings`, async (c) => {
+    const parsed = parseUpdateSettings(await c.req.json().catch(() => null));
+    if (!parsed.ok) return c.json(makeProblem("VALIDATION_FAILED", { detail: parsed.detail }), 400);
+    writeUpdateSettings(deps.dataDir, parsed.settings);
+    return c.json({ settings: parsed.settings, current: deps.version });
+  });
+
+  /** 检查更新。单独一条而不是并进 settings：它会真的发一次网络请求，不该被面板轮询带出来 */
+  routes.get(`${API_PREFIX}/update/check`, async (c) => {
+    const settings = readUpdateSettings(deps.dataDir);
+    return c.json(await checkForUpdate(settings, deps.version));
+  });
+
+  return routes;
+}

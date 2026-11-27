@@ -1,0 +1,57 @@
+/**
+ * 自动更新（M3 收尾）：本轮只做"检查"这一段。
+ *
+ * 为什么不一起做下载与安装：未签名的产物装上也会被 SmartScreen 拦、NSIS 要联网工具链，
+ * 这台机器上验不了的事不写进文档（见《30-工程/04》§5 与交接文档 §3.1 的诚实边界）。
+ * 所以这里只回答一个问题："有没有比我现在更新的版本，它在哪、说明是什么、摘要是什么"。
+ *
+ * 这里只放跨进程共享的形状与默认值，不放任何运行时依赖。
+ */
+
+/** 发布通道。beta 只发内网，公网通道永远只发 stable（《30-工程/04》§5.1） */
+export type UpdateChannel = "stable" | "beta";
+
+export interface UpdateSettings {
+  /** 更新源根地址（末尾斜杠可有可无）。空串 = 没配，检查会直接说"还没填更新源" */
+  feedUrl: string;
+  channel: UpdateChannel;
+}
+
+export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
+  feedUrl: "",
+  channel: "stable",
+};
+
+/** 清单（electron-builder 的 latest.yml）里我们真正用到的那几个字段 */
+export interface UpdateManifest {
+  version: string;
+  /** 相对更新源的文件名（latest.yml 的 path） */
+  file: string;
+  /** base64 的 sha512。这里只透传：下载落盘时拿它比对，不匹配就拒绝 */
+  sha512: string;
+  /** 更新说明，清单没写就是空串 */
+  notes: string;
+  releasedAt: string | null;
+}
+
+/**
+ * 检查结果三态。
+ *
+ * 做成可辨识联合而不是"一个对象 + 若干可选字段"：界面按 state 分支就不会漏掉
+ * "不可用"这一态——把网络失败画成"已是最新"是这类功能最坏的一种谎。
+ */
+export type UpdateCheckResult =
+  | { state: "up-to-date"; current: string; channel: UpdateChannel }
+  | {
+      state: "available";
+      current: string;
+      channel: UpdateChannel;
+      /** 源上的最新版本 */
+      version: string;
+      /** 完整下载地址，由宿主按"源 + 通道目录 + 文件名"拼好，界面不用知道目录规则 */
+      downloadUrl: string;
+      sha512: string;
+      notes: string;
+      releasedAt: string | null;
+    }
+  | { state: "unavailable"; current: string; reason: string };

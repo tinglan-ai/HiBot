@@ -15,3 +15,4 @@ export * from "./budget.js";
 export * from "./transfer.js";
 export * from "./memory.js";
 export * from "./policy.js";
+export * from "./update.js";

@@ -28,6 +28,8 @@ import type {
   ProviderSettings,
   SaveImageSettingsInput,
   SaveModelSettingsInput,
+  UpdateCheckResult,
+  UpdateSettings,
   SaveProviderInput,
   SearchHit,
   SessionSummary,
@@ -168,6 +170,22 @@ export interface HibotClient {
   getBudget(): Promise<BudgetStatus>;
   /** 保存预算，返回存完重算过的水位。没设过就是"全不限"，不是 404 */
   saveBudget(settings: BudgetSettings): Promise<BudgetStatus>;
+  /**
+   * 更新设置 + 当前版本（M3 收尾）。
+   *
+   * 版本一起给：界面要显示"你现在是 0.1.0"，而版本只在宿主手里（package.json）；
+   * 让渲染器自己再读一遍就是第二份真相。
+   */
+  getUpdateSettings(): Promise<{ settings: UpdateSettings; current: string }>;
+  /** 保存更新设置，返回存完的那份（地址可能已被宿主规整） */
+  saveUpdateSettings(settings: UpdateSettings): Promise<{ settings: UpdateSettings; current: string }>;
+  /**
+   * 检查更新：最新 / 有新版 / 检查不了。
+   *
+   * 网络失败也走 200 + state:"unavailable"，所以点"检查更新"不会抛异常——
+   * 界面只需要按 state 画，不用 try/catch。
+   */
+  checkUpdate(): Promise<UpdateCheckResult>;
   createSession(agentId: string, title?: string, participantIds?: string[]): Promise<SessionSummary>;
   /** 群聊加人；返回更新后的会话（参与者已变）。已在群里时幂等 */
   addParticipant(sessionId: string, agentId: string): Promise<SessionSummary>;
@@ -619,6 +637,19 @@ export function createClient(origin: string, token: string): HibotClient {
         method: "PUT",
         body: JSON.stringify(settings),
       });
+    },
+
+    getUpdateSettings: () => json<{ settings: UpdateSettings; current: string }>("/v1/update/settings"),
+
+    async saveUpdateSettings(settings) {
+      return await json<{ settings: UpdateSettings; current: string }>("/v1/update/settings", {
+        method: "PUT",
+        body: JSON.stringify(settings),
+      });
+    },
+
+    async checkUpdate() {
+      return await json<UpdateCheckResult>("/v1/update/check");
     },
 
     async listSessions(agentId) {

@@ -56,6 +56,7 @@ import { createBudgetGate } from "./budget.js";
 import { createResumeRoutes, TASK_RESUMABLE } from "./routes/resume.js";
 import { createTaskStepsRoutes } from "./routes/task-steps.js";
 import { createTransferRoutes } from "./routes/transfer.js";
+import { createUpdateRoutes } from "./routes/update.js";
 import { AvatarValidationError, type AvatarStore } from "./avatars.js";
 import { createBlobStore } from "./blobs.js";
 import { referencedBlobIds } from "./image-refs.js";
@@ -765,6 +766,8 @@ export function buildApp(options: BuildAppOptions): Hono {
   // 任务的步骤与产物（HIB-068）：只读，数据由回合在工具调用结束时登记
   app.route("/", createTaskStepsRoutes({ tasks: options.tasks }));
   app.route("/", createBudgetRoutes({ dataDir: options.dataDir, todayUsage: () => todayUsageTotals() }));
+  // 自动更新的检查（M3 收尾）：只读配置 + 比版本，不下载也不安装
+  app.route("/", createUpdateRoutes({ dataDir: options.dataDir, version }));
   app.route(
     "/",
     createTransferRoutes({
