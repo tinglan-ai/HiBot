@@ -17,6 +17,7 @@
 import { execFileSync, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -25,6 +26,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -123,8 +125,30 @@ try {
   ].join("\r\n");
   const configBuf = Buffer.from(config, "utf8");
 
+  /*
+   * 给自解压壳换上我们自己的图标。
+   *
+   * 壳是别人编译好的 exe，默认图标是 7z 的。rcedit 直接改它的 PE 图标资源，
+   * 文件会从 103KB 涨到 215KB（图标资源比壳自身的代码还大），但不影响它解压——
+   * 实测改完之后仍然正常解出 366MB 并启动安装器。
+   *
+   * 改的是临时副本，vendor 里的原始壳不动：那个文件的 sha256 写在 README 里，
+   * 它是"上游来的东西"，被就地改过就说不清是什么了。
+   */
+  let sfxPath = SFX;
+  const iconPath = path.join(DESKTOP, "build", "icon.ico");
+  const rcedit = path.join(VENDOR, "rcedit.exe");
+  if (existsSync(iconPath) && existsSync(rcedit)) {
+    const iconedSfx = path.join(tmpdir(), `7zSD-iconed-${process.pid}.sfx`);
+    copyFileSync(SFX, iconedSfx);
+    execFileSync(rcedit, [iconedSfx, "--set-icon", iconPath], { stdio: "ignore" });
+    sfxPath = iconedSfx;
+  } else {
+    console.log("！缺 build/icon.ico 或 rcedit.exe，安装包会用 7z 默认图标");
+  }
+
   console.log("→ 拼接自解压壳");
-  const sfxBuf = readFileSync(SFX);
+  const sfxBuf = readFileSync(sfxPath);
   const payloadBuf = readFileSync(payload);
   mkdirSync(DIST, { recursive: true });
   writeFileSync(output, Buffer.concat([sfxBuf, configBuf, payloadBuf]));
@@ -138,6 +162,7 @@ try {
   console.log("注意：未签名。首次运行会弹 SmartScreen「未知发布者」，这是当前已知边界。");
 } finally {
   // payload.7z 留着：它是"复用"的凭据，体积和安装包相当，放进 dist 不进仓库
+  // 带图标的壳是临时副本，留在 %TEMP% 里等系统清理
 }
 
 function dirSize(dir) {
