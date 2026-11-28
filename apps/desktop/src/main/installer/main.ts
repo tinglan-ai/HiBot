@@ -21,6 +21,7 @@ import {
   writeSelfDeleteScript,
 } from "./uninstall.js";
 import { waitForProcessExit } from "./update.js";
+import { createStartupLog } from "../startup-log.js";
 
 /**
  * 安装器主进程。
@@ -125,8 +126,26 @@ let installedExe: string | null = null;
  */
 const MAIN_EXIT_TIMEOUT_MS = 60_000;
 
+const installerStartupLog = createStartupLog();
+let installerCrashHandled = false;
+function handleInstallerCrash(kind: "uncaughtException" | "unhandledRejection", reason: unknown): void {
+  if (installerCrashHandled) return;
+  installerCrashHandled = true;
+  const error = reason instanceof Error ? reason : new Error(String(reason));
+  installerStartupLog.stage("crash", { kind, message: error.message, stack: error.stack ?? "" });
+  console.error("[hibot] installer crashed", error);
+  app.exit(1);
+}
+
+process.on("uncaughtException", (error) => handleInstallerCrash("uncaughtException", error));
+process.on("unhandledRejection", (reason) => handleInstallerCrash("unhandledRejection", reason));
+process.on("exit", () => installerStartupLog.close());
+
 export async function runInstaller(config: { uninstall?: boolean } = {}): Promise<void> {
   const uninstallMode = config.uninstall === true;
+  let pendingRead = false;
+
+  try {
 
   /*
    * 静默更新：主程序在数据目录里留了一张待装单。
@@ -136,16 +155,13 @@ export async function runInstaller(config: { uninstall?: boolean } = {}): Promis
    * 双击安装包，看到的仍然是正常的安装界面。
    */
   if (!uninstallMode) {
+    pendingRead = true;
     const pending = await readPending(dataHome());
     if (pending !== null) {
       await runSilentUpdate(pending);
       return;
     }
   }
-  // 安装器不需要 GPU、不需要多进程沙箱里的那些能力
-  app.setAppUserModelId("com.hibot.installer");
-  app.disableHardwareAcceleration();
-
   await app.whenReady();
 
   const win = new BrowserWindow({
@@ -335,6 +351,23 @@ export async function runInstaller(config: { uninstall?: boolean } = {}): Promis
   });
 
   app.on("window-all-closed", () => app.quit());
+  } catch (error) {
+    if (pendingRead) {
+      try {
+        await clearPending(dataHome());
+      } catch {
+        // Best effort cleanup only.
+      }
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    installerStartupLog.stage("crash", {
+      kind: "installer-startup",
+      message: detail,
+      stack: error instanceof Error ? error.stack ?? "" : "",
+    });
+    dialog.showErrorBox("HiBot 安装器启动失败", `${detail}\n\n启动日志：${installerStartupLog.file}`);
+    app.exit(1);
+  }
 }
 
 /**
@@ -349,8 +382,6 @@ export async function runInstaller(config: { uninstall?: boolean } = {}): Promis
  * 会再走一遍这条失败路径，而他以为自己在正常安装。
  */
 async function runSilentUpdate(pending: PendingUpdate): Promise<void> {
-  app.setAppUserModelId("com.hibot.installer");
-  app.disableHardwareAcceleration();
   await app.whenReady();
 
   // 与安装界面同一个开关：E2E 不该改这台机器的注册表，也不该拉起第二个 HiBot
@@ -406,7 +437,17 @@ async function runSilentUpdate(pending: PendingUpdate): Promise<void> {
 
     await clearPending(dataHome());
     if (!skipSystem) {
-      spawn(result.exePath, [], { detached: true, stdio: "ignore" }).unref();
+      const child = spawn(result.exePath, [], { detached: true, stdio: "ignore" });
+      child.once("error", (error) => {
+        const detail = error instanceof Error ? error.message : String(error);
+        installerStartupLog.stage("crash", {
+          kind: "update-restart",
+          message: detail,
+          stack: error instanceof Error ? error.stack ?? "" : "",
+        });
+        dialog.showErrorBox("HiBot 更新完成但启动失败", detail);
+      });
+      child.unref();
     }
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);

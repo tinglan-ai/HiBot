@@ -169,6 +169,15 @@ async function applyUpdateNow(input: { setupPath: string; version: string }): Pr
     requestedAt: new Date().toISOString(),
   });
   const child = spawn(input.setupPath, [], { detached: true, stdio: "ignore" });
+  child.once("error", (error) => {
+    const detail = error instanceof Error ? error.message : String(error);
+    startupLog.stage("crash", {
+      kind: "update-launch",
+      message: detail,
+      stack: error instanceof Error ? error.stack ?? "" : "",
+    });
+    dialog.showErrorBox("HiBot 更新启动失败", `安装器未能启动：${detail}`);
+  });
   child.unref();
   setTimeout(() => {
     isQuitting = true;
