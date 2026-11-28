@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { electronArgs } from "./launch.js";
 
@@ -98,11 +98,27 @@ async function startGateway(plan: ScriptedCall[]): Promise<{
   };
 }
 
-/** 跑一条 PowerShell 并等它结束（启动/关闭靶子应用用） */
-function powershell(command: string): Promise<void> {
+interface ShellResult {
+  ok: boolean;
+  out: string;
+  /** PowerShell 自己的报错：启动失败和"窗口不在"是两件事，别混成一句 */
+  err: string;
+}
+
+/** 跑一条 PowerShell 并等它结束。带退出码与输出，启动失败不再被吞掉。 */
+function powershell(command: string): Promise<ShellResult> {
   return new Promise((done) => {
-    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { windowsHide: true }, () =>
-      done(),
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+      { windowsHide: true, timeout: 30_000, encoding: "utf8" },
+      (error, stdout, stderr) => {
+        const err = stderr
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .find((line) => line !== "" && !line.startsWith("+") && !line.startsWith("At line"));
+        done({ ok: error === null, out: stdout.trim(), err: err ?? "" });
+      },
     );
   });
 }
@@ -112,27 +128,179 @@ function powershellCheck(command: string): Promise<boolean> {
   return new Promise((done) => {
     execFile(
       "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", command],
-      { windowsHide: true },
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+      { windowsHide: true, timeout: 30_000 },
       (error) => done(error === null),
     );
   });
 }
 
 /**
- * 记事本是 Store 应用，冷启动 3 秒起步，机器忙的时候更久。
- * 固定 sleep 会让用例"这次绿下次红"——那是时钟问题，不是产品问题。
+ * 四段 PowerShell 共用的开头。
+ *
+ * 只能走 -Command，而且 UIAutomationTypes 必须一起 load：TreeScope / PropertyCondition
+ * 定义在它里面，只 load UIAutomationClient 时类型解析是**看运气**的。
  */
-async function waitForNotepad(): Promise<void> {
-  await expect
-    .poll(
-      () =>
-        powershellCheck(
-          "if (Get-Process -Name Notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*无标题*' }) { exit 0 } else { exit 1 }",
-        ),
-      { timeout: 40_000, intervals: [1000] },
-    )
-    .toBe(true);
+const PS_HEAD = [
+  "$ErrorActionPreference='Stop'",
+  "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8",
+  "Add-Type -AssemblyName UIAutomationClient",
+  "Add-Type -AssemblyName UIAutomationTypes",
+  "$AE=[System.Windows.Automation.AutomationElement]",
+  "$TS=[System.Windows.Automation.TreeScope]",
+  "$TC=[System.Windows.Automation.Condition]::TrueCondition",
+].join("; ");
+
+/**
+ * 起 Windows 系统记事本（%WINDIR%\System32\notepad.exe），靶子是一个唯一临时文件。
+ *
+ * 不能裸 `Start-Process notepad`：默认 PATH 里的 notepad 可能解析到 Git-Bash 的 POSIX
+ * sh 脚本，静默起不来；而且 Win11 记事本会恢复上次会话，无标题文档的标题还随内容变，
+ * 按标题定位从起点就不成立。带唯一临时文件名后标题是「xxx.txt - Notepad」：文件名唯一，
+ * 写入内容也不会变。
+ */
+function startNotepadScript(file: string): string {
+  return [
+    PS_HEAD,
+    "Start-Process $env:WINDIR\\System32\\notepad.exe -ArgumentList '" + file + "'",
+  ].join("; ");
+}
+
+/**
+ * 找到标题里含 needle 的记事本窗口，吐出它的 hwnd、PID 与编辑区控件名。
+ *
+ * 用 hwnd / PID 而不是标题做后续定位：hwnd 在整个用例里不变，标题随内容变。
+ * 找不到时把当时的记事本窗口清单一起吐出来："窗口没起来"和"UIA 空手"在报错里能分开。
+ */
+function findNotepadScript(needle: string): string {
+  return [
+    PS_HEAD,
+    "$needle='" + needle + "'",
+    "$ids=@(Get-Process -Name notepad -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })",
+    "$titles=@()",
+    "$hit=$null",
+    "foreach ($k in $AE::RootElement.FindAll($TS::Children,$TC)) { try { $c=$k.Current; if ($ids -contains $c.ProcessId) { $titles+=$c.Name; if ($null -eq $hit -and $c.Name.ToLower().Contains($needle)) { $hit=$k } } } catch {} }",
+    "if ($null -eq $hit) { [PSCustomObject]@{ok=$false;procs=($ids -join ',');titles=($titles -join ' | ')} | ConvertTo-Json -Compress; exit 0 }",
+    "$doc=$null",
+    "foreach ($e in $hit.FindAll($TS::Descendants,$TC)) { try { if ($e.Current.ControlType.ProgrammaticName -eq 'ControlType.Document') { $doc=$e; break } } catch {} }",
+    "[PSCustomObject]@{ok=$true;hwnd=$hit.Current.NativeWindowHandle;title=$hit.Current.Name;doc=$(if ($null -eq $doc) { '' } else { $doc.Current.Name });pid=$hit.Current.ProcessId;procs=($ids -join ',');titles=($titles -join ' | ')} | ConvertTo-Json -Compress",
+  ].join("; ");
+}
+
+/** 一次 UIA 探测的结果。字段一一对应上面脚本吐的 JSON。 */
+interface Probe {
+  ok: boolean;
+  reason?: string;
+  procs?: string;
+  titles?: string;
+  hwnd?: number;
+  title?: string;
+  doc?: string;
+  pid?: number;
+}
+
+interface Notepad {
+  /** 靶子窗口的句柄：整个用例都用它定位 */
+  hwnd: number;
+  /** 起窗口那一刻的标题（证据用） */
+  title: string;
+  /** 编辑区的控件名（set_ui_value 的 name 参数就是它） */
+  doc: string;
+  /** 标题里的文件名片段：给模型指窗口用 */
+  needle: string;
+  /** 本次测试拉起的记事本进程 PID：收尾只杀这一个 */
+  pid: number;
+  dir: string;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms));
+}
+
+/** PowerShell 的输出必须是 JSON。不是就当成一次失败，并把原文塞进 reason。 */
+function parseProbe(output: string): Probe {
+  try {
+    return JSON.parse(output) as Probe;
+  } catch {
+    return { ok: false, reason: "PowerShell 的输出不是 JSON：" + output.slice(0, 300) };
+  }
+}
+
+/** 跑一段探测脚本，允许重读几次：UIA 的树有可能空手，"这一次没读到"不该判成工具没做对。 */
+async function runProbe(script: string, attempts = 3): Promise<Probe> {
+  let last: Probe = { ok: false, reason: "一次都没跑成" };
+  for (let i = 0; i < attempts; i += 1) {
+    const shell = await powershell(script);
+    last = shell.ok ? parseProbe(shell.out) : { ok: false, reason: "PowerShell 失败：out=" + shell.out + " err=" + shell.err };
+    if (last.ok) return last;
+    if (i + 1 < attempts) await sleep(1200);
+  }
+  return last;
+}
+
+/** 失败信息里要说清"读不到"是哪一步读不到，以及当时的现场。 */
+function diag(probe: Probe): string {
+  const parts: string[] = [];
+  if (probe.reason !== undefined) parts.push(probe.reason);
+  if (probe.procs !== undefined) parts.push("记事本进程=" + (probe.procs === "" ? "（一个都没有）" : probe.procs));
+  if (probe.titles !== undefined) parts.push("当时的窗口标题=" + (probe.titles === "" ? "（一个都没有）" : probe.titles));
+  return parts.join("；");
+}
+
+/**
+ * 起一个记事本，靶子是一个空临时文件。
+ *
+ * 窗口挂出来要等：Store 版冷启动实测 3～5 秒，机器忙的时候更久，所以给 30 秒。
+ * 读不到编辑区控件名就直接失败——name 参数要靠它，没有它这条用例根本没法发提示词。
+ */
+async function openNotepad(): Promise<Notepad> {
+  const dir = mkdtempSync(join(tmpdir(), "hibot-e2e-control-notepad-"));
+  const file = join(dir, "cu-control-" + Date.now().toString(36) + ".txt");
+  writeFileSync(file, "", "utf8");
+  const needle = basename(file).toLowerCase();
+
+  const started = await powershell(startNotepadScript(file));
+  expect(started.ok, "起记事本失败：" + started.out + " / " + started.err).toBe(true);
+
+  const startedAt = Date.now();
+  let found: Probe = { ok: false, reason: "还没查过" };
+  while (Date.now() - startedAt < 30_000) {
+    found = await runProbe(findNotepadScript(needle), 1);
+    if (found.ok) break;
+    await sleep(700);
+  }
+  expect(found.ok, "记事本窗口没起来（等了 " + (Date.now() - startedAt) + "ms）。" + diag(found)).toBe(true);
+
+  const hwnd = found.hwnd ?? 0;
+  expect(hwnd, "记事本窗口没有句柄：" + diag(found)).toBeGreaterThan(0);
+  expect(
+    found.doc,
+    "记事本窗口里没找到 ControlType=Document 的编辑区，拿不到控件名（set_ui_value 的 name 参数就靠它）。" + diag(found),
+  ).toBeTruthy();
+
+  console.log(
+    "[control-ui] 记事本就绪 " + (Date.now() - startedAt) + "ms 标题＝「" + (found.title ?? "") + "」编辑区＝「" + (found.doc ?? "") + "」pid=" + (found.pid ?? 0),
+  );
+  if (found.titles !== undefined) console.log("[control-ui] 当时的记事本窗口清单＝" + found.titles);
+
+  return { hwnd, title: found.title ?? "", doc: found.doc ?? "", needle, pid: found.pid ?? 0, dir };
+}
+
+/**
+ * 收尾：只按 PID 杀掉本次测试拉起的记事本进程，删掉本次测试的临时目录。
+ *
+ * 用户的记事本窗口一概不碰；TabState 会话文件绝不删除或修改——我们只删自己建的临时目录。
+ */
+async function closeNotepad(pad: Notepad): Promise<void> {
+  if (pad.pid > 0) {
+    const killed = await powershell("Stop-Process -Id " + pad.pid + " -Force");
+    if (!killed.ok) console.log("[control-ui] 杀记事本失败：" + killed.out + " / " + killed.err);
+  }
+  try {
+    rmSync(pad.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch {
+    // Windows 上刚退出时句柄可能没放完：临时目录残留不该让用例失败
+  }
 }
 
 async function launch(home: string, baseURL: string): Promise<{ win: Page; app: ElectronApplication }> {
@@ -182,7 +350,22 @@ function cleanup(home: string): void {
 test("点一个按钮：审批卡写着要动哪个控件，批准后计算器真的变成 7", async () => {
   test.setTimeout(180_000);
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-control-"));
-  await powershell("Start-Process calc; Start-Sleep -Milliseconds 3500");
+  await powershell("Start-Process calc");
+  // 固定 sleep 在高负载冷启动下会偶发未就绪：轮询等到计算器**目标控件**真正就绪。
+  // 两个实测约束：
+  //   1. CalculatorApp 进程的 MainWindowTitle 恒为空（窗口由 ApplicationFrameHost 承载），
+  //      任务里举例的 MainWindowTitle 方案在本机不成立，改用 UIA 顶层窗口名 + 控件树；
+  //   2. 窗口名出现早于「七」按钮就绪，只等窗口名在高负载下仍有竞态。这里直接等到
+  //      目标控件可被找到——这与工具脚本真正执行的搜索条件一致，就绪即保证工具能命中。
+  await expect
+    .poll(
+      () =>
+        powershellCheck(
+          "Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes; $AE=[System.Windows.Automation.AutomationElement]; $TS=[System.Windows.Automation.TreeScope]; $TC=[System.Windows.Automation.Condition]::TrueCondition; $need='计算器'.ToLower(); $win=$null; foreach ($k in $AE::RootElement.FindAll($TS::Children,$TC)) { try { $c=$k.Current; if ($c.Name.ToLower().Contains($need)) { $win=$k; break } } catch {} }; if ($null -eq $win) { exit 1 }; $btn=$null; foreach ($e in $win.FindAll($TS::Descendants,$TC)) { try { $cc=$e.Current; if ($cc.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $cc.Name -eq '七') { $btn=$e; break } } catch {} }; if ($null -ne $btn) { exit 0 } else { exit 1 }",
+        ),
+      { timeout: 15_000, intervals: [500] },
+    )
+    .toBe(true);
   const gateway = await startGateway([
     { name: "invoke_ui_element", args: { window: "计算器", name: "七", type: "Button" } },
   ]);
@@ -219,18 +402,17 @@ test("点一个按钮：审批卡写着要动哪个控件，批准后计算器�
 test("往输入框填字：记事本里真的出现那段中文", async () => {
   test.setTimeout(180_000);
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-control-"));
-  await powershell("Start-Process notepad");
-  await waitForNotepad();
+  const pad = await openNotepad();
   const gateway = await startGateway([
     {
       name: "set_ui_value",
-      args: { window: "无标题", name: "文本编辑器", value: "这行字是 HiBot 填进去的" },
+      args: { window: pad.needle, name: pad.doc, value: "这行字是 HiBot 填进去的" },
     },
   ]);
   try {
     const { win, app } = await launch(home, gateway.baseURL);
     try {
-      await say(win, "在记事本里写上「这行字是 HiBot 填进去的」");
+      await say(win, "在标题含「" + pad.needle + "」的记事本里写上「这行字是 HiBot 填进去的」");
 
       const approve = win.locator("[data-testid=approval-once]");
       await expect(approve).toBeVisible({ timeout: 60_000 });
@@ -247,10 +429,8 @@ test("往输入框填字：记事本里真的出现那段中文", async () => {
     }
   } finally {
     await gateway.close();
-    // 只关我们自己开的那个：用户的记事本标题是他的文件名，不带"无标题"
-    await powershell(
-      "Get-Process -Name Notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*无标题*' } | Stop-Process -Force",
-    );
+    // 只按 PID 关本次测试拉起的记事本：用户的记事本一概不碰
+    await closeNotepad(pad);
     cleanup(home);
   }
 });

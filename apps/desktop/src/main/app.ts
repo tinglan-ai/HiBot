@@ -16,6 +16,7 @@ import { createStartupLog } from "./startup-log.js";
 import { formatException, symbolizeStack, type ExceptionDetailsLike } from "./renderer-stack.js";
 import { AUTOSTART_ARG, isAutostartEnabled, setAutostart } from "./autostart.js";
 import { createTray, type TrayHandlers } from "./tray.js";
+import { createHostStartOptions } from "./host-options.js";
 import {
   DEFAULT_UI_PREFS,
   WINDOW_BACKGROUND,
@@ -968,7 +969,14 @@ if (!gotLock) {
   void app.whenReady().then(async () => {
     startupLog.stage("ready");
     try {
-      host = await startHost({ secretBox: createSecretBox(), applyUpdate: applyUpdateNow });
+      host = await startHost(
+        createHostStartOptions({
+          // 真实版本必须注入：不传的话 /v1/update/* 的 current 永远是 startHost 默认的 0.1.0
+          version: app.getVersion(),
+          secretBox: createSecretBox(),
+          applyUpdate: applyUpdateNow,
+        }),
+      );
       startupLog.stage("host", { ok: true, origin: host.origin });
     } catch (error) {
       startupLog.stage("host", {

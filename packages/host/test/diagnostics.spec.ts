@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -98,15 +98,48 @@ function readU32(bytes: Uint8Array, at: number): number {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(at, true);
 }
 
-/** 系统自带 tar 能不能用（Windows 10+ 的 C:\\Windows\\System32\\tar.exe 是 bsdtar） */
-const TAR_AVAILABLE = (() => {
+/**
+ * 解析本机该用哪个 tar。
+ *
+ * Windows 的默认 PATH 里常把 Git-Bash 的 GNU tar 排在系统自带 bsdtar 前面，
+ * 而 GNU tar 会把 `D:\...` 里的冒号当远程主机名，列包/解压直接失败。
+ * 所以 win32 上优先用 %SystemRoot%\System32\tar.exe（bsdtar，行为最接近真实
+ * Windows 环境）；它不存在才回退 PATH 里的 "tar"。
+ */
+function resolveTar(): string | null {
+  if (process.platform === "win32") {
+    const systemTar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+    if (existsSync(systemTar)) return systemTar;
+  }
   try {
     execFileSync("tar", ["--version"], { stdio: "ignore" });
-    return true;
+    return "tar";
+  } catch {
+    return null;
+  }
+}
+
+const TAR_CMD = resolveTar();
+
+/**
+ * GNU tar 需要 --force-local 才会把 `D:\...` 当本地路径；bsdtar 不认这个参数，
+ * 所以只在探测到 GNU tar 时追加，不能无脑加。
+ */
+const TAR_FORCE_LOCAL = (() => {
+  if (TAR_CMD === null) return false;
+  try {
+    return /gnu tar/i.test(execFileSync(TAR_CMD, ["--version"], { encoding: "utf8" }));
   } catch {
     return false;
   }
 })();
+
+const TAR_AVAILABLE = TAR_CMD !== null;
+
+/** 拼 tar 的参数：GNU tar 场景前置 --force-local。 */
+function tarArgs(args: string[]): string[] {
+  return TAR_FORCE_LOCAL ? ["--force-local", ...args] : args;
+}
 
 describe("crc32", () => {
   it("空 buffer 是 0", () => {
@@ -158,19 +191,24 @@ describe("createZip", () => {
   });
 
   it.skipIf(!TAR_AVAILABLE)("能被系统 tar 列出并解出原内容", () => {
+    const tar = TAR_CMD!;
     const dir = mkdtempSync(join(tmpdir(), "hibot-zip-"));
-    const zipPath = join(dir, "diag.zip");
-    writeFileSync(zipPath, createZip(entries));
+    try {
+      const zipPath = join(dir, "diag.zip");
+      writeFileSync(zipPath, createZip(entries));
 
-    const listed = execFileSync("tar", ["-tf", zipPath], { encoding: "utf8" });
-    expect(listed).toContain("README.txt");
-    expect(listed).toContain("logs/main.log");
+      const listed = execFileSync(tar, tarArgs(["-tf", zipPath]), { encoding: "utf8" });
+      expect(listed).toContain("README.txt");
+      expect(listed).toContain("logs/main.log");
 
-    const outDir = join(dir, "out");
-    mkdirSync(outDir);
-    execFileSync("tar", ["-xf", zipPath, "-C", outDir]);
-    expect(readFileSync(join(outDir, "README.txt"), "utf8")).toBe("你好，HiBot");
-    expect(readFileSync(join(outDir, "logs", "main.log"), "utf8")).toBe("{\"level\":\"info\"}\n");
+      const outDir = join(dir, "out");
+      mkdirSync(outDir);
+      execFileSync(tar, tarArgs(["-xf", zipPath, "-C", outDir]));
+      expect(readFileSync(join(outDir, "README.txt"), "utf8")).toBe("你好，HiBot");
+      expect(readFileSync(join(outDir, "logs", "main.log"), "utf8")).toBe("{\"level\":\"info\"}\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
   });
 });
 
