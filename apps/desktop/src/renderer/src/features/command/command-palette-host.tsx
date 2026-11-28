@@ -20,6 +20,8 @@ import { buildCommandGroups } from "./sources.js";
  *   把它们放进 effect 依赖会让监听每帧重挂一次。
  */
 export interface CommandPaletteHostProps {
+  /** 首次 Ctrl+K 已由首屏轻量捕获器接住，宿主挂载时直接打开。 */
+  initialOpen?: boolean;
   agents: AgentSummary[];
   currentAgentId: string | null;
   onSelectAgent(agent: AgentSummary): void;
@@ -42,7 +44,7 @@ export interface CommandPaletteHostProps {
 }
 
 export function CommandPaletteHost(props: CommandPaletteHostProps): React.JSX.Element | null {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(props.initialOpen === true);
   const propsRef = useRef(props);
   propsRef.current = props;
   /** 打开状态的同步副本：监听只挂一次，闭包里读不到最新 state */
@@ -95,7 +97,7 @@ export function CommandPaletteHost(props: CommandPaletteHostProps): React.JSX.El
 
     function onKey(event: KeyboardEvent): void {
       // 输入法组词时的按键属于候选词，不能当快捷键
-      if (event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       const context = {
         // platform 在进程生命周期里不会变，首帧读到的那一份就是永远的那一份

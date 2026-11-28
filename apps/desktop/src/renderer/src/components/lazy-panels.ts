@@ -56,7 +56,7 @@ import { type ComponentProps, type ComponentType, type LazyExoticComponent, lazy
  * 包一层只为记一个打点：性能报告里"点击 → 模块求值完"这一段的口径就是它。
  * performance.mark 是几微秒、无分配，打包产物里也会留着（和 main.tsx 的冷启动打点同一套）。
  */
-async function reportLoaded<T>(key: PanelKey, run: () => Promise<T>): Promise<T> {
+async function reportLoaded<T>(key: string, run: () => Promise<T>): Promise<T> {
   const component = await run();
   performance.mark("hibot:panel-loaded:" + key);
   return component;
@@ -75,6 +75,11 @@ const loadGroupCreate = async () =>
   (await import("../features/sessions/components/group-create-modal.js")).GroupCreateModal;
 const loadKeymap = async () => (await import("./keymap-overlay.js")).KeymapOverlay;
 const loadBotForm = async () => (await import("../features/bots/components/bot-form-modal.js")).BotFormModal;
+const loadOnboarding = async () =>
+  (await import("../features/onboarding/onboarding-wizard.js")).OnboardingWizard;
+const loadMemory = async () => (await import("../features/memory/memory-panel.js")).MemoryPanel;
+const loadCommandPaletteHost = async () =>
+  (await import("../features/command/command-palette-host.js")).CommandPaletteHost;
 
 /**
  * 具名导出包成 default 形态是 React.lazy 的要求（它只认 default）。
@@ -90,6 +95,16 @@ export const LazySessionsPanel = lazy(async () => ({ default: await reportLoaded
 export const LazyGroupCreateModal = lazy(async () => ({ default: await reportLoaded("group", loadGroupCreate) }));
 export const LazyKeymapOverlay = lazy(async () => ({ default: await reportLoaded("keymap", loadKeymap) }));
 export const LazyBotFormModal = lazy(async () => ({ default: await reportLoaded("botForm", loadBotForm) }));
+export const LazyOnboardingWizard = lazy(async () => ({
+  default: await reportLoaded("onboarding", loadOnboarding),
+}));
+export const LazyMemoryPanel = lazy(async () => ({ default: await reportLoaded("memory", loadMemory) }));
+export const LazyCommandPaletteHost = lazy(async () => ({
+  default: await reportLoaded("commandPalette", loadCommandPaletteHost),
+}));
+
+/** 命令面板首次按键的预取；宿主本身保持在懒 chunk 里。 */
+export const preloadCommandPaletteHost = () => reportLoaded("commandPalette", loadCommandPaletteHost);
 
 /**
  * 面板 → 预取函数。

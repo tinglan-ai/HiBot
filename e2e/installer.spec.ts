@@ -22,7 +22,7 @@ test("安装器：填一个空目录，点安装，文件落盘且界面走到�
   const { ELECTRON_RUN_AS_NODE: _ignored, ...env } = process.env;
   const app = await electron.launch({
     args: [appRoot, "--install-mode", `--user-data-dir=${join(home, "user-data")}`],
-    env: { ...env, HIBOT_INSTALLER_NO_SYSTEM: "1" },
+    env: { ...env, HIBOT_HOME: home, HIBOT_INSTALLER_NO_SYSTEM: "1" },
   });
 
   try {
@@ -55,7 +55,13 @@ test("安装器：填一个空目录，点安装，文件落盘且界面走到�
       args: [
         "--user-data-dir=" + join(home, "installed-user-data"),
       ],
-      env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: dataHome, HIBOT_MOCK_SCRIPT: "echo" },
+      env: {
+        ...env,
+        HIBOT_HEADLESS: "1",
+        HIBOT_HOME: dataHome,
+        HIBOT_INSTALLER_NO_SYSTEM: "1",
+        HIBOT_MOCK_SCRIPT: "echo",
+      },
     });
     try {
       const installedWin = await installed.firstWindow();

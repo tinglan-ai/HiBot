@@ -48,25 +48,26 @@ import { ArchiveIcon, SearchIcon } from "./components/ui/icons.js";
 import { DelayedSkeleton, EmptyState, ErrorState, Skeleton } from "./components/feedback.js";
 import { OfflineBanner, type OfflinePhase } from "./components/offline-banner.js";
 import { PanelBoundary } from "./components/panel-fallback.js";
-import { MemoryPanel } from "./features/memory/memory-panel.js";
 import {
   LazyApprovalsPanel,
   LazyArchivedPanel,
   LazyBotFormModal,
+  LazyCommandPaletteHost,
   LazyGroupCreateModal,
   LazyKeymapOverlay,
+  LazyMemoryPanel,
+  LazyOnboardingWizard,
   LazySessionsPanel,
   LazySettingsPanel,
   LazyTasksPanel,
   NO_PANELS_LOADED,
   PANEL_PRELOAD,
   mountablePanel,
+  preloadCommandPaletteHost,
   withPanel,
   type LoadedPanels,
   type PanelKey,
 } from "./components/lazy-panels.js";
-import { CommandPaletteHost } from "./features/command/command-palette-host.js";
-import { OnboardingWizard } from "./features/onboarding/onboarding-wizard.js";
 import {
   normalizeResume,
   readOnboarding,
@@ -178,6 +179,12 @@ export function chatLoadErrorFor(sessionId: string | null, error: string | null)
  */
 const APP_KEY_COMMANDS: readonly string[] = [
   "open-search",
+  "open-sessions",
+  "open-tasks",
+  "open-approvals",
+  "open-settings-direct",
+  "open-settings",
+  "new-session",
   "toggle-sidebar",
   "font-larger",
   "font-smaller",
@@ -475,6 +482,7 @@ export function App(): React.JSX.Element {
    * 要靠它知道"现在最上面那层是面板"，否则会一次关两层。
    */
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteRequested, setPaletteRequested] = useState(false);
 
   // null = 还没问过宿主。未配置时首屏要给引导，否则用户对着一个"能打字但发不出去"的框发愣
   const [modelReady, setModelReady] = useState<boolean | null>(null);
@@ -1393,9 +1401,16 @@ export function App(): React.JSX.Element {
    * （命令面板宿主对它那几个动作用的是同一个办法）。
    */
   const keyActionsRef = useRef<Readonly<Record<string, () => void>>>({});
+  const newSessionRef = useRef<() => void>(() => undefined);
   useEffect(() => {
     keyActionsRef.current = {
       "open-search": () => openSessions(true),
+      "open-sessions": () => openSessions(true),
+      "open-tasks": () => openPanel("tasks", () => setTasksOpen(true)),
+      "open-approvals": openApprovalsPanel,
+      "open-settings-direct": () => openPanel("settings", () => setSettingsOpen(true)),
+      "open-settings": () => openPanel("settings", () => setSettingsOpen(true)),
+      "new-session": () => newSessionRef.current(),
       "toggle-sidebar": toggleSidebar,
       "font-larger": largerFont,
       "font-smaller": smallerFont,
@@ -1506,6 +1521,32 @@ export function App(): React.JSX.Element {
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
   }, [keymapOpen, overrides, sendingFor, sessionId]);
+
+  /**
+   * 命令面板宿主是首屏之外的 chunk，但 Ctrl+K 不能等它加载后才开始监听。
+   * 这个轻量捕获器只负责第一次按键：预取并挂载宿主，同时把这次打开意图交给它；
+   * 宿主挂上后接管后续开合与其它命令，避免首屏带入命令面板实现。
+   */
+  useEffect(() => {
+    if (paletteRequested) return;
+    const platform = platformOf(window.hibot.platform);
+    const shortcuts = resolveShortcuts(overrides);
+    function onKey(event: KeyboardEvent): void {
+      if (event.isComposing || event.keyCode === 229) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const editable = isEditableElement(
+        target === null ? null : { tagName: target.tagName, isContentEditable: target.isContentEditable },
+      );
+      const shortcut = shortcuts["open-palette"] ?? null;
+      if (shortcut === null || !matches(event, shortcut, { platform, editable })) return;
+      if (overlayOpenRef.current || document.querySelector(".settings, .onboarding") !== null) return;
+      event.preventDefault();
+      void preloadCommandPaletteHost();
+      setPaletteRequested(true);
+    }
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [overrides, paletteRequested]);
 
   /**
    * 深链（hibot://）落到界面动作。
@@ -2337,6 +2378,7 @@ export function App(): React.JSX.Element {
       return errorText(error);
     }
   }, [client, currentAgent, loadSession, rememberDraft, rememberScroll]);
+  newSessionRef.current = () => void newSession();
 
   /**
    * 新建群聊。
@@ -3354,21 +3396,23 @@ export function App(): React.JSX.Element {
         用户点完示例句会进到一个还没连上的界面，看着像没发出去。
       */}
       {onboardingOpen ? (
-        <OnboardingWizard
-          client={client}
-          draft={onboarding}
-          bot={
-            onboarding.botId === null
-              ? (agents[0] ?? null)
-              : (agents.find((a) => a.id === onboarding.botId) ?? (agents[0] ?? null))
-          }
-          onChange={setOnboarding}
-          // agentId 由向导给：第二步中途关掉再打开时 draft.botId 还是 null，这里猜不出来
-          onSent={finishOnboardingWithSession}
-          onFinish={finishOnboarding}
-          onSkip={skipOnboarding}
-          onBotUpdated={replaceOnboardingBot}
-        />
+        <PanelBoundary>
+          <LazyOnboardingWizard
+            client={client}
+            draft={onboarding}
+            bot={
+              onboarding.botId === null
+                ? (agents[0] ?? null)
+                : (agents.find((a) => a.id === onboarding.botId) ?? (agents[0] ?? null))
+            }
+            onChange={setOnboarding}
+            // agentId 由向导给：第二步中途关掉再打开时 draft.botId 还是 null，这里猜不出来
+            onSent={finishOnboardingWithSession}
+            onFinish={finishOnboarding}
+            onSkip={skipOnboarding}
+            onBotUpdated={replaceOnboardingBot}
+          />
+        </PanelBoundary>
       ) : null}
 
       {keymapOpen ? (
@@ -3381,26 +3425,31 @@ export function App(): React.JSX.Element {
         命令面板宿主（Ctrl+K）。打开状态与键位都在它自己里，App 只给动作——
         面板内容会随"能做什么"一直长，把它塞进 App 会让这个文件继续膨胀。
       */}
-      <CommandPaletteHost
-        agents={agents}
-        currentAgentId={currentAgentId}
-        onSelectAgent={(agent) => void selectAgent(agent)}
-        onOpenSessions={() => openSessions(true)}
-        onNewSession={() => void newSession()}
-        onOpenApprovals={() => {
-          void refreshApprovals();
-          openPanel("approvals", () => setApprovalsOpen(true));
-        }}
-        onOpenTasks={() => openPanel("tasks", () => setTasksOpen(true))}
-        onOpenSettings={() => openPanel("settings", () => setSettingsOpen(true))}
-        onOpenKeymap={() => setKeymapOpen(true)}
-        onNewBot={() => openPanel("botForm", () => setBotFormTarget({ mode: "create" }))}
-        onOpenChange={setPaletteOpen}
-      />
+      {paletteRequested ? (
+        <PanelBoundary>
+          <LazyCommandPaletteHost
+            initialOpen
+            agents={agents}
+            currentAgentId={currentAgentId}
+            onSelectAgent={(agent) => void selectAgent(agent)}
+            onOpenSessions={() => openSessions(true)}
+            onNewSession={() => void newSession()}
+            onOpenApprovals={() => {
+              void refreshApprovals();
+              openPanel("approvals", () => setApprovalsOpen(true));
+            }}
+            onOpenTasks={() => openPanel("tasks", () => setTasksOpen(true))}
+            onOpenSettings={() => openPanel("settings", () => setSettingsOpen(true))}
+            onOpenKeymap={() => setKeymapOpen(true)}
+            onNewBot={() => openPanel("botForm", () => setBotFormTarget({ mode: "create" }))}
+            onOpenChange={setPaletteOpen}
+          />
+        </PanelBoundary>
+      ) : null}
 
       {memoryAgentId === null ? null : (
         <PanelBoundary>
-          <MemoryPanel
+          <LazyMemoryPanel
             agentId={memoryAgentId}
             agentName={agents.find((agent) => agent.id === memoryAgentId)?.name ?? "这个同事"}
             origin={window.hibot.origin}

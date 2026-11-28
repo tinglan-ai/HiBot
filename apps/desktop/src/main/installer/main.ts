@@ -147,210 +147,210 @@ export async function runInstaller(config: { uninstall?: boolean } = {}): Promis
 
   try {
 
-  /*
-   * 静默更新：主程序在数据目录里留了一张待装单。
-   *
-   * 这条分支必须**排在最前面**，也不能被卸载模式认领——"从设置里点卸载"
-   * 绝不该被理解成一次更新。装完之后这张单子会被删掉，所以用户下次自己
-   * 双击安装包，看到的仍然是正常的安装界面。
-   */
-  if (!uninstallMode) {
-    pendingRead = true;
-    const pending = await readPending(dataHome());
-    if (pending !== null) {
-      await runSilentUpdate(pending);
-      return;
-    }
-  }
-  await app.whenReady();
-
-  const win = new BrowserWindow({
-    width: 760,
-    height: 560,
-    // 无边框 + 不可缩放：整个窗口都是我们画的内容，没有系统标题栏
-    frame: false,
-    resizable: false,
-    maximizable: false,
-    backgroundColor: "#130e0c",
-    show: false,
-    webPreferences: {
-      // 同 app.ts：以 app.getAppPath() 为基准，不依赖 __dirname 的层级
-      preload: join(app.getAppPath(), "out", "preload", "installer.js"),
-      sandbox: false,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-
-  win.once("ready-to-show", () => win.show());
-  await win.loadFile(join(app.getAppPath(), "out", "renderer", "installer.html"));
-
-  ipcMain.handle("installer:info", async () => {
-    // 真实体积：界面上写"需要多少空间"的数字必须来自这次要复制的文件本身
-    const files = await listSourceFiles(sourceDir(), "");
-    const bytes = await totalBytes(files);
-    return {
-      mode: uninstallMode ? ("uninstall" as const) : ("install" as const),
-      version: app.getVersion(),
-      defaultDir: defaultTargetDir(),
-      sourceDir: sourceDir(),
-      installSizeBytes: bytes,
-      /** 卸载屏要显示的：装在哪、数据在哪（数据默认不删） */
-      dataDir: dataHome(),
-    };
-  });
-
-  ipcMain.handle("installer:pick-dir", async () => {
-    const result = await dialog.showOpenDialog(win, {
-      title: "选择安装位置",
-      defaultPath: defaultTargetDir(),
-      properties: ["openDirectory", "createDirectory"],
-      buttonLabel: "选这里",
-    });
-    return result.canceled ? null : (result.filePaths[0] ?? null);
-  });
-
-  ipcMain.handle("installer:check-dir", async (_event, targetDir: string) => {
-    return await inspectTarget(targetDir);
-  });
-
-  ipcMain.handle(
-    "installer:start",
-    async (
-      _event,
-      options: {
-        targetDir: string;
-        createDesktopShortcut: boolean;
-        createStartMenuShortcut: boolean;
-        autostart: boolean;
-      },
-    ) => {
-      const progress = reportProgress;
-      try {
-        const result = await runInstall(
-          {
-            sourceDir: sourceDir(),
-            targetDir: options.targetDir,
-            createDesktopShortcut: options.createDesktopShortcut,
-            createStartMenuShortcut: options.createStartMenuShortcut,
-            autostart: options.autostart,
-            desktopDir: desktopDir(),
-            startMenuDir: startMenuPrograms(),
-            appData: process.env.APPDATA ?? "",
-          },
-          progress,
-        );
-
-        // 快捷方式放在复制之后：指向的文件必须已经存在
-        const exe = result.exePath;
-
-        /*
-         * 自动化测试开关：E2E 每跑一次就往用户的桌面和注册表里写东西，跑十几次之后
-         * 这台机器就脏了。设了这个变量就只做"复制文件"，系统集成一律跳过。
-         * 和 HIBOT_HEADLESS 同一类东西：只给测试用，产品路径永远走下面那段。
-         */
-        const skipSystem = process.env.HIBOT_INSTALLER_NO_SYSTEM === "1";
-
-        if (!skipSystem) {
-          const shortcut = { target: exe, icon: exe, iconIndex: 0, description: "HiBot" };
-          if (options.createDesktopShortcut) {
-            shell.writeShortcutLink(join(desktopDir(), "HiBot.lnk"), "create", shortcut);
-          }
-          if (options.createStartMenuShortcut) {
-            const folder = join(startMenuPrograms(), "HiBot");
-            try {
-              await execFileAsync("cmd", ["/c", "mkdir", folder], { windowsHide: true });
-            } catch {
-              // 目录已存在就算了
-            }
-            shell.writeShortcutLink(join(folder, "HiBot.lnk"), "create", shortcut);
-          }
-
-          // 卸载信息：让"设置 → 应用"里能看到 HiBot 并能卸掉
-          const uninstall = uninstallRegistryValues({
-            targetDir: result.targetDir,
-            exePath: exe,
-            version: app.getVersion(),
-            appData: process.env.APPDATA ?? "",
-          });
-          for (const [name, value] of uninstall.values) {
-            await regAdd(uninstall.key, name, value);
-          }
-
-          if (options.autostart) {
-            const auto = autostartRegistryValue(exe);
-            await regAdd(auto.key, auto.name, auto.value);
-          }
-        }
-
-        installedExe = exe;
-        return { ok: true as const, targetDir: result.targetDir, exePath: exe };
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        // Windows 上最常见的两种：目标目录里的程序正在运行（EBUSY）、磁盘满（ENOSPC）
-        const friendly = /EBUSY|EPERM|EACCES/i.test(detail)
-          ? `有文件写不进去，通常是因为 HiBot 还开着。先关掉它再试。（${detail}）`
-          : detail;
-        return { ok: false as const, detail: friendly };
+    /*
+     * 静默更新：主程序在数据目录里留了一张待装单。
+     *
+     * 这条分支必须**排在最前面**，也不能被卸载模式认领——"从设置里点卸载"
+     * 绝不该被理解成一次更新。装完之后这张单子会被删掉，所以用户下次自己
+     * 双击安装包，看到的仍然是正常的安装界面。
+     */
+    if (!uninstallMode) {
+      pendingRead = true;
+      const pending = await readPending(dataHome());
+      if (pending !== null) {
+        await runSilentUpdate(pending);
+        return;
       }
-    },
-  );
-
-  /**
-   * 卸载。
-   *
-   * 顺序有讲究：先做安全检查（认不认得这个目录），再删快捷方式与注册表，
-   * 最后把程序目录交给延时脚本——正在运行的 exe 删不掉自己，硬删只会留下半个目录。
-   */
-  ipcMain.handle("installer:uninstall", async (_event, options: { deleteData: boolean }) => {
-    const dir = sourceDir();
-    try {
-      await assertInstalledLayout(dir);
-    } catch (error) {
-      return {
-        ok: false as const,
-        detail: error instanceof Error ? error.message : "这个目录不能卸载。",
-      };
     }
+    await app.whenReady();
 
-    const paths = shortcutPaths({ desktopDir: desktopDir(), startMenuDir: startMenuPrograms() });
-    await removeShortcutsAndSize({
-      installDir: dir,
-      exePath: join(dir, "HiBot.exe"),
-      desktopShortcut: paths.desktop,
-      startMenuDir: join(startMenuPrograms(), "HiBot"),
+    const win = new BrowserWindow({
+      width: 760,
+      height: 560,
+      // 无边框 + 不可缩放：整个窗口都是我们画的内容，没有系统标题栏
+      frame: false,
+      resizable: false,
+      maximizable: false,
+      backgroundColor: "#130e0c",
+      show: false,
+      webPreferences: {
+        // 同 app.ts：以 app.getAppPath() 为基准，不依赖 __dirname 的层级
+        preload: join(app.getAppPath(), "out", "preload", "installer.js"),
+        sandbox: false,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
     });
 
-    // 卸载项与自启项都清掉，否则"应用"列表里会留下一条点不动的记录
-    await regDelete("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HiBot");
-    await regDeleteValue("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "HiBot");
+    win.once("ready-to-show", () => win.show());
+    await win.loadFile(join(app.getAppPath(), "out", "renderer", "installer.html"));
 
-    // 程序文件与（可选的）用户数据交给退出后执行的脚本
-    const script = selfDeleteScript(dir, options.deleteData ? dataHome() : null);
-    const scriptPath = await writeSelfDeleteScript(script);
-    spawn("cmd.exe", ["/c", scriptPath], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    }).unref();
+    ipcMain.handle("installer:info", async () => {
+      // 真实体积：界面上写"需要多少空间"的数字必须来自这次要复制的文件本身
+      const files = await listSourceFiles(sourceDir(), "");
+      const bytes = await totalBytes(files);
+      return {
+        mode: uninstallMode ? ("uninstall" as const) : ("install" as const),
+        version: app.getVersion(),
+        defaultDir: defaultTargetDir(),
+        sourceDir: sourceDir(),
+        installSizeBytes: bytes,
+        /** 卸载屏要显示的：装在哪、数据在哪（数据默认不删） */
+        dataDir: dataHome(),
+      };
+    });
 
-    return { ok: true as const, installDir: dir, deletesData: options.deleteData };
-  });
+    ipcMain.handle("installer:pick-dir", async () => {
+      const result = await dialog.showOpenDialog(win, {
+        title: "选择安装位置",
+        defaultPath: defaultTargetDir(),
+        properties: ["openDirectory", "createDirectory"],
+        buttonLabel: "选这里",
+      });
+      return result.canceled ? null : (result.filePaths[0] ?? null);
+    });
 
-  ipcMain.handle("installer:launch", async () => {
-    if (installedExe !== null) await shell.openPath(installedExe);
-    app.quit();
-  });
+    ipcMain.handle("installer:check-dir", async (_event, targetDir: string) => {
+      return await inspectTarget(targetDir);
+    });
 
-  ipcMain.handle("installer:minimize", () => {
-    win.minimize();
-  });
+    ipcMain.handle(
+      "installer:start",
+      async (
+        _event,
+        options: {
+          targetDir: string;
+          createDesktopShortcut: boolean;
+          createStartMenuShortcut: boolean;
+          autostart: boolean;
+        },
+      ) => {
+        const progress = reportProgress;
+        try {
+          const result = await runInstall(
+            {
+              sourceDir: sourceDir(),
+              targetDir: options.targetDir,
+              createDesktopShortcut: options.createDesktopShortcut,
+              createStartMenuShortcut: options.createStartMenuShortcut,
+              autostart: options.autostart,
+              desktopDir: desktopDir(),
+              startMenuDir: startMenuPrograms(),
+              appData: process.env.APPDATA ?? "",
+            },
+            progress,
+          );
 
-  ipcMain.handle("installer:close", () => {
-    app.quit();
-  });
+          // 快捷方式放在复制之后：指向的文件必须已经存在
+          const exe = result.exePath;
 
-  app.on("window-all-closed", () => app.quit());
+          /*
+           * 自动化测试开关：E2E 每跑一次就往用户的桌面和注册表里写东西，跑十几次之后
+           * 这台机器就脏了。设了这个变量就只做"复制文件"，系统集成一律跳过。
+           * 和 HIBOT_HEADLESS 同一类东西：只给测试用，产品路径永远走下面那段。
+           */
+          const skipSystem = process.env.HIBOT_INSTALLER_NO_SYSTEM === "1";
+
+          if (!skipSystem) {
+            const shortcut = { target: exe, icon: exe, iconIndex: 0, description: "HiBot" };
+            if (options.createDesktopShortcut) {
+              shell.writeShortcutLink(join(desktopDir(), "HiBot.lnk"), "create", shortcut);
+            }
+            if (options.createStartMenuShortcut) {
+              const folder = join(startMenuPrograms(), "HiBot");
+              try {
+                await execFileAsync("cmd", ["/c", "mkdir", folder], { windowsHide: true });
+              } catch {
+                // 目录已存在就算了
+              }
+              shell.writeShortcutLink(join(folder, "HiBot.lnk"), "create", shortcut);
+            }
+
+            // 卸载信息：让"设置 → 应用"里能看到 HiBot 并能卸掉
+            const uninstall = uninstallRegistryValues({
+              targetDir: result.targetDir,
+              exePath: exe,
+              version: app.getVersion(),
+              appData: process.env.APPDATA ?? "",
+            });
+            for (const [name, value] of uninstall.values) {
+              await regAdd(uninstall.key, name, value);
+            }
+
+            if (options.autostart) {
+              const auto = autostartRegistryValue(exe);
+              await regAdd(auto.key, auto.name, auto.value);
+            }
+          }
+
+          installedExe = exe;
+          return { ok: true as const, targetDir: result.targetDir, exePath: exe };
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          // Windows 上最常见的两种：目标目录里的程序正在运行（EBUSY）、磁盘满（ENOSPC）
+          const friendly = /EBUSY|EPERM|EACCES/i.test(detail)
+            ? `有文件写不进去，通常是因为 HiBot 还开着。先关掉它再试。（${detail}）`
+            : detail;
+          return { ok: false as const, detail: friendly };
+        }
+      },
+    );
+
+    /**
+     * 卸载。
+     *
+     * 顺序有讲究：先做安全检查（认不认得这个目录），再删快捷方式与注册表，
+     * 最后把程序目录交给延时脚本——正在运行的 exe 删不掉自己，硬删只会留下半个目录。
+     */
+    ipcMain.handle("installer:uninstall", async (_event, options: { deleteData: boolean }) => {
+      const dir = sourceDir();
+      try {
+        await assertInstalledLayout(dir);
+      } catch (error) {
+        return {
+          ok: false as const,
+          detail: error instanceof Error ? error.message : "这个目录不能卸载。",
+        };
+      }
+
+      const paths = shortcutPaths({ desktopDir: desktopDir(), startMenuDir: startMenuPrograms() });
+      await removeShortcutsAndSize({
+        installDir: dir,
+        exePath: join(dir, "HiBot.exe"),
+        desktopShortcut: paths.desktop,
+        startMenuDir: join(startMenuPrograms(), "HiBot"),
+      });
+
+      // 卸载项与自启项都清掉，否则"应用"列表里会留下一条点不动的记录
+      await regDelete("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HiBot");
+      await regDeleteValue("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "HiBot");
+
+      // 程序文件与（可选的）用户数据交给退出后执行的脚本
+      const script = selfDeleteScript(dir, options.deleteData ? dataHome() : null);
+      const scriptPath = await writeSelfDeleteScript(script);
+      spawn("cmd.exe", ["/c", scriptPath], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      }).unref();
+
+      return { ok: true as const, installDir: dir, deletesData: options.deleteData };
+    });
+
+    ipcMain.handle("installer:launch", async () => {
+      if (installedExe !== null) await shell.openPath(installedExe);
+      app.quit();
+    });
+
+    ipcMain.handle("installer:minimize", () => {
+      win.minimize();
+    });
+
+    ipcMain.handle("installer:close", () => {
+      app.quit();
+    });
+
+    app.on("window-all-closed", () => app.quit());
   } catch (error) {
     if (pendingRead) {
       try {

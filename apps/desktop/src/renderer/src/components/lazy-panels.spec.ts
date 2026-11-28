@@ -6,8 +6,11 @@ import {
   LazyApprovalsPanel,
   LazyArchivedPanel,
   LazyBotFormModal,
+  LazyCommandPaletteHost,
   LazyGroupCreateModal,
   LazyKeymapOverlay,
+  LazyMemoryPanel,
+  LazyOnboardingWizard,
   LazySessionsPanel,
   LazySettingsPanel,
   LazyTasksPanel,
@@ -32,10 +35,13 @@ const ALL_PANELS = {
   group: LazyGroupCreateModal,
   keymap: LazyKeymapOverlay,
   botForm: LazyBotFormModal,
+  commandPalette: LazyCommandPaletteHost,
+  memory: LazyMemoryPanel,
+  onboarding: LazyOnboardingWizard,
 };
 
 describe("懒加载面板清单", () => {
-  it("八个面板都是 React.lazy 对象，而不是被同步 import 进来的组件", () => {
+  it("所有弹层都是 React.lazy 对象，而不是被同步 import 进来的组件", () => {
     // 这条是这次改动最核心的验收：只要有一个面板被写成普通 import，
     // 它就会跟着首屏 bundle 一起下发，代码分割等于没做，而界面上完全看不出来。
     for (const [key, panel] of Object.entries(ALL_PANELS)) {
