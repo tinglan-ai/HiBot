@@ -133,11 +133,7 @@ export function ArchivedPanel({
           </ul>
         )}
 
-        <div className="settings__actions">
-          <button className="btn btn--ghost" onClick={onClose}>
-            关闭
-          </button>
-        </div>
+        <button type="button" className="dialog-close" aria-label="关闭" onClick={onClose}>×</button>
       </div>
     </div>
   );

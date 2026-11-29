@@ -516,18 +516,6 @@
   position: relative;
 }
 
-/* 群聊：顶栏人数、面板里的成员多选、会话行的人数标记 */
-.topbar__group {
-  margin-left: 6px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--color-hover);
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  line-height: 18px;
-  white-space: nowrap;
-}
-
 .session-row__group {
   display: inline-flex;
   flex: 0 0 auto;
@@ -542,55 +530,4 @@
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
-}
-
-.group-members {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 4px 0 12px;
-  max-height: 240px;
-  overflow-y: auto;
-}
-
-.group-members__host,
-.group-member {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-text-primary);
-  font-size: 13px;
-}
-
-/* 主 Bot 不是"可选之一"：用浅底块区分（不用虚线） */
-.group-members__host {
-  border-color: var(--color-border);
-  background: var(--color-surface-2);
-}
-
-.group-member {
-  cursor: pointer;
-}
-
-.group-member:hover {
-  background: var(--color-hover);
-}
-
-.group-member input {
-  margin: 0;
-}
-
-.group-member__emoji,
-.group-members__emoji {
-  font-size: 16px;
-}
-
-.group-members__tag {
-  margin-left: auto;
-  color: var(--color-text-tertiary);
-  font-size: 11px;
 }

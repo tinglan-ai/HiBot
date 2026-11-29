@@ -39,6 +39,7 @@ async function openApp(script = "echo"): Promise<Session> {
     const win = await app.firstWindow();
     await win.waitForLoadState("domcontentloaded");
     await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
+    await expect(win.getByTestId("composer")).toBeEnabled();
     const cdp = await win.context().newCDPSession(win);
     await cdp.send("Network.enable");
     return {

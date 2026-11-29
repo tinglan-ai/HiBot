@@ -5,8 +5,13 @@
 /*
  * 分段控件：外层一块浅色轨道，选中项浮成白底小卡片。
  * 比起下划线页签，它更能说明"这是同一块内容的两种看法"，也不会和下面的卡片抢视觉重量。
+ *
+ * 滑块复用 46-appearance.css 的 GPU 滑块：::before 绝对定位，位置由 :has() 从
+ * aria-pressed 读出来，不新增 DOM、不碰 React 状态。审批是两页签、记忆是三页签，
+ * 滑块宽度与位移按页签数分别算。
  */
 .approvals-tabs {
+  position: relative;
   display: flex;
   gap: 4px;
   margin: var(--space-2) 0 var(--space-5);
@@ -16,7 +21,43 @@
   background: var(--color-surface-2);
 }
 
+/* 滑块：默认按两页签算宽度（审批中心）。宽度 = (内宽 - 两道缝) / 页签数 */
+.approvals-tabs::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 0;
+  width: calc((100% - 12px) / 2);
+  height: calc(100% - 8px);
+  border-radius: calc(var(--radius-md) - 4px);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  pointer-events: none;
+  transition: transform var(--dur-base) var(--ease-out-quint);
+}
+
+/* 两页签：滑到第二格 */
+.approvals-tabs:has(> .approvals-tab:nth-child(2)[aria-pressed="true"])::before {
+  transform: translateX(calc(100% + 4px));
+}
+
+/* 三页签（记忆）：宽度按三格重算，滑到第二/第三格 */
+.approvals-tabs:has(> .approvals-tab:nth-child(3))::before {
+  width: calc((100% - 16px) / 3);
+}
+
+.approvals-tabs:has(> .approvals-tab:nth-child(3)[aria-pressed="true"])::before {
+  transform: translateX(calc(200% + 8px));
+}
+
+[data-theme="dark"] .approvals-tabs::before {
+  background: var(--color-raised);
+}
+
 .approvals-tab {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   flex: 1 1 0;
   align-items: center;
@@ -46,11 +87,9 @@
 }
 
 .approvals-tab--active {
-  border-color: var(--color-border);
-  background: var(--color-surface);
+  /* 底色与阴影都由滑块承担，这里只负责文字：字重 + 主文字色 */
   color: var(--color-text-primary);
   font-weight: 600;
-  box-shadow: var(--shadow-card);
 }
 
 .approvals-tab__count {

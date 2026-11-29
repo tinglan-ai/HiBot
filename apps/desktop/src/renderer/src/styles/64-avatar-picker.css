@@ -149,50 +149,6 @@
   line-height: 1;
 }
 
-/* ---------- emoji 兜底（与预设同一套选择语言） ---------- */
-.bot-emoji {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.bot-emoji__option {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  font-size: var(--text-md);
-  line-height: 1;
-  cursor: pointer;
-  transition:
-    transform var(--dur-fast) var(--ease-out-quint),
-    background var(--dur-fast) var(--ease-out-quint),
-    border-color var(--dur-fast) var(--ease-out-quint),
-    box-shadow var(--dur-fast) var(--ease-out-quint);
-}
-
-.bot-emoji__option:hover {
-  border-color: var(--color-border-strong);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-card);
-  transform: translateY(-1px);
-}
-
-.bot-emoji__option:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 2px;
-}
-
-.bot-emoji__option--active {
-  border-color: var(--color-brand-solid);
-  background: color-mix(in srgb, var(--brand-500) 12%, var(--color-surface));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 14%, transparent);
-}
-
 /* 窄窗：预设从 6 列退到 4 列，图块不挤成一条线 */
 @media (max-width: 560px) {
   .avatar-picker__grid {
@@ -207,6 +163,7 @@
   border-radius: 50%;
   object-fit: cover;
   display: block;
-  background: #fff;
+  /* 透明底：图块未加载时露出卡片底色，而不是写死一块白（暗色下会刺眼） */
+  background: transparent;
 }
 

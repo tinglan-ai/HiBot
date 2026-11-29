@@ -101,6 +101,7 @@ async function launch(home: string): Promise<{ app: ElectronApplication; win: Pa
 /** 打开设置并等「更新」区挂上来（面板是懒加载的） */
 async function openUpdate(win: Page): Promise<void> {
   await win.locator("[data-testid=open-settings]").click();
+  await win.getByTestId("settings-nav-update").click();
   await expect(win.locator("[data-testid=settings-update]")).toBeVisible({ timeout: 20_000 });
   await expect(win.locator("[data-testid=update-current]")).toContainText("0.1.0", {
     timeout: 20_000,

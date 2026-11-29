@@ -259,17 +259,22 @@ test("偏好跨窗口实时生效：主题 / 减少动效 / 快捷键改在一�
       // 只多出一扇：注册表里登记这条命令不该让渲染器再开一次窗（一次按键两件事）
       await expect.poll(() => app.windows().length, { timeout: 10_000 }).toBe(2);
 
-      // 1) 主题：A 里按 Ctrl+Shift+P，B 的 <html data-theme> 自己变（storage 事件，不重载）
+      // 1) 主题快捷键由懒加载的命令面板宿主管理，先加载它再验证跨窗口 storage 同步。
       const themeBefore = await themeOf(win);
       await win.locator("[data-testid=composer]").click();
+      await win.keyboard.press("Control+K");
+      await expect(win.locator("[data-testid=command-palette]")).toBeVisible({ timeout: 10_000 });
       await win.keyboard.press("Control+Shift+P");
       await expect.poll(() => themeOf(win)).not.toBe(themeBefore);
       const themeAfter = await themeOf(win);
       await expect.poll(() => themeOf(winB), { timeout: 10_000 }).toBe(themeAfter);
+      await win.keyboard.press("Escape");
+      await expect(win.locator("[data-testid=command-palette]")).toHaveCount(0, { timeout: 10_000 });
 
       // 2) 减少动效：A 里勾上，B 的 <html data-motion> 跟着出现
       await win.locator("[data-testid=open-settings]").click();
       await expect(win.locator("[data-testid=settings-panel]")).toBeVisible({ timeout: 15_000 });
+      await win.getByTestId("settings-nav-appearance").click();
       await win.locator("[data-testid=settings-reduced-motion]").click();
       await expect.poll(() => motionOf(win)).toBe("reduced");
       await expect.poll(() => motionOf(winB), { timeout: 10_000 }).toBe("reduced");

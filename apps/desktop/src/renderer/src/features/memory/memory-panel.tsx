@@ -427,11 +427,9 @@ export function MemoryPanelView({
           </section>
         ) : null}
 
-        <div className="settings__actions">
-          <button type="button" className="btn btn--ghost" data-testid="memory-close" onClick={onClose}>
-            关闭
-          </button>
-        </div>
+        <button type="button" className="dialog-close" aria-label="关闭" data-testid="memory-close" onClick={onClose}>
+          ×
+        </button>
       </div>
     </div>
   );

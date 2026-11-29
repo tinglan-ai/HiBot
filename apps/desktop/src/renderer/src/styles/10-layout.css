@@ -23,6 +23,28 @@
   background: var(--color-sidebar);
 }
 
+@media (min-width: 900px) {
+  .workspace { column-gap: 0; }
+
+  .sidebar {
+    min-width: 0;
+    margin-right: 10px;
+    transition:
+      flex-basis var(--dur-base) var(--ease-out-quint),
+      margin-right var(--dur-base) var(--ease-out-quint),
+      padding-inline var(--dur-base) var(--ease-out-quint),
+      border-width var(--dur-base) var(--ease-out-quint);
+  }
+
+  .sidebar[data-collapsed="true"] {
+    flex-basis: 0;
+    margin-right: 0;
+    padding-inline: 0;
+    border-width: 0;
+    visibility: hidden;
+  }
+}
+
 .sidebar__title {
   display: flex;
   align-items: center;

@@ -43,13 +43,13 @@ async function launch(home: string): Promise<{ app: ElectronApplication; win: Pa
 /** 打开设置，等「权限」区拿到宿主现状（没拉到之前三个档位是禁用的） */
 async function openSettings(win: Page): Promise<void> {
   await win.locator("[data-testid=open-settings]").click();
+  await win.getByTestId("settings-nav-permission").click();
   await expect(win.locator("[data-testid=settings-permission]")).toBeVisible({ timeout: 15_000 });
   await expect(win.locator("[data-testid=settings-permission-workspace]")).toBeEnabled({ timeout: 10_000 });
 }
 
 async function closeSettings(win: Page): Promise<void> {
-  // 面板底部的「关闭」：设置面板自己的按钮，页面上只有这一个同名的
-  await win.locator("[data-testid=settings-panel]").getByRole("button", { name: "关闭", exact: true }).click();
+  await win.getByRole("button", { name: "关闭设置", exact: true }).click();
   await expect(win.locator("[data-testid=settings-panel]")).toHaveCount(0, { timeout: 10_000 });
 }
 
@@ -100,13 +100,23 @@ test("设置里改全局档位：Bot 的上限跟着变，改回去也立刻回�
         await expect(win.locator("[data-testid=settings-permission-note]")).toContainText("硬上限");
 
         // 权限在「系统」上面：先答"它能动我多少东西"，再答"应用怎么活着"
-        const order = await win.evaluate(() => {
-          const permission = document.querySelector<HTMLElement>("[data-testid=settings-permission]");
-          const system = document.querySelector<HTMLElement>("[data-testid=settings-system]");
-          if (!permission || !system) throw new Error("权限区或系统区没渲染出来");
-          return { permissionBottom: permission.getBoundingClientRect().bottom, systemTop: system.getBoundingClientRect().top };
-        });
-        expect(order.systemTop).toBeGreaterThanOrEqual(order.permissionBottom);
+        const nav = win.getByRole("navigation", { name: "设置分类" });
+        const labels = await nav.getByRole("button").allTextContents();
+        expect(labels).toContain("权限");
+        expect(labels.indexOf("系统")).toBeGreaterThan(labels.indexOf("权限"));
+        await expect(nav.getByTestId("settings-nav-permission")).toHaveAttribute("aria-pressed", "true");
+        await expect(win.getByTestId("settings-save")).toHaveCount(0);
+        await nav.getByTestId("settings-nav-system").click();
+        await expect(nav.getByTestId("settings-nav-system")).toHaveAttribute("aria-pressed", "true");
+        await expect(win.getByTestId("settings-permission")).toHaveCount(0);
+        await expect(win.getByTestId("settings-system")).toBeVisible();
+        await win.getByTestId("settings-close-tray").click({ trial: true });
+        await nav.getByTestId("settings-nav-providers").click();
+        await expect(win.locator(".settings__form").getByTestId("settings-save")).toBeVisible();
+        await expect(win.locator(".settings__form").getByTestId("settings-test")).toBeVisible();
+        await nav.getByTestId("settings-nav-image").click();
+        await expect(win.getByTestId("settings-image")).toBeVisible();
+        await expect(win.getByTestId("settings-save")).toHaveCount(0);
 
         await closeSettings(win);
 

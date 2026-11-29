@@ -100,6 +100,26 @@
   font-variant-ligatures: none;
 }
 
+/*
+ * 用户气泡内的代码与引用：自洽高对比。
+ *
+ * 用户气泡是深色实底 + 白字。里面的行内 code、pre / .md-code 代码块都带浅底，
+ * 若沿用气泡的白字，白字压在浅底上会隐身（约 1.14:1 不可读）。这里给它们一套
+ * 不随气泡白字、也不随主题色变的高对比版本：底走中性 surface，字走主文字色，
+ * 浅/深色与 8 个 accent 下都清晰可读。
+ */
+.msg--user .msg__text code,
+.msg--user .msg__text pre,
+.msg--user .msg__text .md-code pre {
+  color: var(--color-text-primary);
+}
+
+.msg--user .msg__text blockquote {
+  /* 引用块无底，直接落在深色气泡上：白字即可，别用次级灰（浅色主题下仅约 2.3:1） */
+  color: var(--color-user-bubble-text);
+  border-left-color: color-mix(in srgb, var(--brand-500) 60%, transparent);
+}
+
 /* ---------- 围栏代码块：语言条 + 复制 + 代码体 ---------- */
 .msg__text .md-code {
   margin: 0 0 12px;

@@ -9,6 +9,7 @@ describe("内联错误条组件", () => {
   it("显示原因、重试与关闭；重试中禁用按钮", () => {
     const html = renderToStaticMarkup(
       createElement(ErrorBar, {
+        onOpenUsage: () => undefined,
         error: "网关返回 500",
         retryLabel: "重新生成",
         retrying: false,
@@ -25,6 +26,7 @@ describe("内联错误条组件", () => {
   it("重试中按钮禁用，防止连点", () => {
     const html = renderToStaticMarkup(
       createElement(ErrorBar, {
+        onOpenUsage: () => undefined,
         error: "连接失败",
         retryLabel: "重试",
         retrying: true,
@@ -41,6 +43,7 @@ describe("内联错误条组件", () => {
   it("没有可重试动作时只显示原因与关闭", () => {
     const html = renderToStaticMarkup(
       createElement(ErrorBar, {
+        onOpenUsage: () => undefined,
         error: "读取历史失败",
         retryLabel: null,
         retrying: false,

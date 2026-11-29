@@ -162,6 +162,30 @@
   color: var(--color-text-secondary);
 }
 
+/* 工具参数 / 审批参数：平滑手风琴展开（渐进增强，不支持的内核瞬时开合） */
+@supports (interpolate-size: allow-keywords) and selector(::details-content) {
+  :is(.tool__args, .approval__args, .persona-history-box, .persona-editor__extra)::details-content {
+    interpolate-size: allow-keywords;
+    block-size: 0;
+    overflow: clip;
+    transition:
+      block-size var(--dur-base) var(--ease-out-quint),
+      content-visibility var(--dur-base) allow-discrete;
+  }
+
+  :is(.tool__args, .approval__args, .persona-history-box, .persona-editor__extra)[open]::details-content {
+    block-size: auto;
+  }
+
+  [data-motion="reduced"] *::details-content {
+    transition: none !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *::details-content { transition: none !important; }
+  }
+}
+
 .tool__args summary:hover { color: var(--color-text-secondary); }
 
 .tool__args summary:focus-visible {
@@ -657,6 +681,23 @@
   color: var(--color-text-tertiary);
   box-shadow: none;
   opacity: 1;
+  cursor: default;
+}
+
+/*
+ * 危险实色按钮：删除这类"不可撤销"的确认主按钮用实色红，而不是品牌紫。
+ * 底色走 --color-danger-solid（亮暗两套都配白字达标），不随主题色变。
+ */
+.btn--danger-solid {
+  background: var(--color-danger-solid);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 1px 2px rgb(20 12 8 / 10%);
+}
+
+.btn--danger-solid:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger-solid) 88%, #000);
+  box-shadow: 0 2px 6px rgb(20 12 8 / 14%);
 }
 
 /*

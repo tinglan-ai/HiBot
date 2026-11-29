@@ -1,8 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { HibotClient } from "./client.js";
-import { SettingsPanel } from "../features/settings/components/settings-panel.js";
+import { AppearanceSection } from "../features/settings/components/settings-panel.js";
 import {
   ACCENT_STORAGE_KEY,
   DEFAULT_THEME,
@@ -363,12 +362,9 @@ describe("设置面板的外观区", () => {
     // 先回到默认状态，别让前面的用例留下的深色/换色影响 aria-pressed
     initWith();
     const html = renderToStaticMarkup(
-      createElement(SettingsPanel, {
-        client: {} as HibotClient,
+      createElement(AppearanceSection, {
         motion: "system",
         onMotionChange: () => undefined,
-        onClose: () => undefined,
-        onSaved: () => undefined,
       }),
     );
 
@@ -376,7 +372,7 @@ describe("设置面板的外观区", () => {
       expect(html).toContain(`data-testid="theme-mode-${mode}"`);
     }
     expect(html.match(/class="appearance__segment"/g)?.length).toBe(3);
-    // 默认「跟随系统」：三个按钮里恰好一个被按下
+    // 默认「跟随系统」和紫罗兰：每组选中一个
     expect(html.match(/aria-pressed="true"/g)?.length).toBe(2); // 一个主题 + 一个主题色
 
     for (const accent of THEME_ACCENTS) {

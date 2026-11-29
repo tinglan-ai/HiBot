@@ -756,7 +756,7 @@ export function SessionsPanel({
               </button>
               <button
                 type="button"
-                className="btn btn--sm"
+                className="btn btn--sm btn--danger-solid"
                 onClick={() => void confirmDelete()}
                 disabled={deleting}
                 data-testid="session-delete-ok"
@@ -946,11 +946,7 @@ export function SessionsPanel({
           </ul>
         )}
 
-        <div className="settings__actions">
-          <button className="btn btn--ghost" onClick={onClose}>
-            关闭
-          </button>
-        </div>
+        <button type="button" className="dialog-close" aria-label="关闭" onClick={onClose}>×</button>
       </div>
     </div>
   );

@@ -125,17 +125,21 @@ test("状态胶囊：连上只留一个点，未连接必须把话说出来", as
       if (online === null) return null;
       // 真断线造不出来（宿主跑在主进程里，E2E 够不到），于是把未连接态的 class
       // 套到同一段 CSS 上量一次：它必须把文字放回来。状态不能只靠颜色表达。
+      const onlineProbe = online.cloneNode(true) as HTMLElement;
+      onlineProbe.style.cssText = "position: fixed; left: -10000px; top: 0;";
+      document.body.append(onlineProbe);
       const offline = document.createElement("span");
       offline.className = "pill pill--bad";
       offline.textContent = "未连接";
       online.parentElement?.append(offline);
       const measured = {
         onlineText: online.textContent?.trim() ?? "",
-        onlineWidth: online.getBoundingClientRect().width,
+        onlineWidth: onlineProbe.getBoundingClientRect().width,
         offlineText: offline.textContent?.trim() ?? "",
         offlineWidth: offline.getBoundingClientRect().width,
         offlineFontSize: Number.parseFloat(getComputedStyle(offline).fontSize),
       };
+      onlineProbe.remove();
       offline.remove();
       return measured;
     });

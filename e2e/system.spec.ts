@@ -51,6 +51,7 @@ function readUiJson(home: string): Record<string, unknown> {
 /** 打开设置并等「系统」区拿到偏好（读到之前开关是禁用的） */
 async function openSystem(win: Page): Promise<void> {
   await win.locator("[data-testid=open-settings]").click();
+  await win.getByTestId("settings-nav-system").click();
   await expect(win.locator("[data-testid=settings-system]")).toBeVisible({ timeout: 15_000 });
   await expect(win.locator("[data-testid=settings-autostart]")).toBeEnabled({ timeout: 10_000 });
 }
@@ -169,6 +170,7 @@ test("深色主题下冷启动的窗口底色是深的：不再白闪", async ()
         expect(rgb(await backgroundColor(app))).toBe("#faf7f5");
 
         await win.locator("[data-testid=open-settings]").click();
+        await win.getByTestId("settings-nav-appearance").click();
         await expect(win.locator("[data-testid=theme-mode-dark]")).toBeVisible({ timeout: 15_000 });
         await win.locator("[data-testid=theme-mode-dark]").click();
         // 渲染器把主题写进 ui.json，主进程下次建窗口时用它定底色

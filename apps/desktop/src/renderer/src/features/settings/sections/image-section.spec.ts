@@ -40,7 +40,7 @@ describe("生图区", () => {
     expect(html).toContain("生图走的是另一个网关");
   });
 
-  it("设置面板里真的挂上了这一区（不是只写了一个没人用的组件）", () => {
+  it("默认只渲染网关表单，分类导航保留生图入口", () => {
     const html = renderToStaticMarkup(
       createElement(SettingsPanel, {
         client,
@@ -51,6 +51,8 @@ describe("生图区", () => {
       }),
     );
 
-    expect(html).toContain('data-testid="settings-image"');
+    expect(html).toContain('data-testid="settings-nav-image"');
+    expect(html).toContain('data-testid="settings-provider-name"');
+    expect(html).not.toContain('data-testid="settings-image"');
   });
 });

@@ -44,6 +44,7 @@ async function launch(home: string) {
 /** 外观区在设置弹层里：先开面板，等分段控件挂上来（面板是懒加载的） */
 async function openAppearance(win: Page): Promise<void> {
   await win.locator("[data-testid=open-settings]").click();
+  await win.getByTestId("settings-nav-appearance").click();
   await expect(win.locator("[data-testid=theme-mode-dark]")).toBeVisible({ timeout: 15_000 });
 }
 
@@ -116,6 +117,7 @@ test("选主题色：--brand-600 与其实际去处（主按钮底色）都真�
        * （不是品牌色）——那时候量按钮底色，量的其实是禁用样式，不是主题色。
        * 这条用例要验的是"实心主按钮跟着主题色走"，所以得让它是一个真的可点按钮。
        */
+      await win.getByTestId("settings-nav-providers").click();
       await win.locator("[data-testid=settings-provider-name]").fill("配色验证");
       await win.locator("[data-testid=settings-baseurl]").fill("http://127.0.0.1:9/v1");
       await win.locator("[data-testid=settings-model]").fill("deepseek-v3.2");
@@ -129,12 +131,14 @@ test("选主题色：--brand-600 与其实际去处（主按钮底色）都真�
         .evaluate((el) => getComputedStyle(el).backgroundColor);
       expect(violetButton).toBe("rgb(110, 86, 207)");
 
+      await win.getByTestId("settings-nav-appearance").click();
       await win.locator("[data-testid=accent-blue]").click();
       await expect(win.locator("[data-testid=accent-blue]")).toHaveAttribute("aria-pressed", "true");
       await expect(win.locator("[data-testid=accent-violet]")).toHaveAttribute("aria-pressed", "false");
 
       // 1) token 本身变了
       await expect.poll(() => cssVar(win, "--brand-600"), { timeout: 5_000 }).toBe("#2167ca");
+      await win.getByTestId("settings-nav-providers").click();
       // 2) 真的接上了：实心按钮的底色跟着换（--color-brand-solid → --brand-600）
       await expect
         .poll(
@@ -151,6 +155,7 @@ test("选主题色：--brand-600 与其实际去处（主按钮底色）都真�
 
       // 截图留给人工看配色（无头窗口里动画不推进，先关掉）
       await win.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+      await win.getByTestId("settings-nav-appearance").click();
       await win.screenshot({ path: resolve(__dirname, "../.tmp/theme-settings-accent.png") });
       await win.locator("[data-testid=theme-mode-dark]").click();
       await expect.poll(() => htmlTheme(win), { timeout: 5_000 }).toBe("dark");

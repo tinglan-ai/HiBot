@@ -81,6 +81,7 @@ async function launch(home: string): Promise<{ app: ElectronApplication; win: Pa
 async function openSettings(win: Page): Promise<void> {
   await win.locator("[data-testid=open-settings]").click();
   await expect(win.locator("[data-testid=settings-panel]")).toBeVisible({ timeout: 15_000 });
+  await win.getByTestId("settings-nav-system").click();
   await expect(win.locator("[data-testid=settings-export-full]")).toBeVisible({ timeout: 10_000 });
 }
 

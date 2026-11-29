@@ -345,7 +345,7 @@ export function App(): React.JSX.Element {
   const [mentionHidden, setMentionHidden] = useState(false);
   // 发送状态绑在会话上：切到别的 Bot 时按钮不能还挂着"停止"，那是上一个 Bot 的回合
   const [sendingFor, setSendingFor] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"providers" | "usage" | null>(null);
   /**
    * 正在看哪个 Bot 的记忆（null = 关着）。
    *
@@ -468,8 +468,7 @@ export function App(): React.JSX.Element {
    * 宽窗下把左栏收起来（Ctrl+B）。
    *
    * 与上面那个抽屉是两件事：抽屉只在窄窗存在（<900px），收起是宽窗下的选择。
-   * 收起来用内联 display:none 而不是加一个 class——这一轮只给了 App.tsx 与注册表，
-   * 没给样式表；.sidebar 的 display:flex 优先级高于 [hidden]，所以也只能走内联。
+   * 宽窗 CSS 用 data-collapsed 收缩侧栏，窄窗仍由抽屉状态控制。
    */
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   /** 字号档位（见 FONT_STEPS）。默认出厂档，不改就是样式表里的原值 */
@@ -1163,7 +1162,7 @@ export function App(): React.JSX.Element {
     paletteOpen ||
     keymapOpen ||
     sessionsOpen ||
-    settingsOpen ||
+    settingsSection !== null ||
     tasksOpen ||
     approvalsOpen ||
     archivedOpen ||
@@ -1408,8 +1407,8 @@ export function App(): React.JSX.Element {
       "open-sessions": () => openSessions(true),
       "open-tasks": () => openPanel("tasks", () => setTasksOpen(true)),
       "open-approvals": openApprovalsPanel,
-      "open-settings-direct": () => openPanel("settings", () => setSettingsOpen(true)),
-      "open-settings": () => openPanel("settings", () => setSettingsOpen(true)),
+      "open-settings-direct": () => openPanel("settings", () => setSettingsSection("providers")),
+      "open-settings": () => openPanel("settings", () => setSettingsSection("providers")),
       "new-session": () => newSessionRef.current(),
       "toggle-sidebar": toggleSidebar,
       "font-larger": largerFont,
@@ -2274,7 +2273,7 @@ export function App(): React.JSX.Element {
   }, [client, sessionId]);
 
   // 引用稳定：面板靠它挂 Esc 监听，App 每来一个 token 都重渲染，重挂监听没有意义
-  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const closeSettings = useCallback(() => setSettingsSection(null), []);
   const closeTasks = useCallback(() => setTasksOpen(false), []);
   /**
    * 任务中心空态的引导动作：把示例命令填进输入框。
@@ -2571,7 +2570,7 @@ export function App(): React.JSX.Element {
           */}
           <button
             type="button"
-            className="btn btn--ghost btn--sm"
+            className="btn topbar__memory"
             onClick={() => {
               if (currentAgent !== null) setMemoryAgentId(currentAgent.id);
             }}
@@ -2656,8 +2655,8 @@ export function App(): React.JSX.Element {
             ) : null}
           </button>
           <button
-            className="btn btn--ghost btn--sm"
-            onClick={() => openPanel("settings", () => setSettingsOpen(true))}
+            className="btn btn--ghost btn--sm topbar__settings"
+            onClick={() => openPanel("settings", () => setSettingsSection("providers"))}
             data-testid="open-settings"
           >
             设置
@@ -2686,9 +2685,7 @@ export function App(): React.JSX.Element {
           aria-label="Bot 列表"
           ref={sidebarRef}
           tabIndex={-1}
-          // Ctrl+B 收起（宽窗才看得见效果）。内联而不是加 class：这一轮没给样式表，
-          // 而 .sidebar 的 display:flex 优先级高于 [hidden]，只能走内联
-          style={sidebarCollapsed ? { display: "none" } : undefined}
+          data-collapsed={sidebarCollapsed}
         >
           <div className="sidebar__title">
             <span>Bot</span>
@@ -2909,7 +2906,7 @@ export function App(): React.JSX.Element {
                       hint="填上网关地址、模型名和 API Key，就能开始了。密钥只加密存在这台机器上，界面只显示尾号。"
                       action={{
                         label: "去配模型",
-                        onClick: () => setSettingsOpen(true),
+                        onClick: () => setSettingsSection("providers"),
                         testId: "model-empty-settings",
                       }}
                       testId="model-empty"
@@ -3045,6 +3042,7 @@ export function App(): React.JSX.Element {
                 <div ref={errorBarRef} tabIndex={-1} data-testid="error-focus-target">
                   <ErrorBar
                     error={state.error}
+                    onOpenUsage={() => openPanel("settings", () => setSettingsSection("usage"))}
                     retryLabel={visibleRetry === null ? null : retryLabel(visibleRetry.action)}
                     retrying={retrying}
                     onRetry={() => void retry()}
@@ -3439,7 +3437,7 @@ export function App(): React.JSX.Element {
               openPanel("approvals", () => setApprovalsOpen(true));
             }}
             onOpenTasks={() => openPanel("tasks", () => setTasksOpen(true))}
-            onOpenSettings={() => openPanel("settings", () => setSettingsOpen(true))}
+            onOpenSettings={() => openPanel("settings", () => setSettingsSection("providers"))}
             onOpenKeymap={() => setKeymapOpen(true)}
             onNewBot={() => openPanel("botForm", () => setBotFormTarget({ mode: "create" }))}
             onOpenChange={setPaletteOpen}
@@ -3459,10 +3457,11 @@ export function App(): React.JSX.Element {
         </PanelBoundary>
       )}
 
-      {settingsOpen ? (
+      {settingsSection !== null ? (
         <PanelBoundary>
           <Settings
             client={client}
+            initialSection={settingsSection}
             motion={motion}
             onMotionChange={setMotion}
             onClose={closeSettings}

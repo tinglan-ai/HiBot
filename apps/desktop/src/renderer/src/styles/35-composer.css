@@ -31,7 +31,6 @@
 }
 
 .btn:active:not(:disabled) { transform: scale(0.985); }
-.btn:disabled { opacity: 0.45; cursor: default; }
 
 .btn:focus-visible {
   outline: 2px solid var(--color-focus-ring);
@@ -136,6 +135,12 @@
   resize: none;
   outline: none;
   box-shadow: none;
+  /*
+   * 输入框随内容自适应增高：0 JS 字节。
+   * 配合上面的 min-height / max-height 限高，多行时自动长高、超限回退，
+   * Enter 发送 / Shift+Enter 换行的尺寸断言因此稳定。
+   */
+  field-sizing: content;
 }
 
 .composer__input::placeholder { color: var(--color-text-tertiary); }

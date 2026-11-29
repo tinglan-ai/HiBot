@@ -11,7 +11,10 @@
 
 /* 视图切换是一枚分段控件：三段同宽，当前段浮成白卡 */
 .persona-editor__views {
-  display: flex;
+  position: relative;
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
   align-self: flex-start;
   gap: 3px;
   padding: 3px;
@@ -19,7 +22,40 @@
   background: var(--color-surface-2);
 }
 
+/* 滑块复用 46-appearance 的 GPU 滑块：::before 绝对定位，位置由 :has() 从 .btn--on 读出 */
+.persona-editor__views::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  z-index: 0;
+  --view-count: 2;
+  width: calc((100% - 6px - (var(--view-count) - 1) * 3px) / var(--view-count));
+  height: calc(100% - 6px);
+  border-radius: calc(var(--radius-lg) - 3px);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  pointer-events: none;
+  transition: transform var(--dur-base) var(--ease-out-quint);
+}
+
+.persona-editor__views:has(> :nth-child(3))::before { --view-count: 3; }
+
+.persona-editor__views:has(> :nth-child(2)[aria-selected="true"])::before {
+  transform: translateX(calc(100% + 3px));
+}
+
+.persona-editor__views:has(> :nth-child(3)[aria-selected="true"])::before {
+  transform: translateX(calc(200% + 6px));
+}
+
+[data-theme="dark"] .persona-editor__views::before {
+  background: var(--color-raised);
+}
+
 .persona-editor__views .btn {
+  position: relative;
+  z-index: 1;
   height: 30px;
   padding: 0 14px;
   border: none;
@@ -39,9 +75,9 @@
 /* 当前视图要有"按下去"的样子：光看颜色分不出选了哪个 */
 .persona-editor__views .btn--on,
 .persona-editor__views .btn--on:hover:not(:disabled) {
-  background: var(--color-surface);
-  color: var(--color-brand-solid);
-  box-shadow: var(--shadow-card);
+  /* 底色与阴影由滑块承担；这里只负责文字，用主文字色保证亮暗两套都 ≥4.5:1 */
+  color: var(--color-text-primary);
+  font-weight: 700;
 }
 
 /* 四栏人格字段两列排：比一条两屏长的单列好读，也比四张独立卡片紧凑 */

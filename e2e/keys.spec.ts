@@ -465,6 +465,7 @@ test("动效开关：勾上「减少动效」后 <html> 带 data-motion，重启
     try {
       const { win } = first;
       await win.locator("[data-testid=open-settings]").click();
+      await win.getByTestId("settings-nav-appearance").click();
       const checkbox = win.locator("[data-testid=settings-reduced-motion]");
       await expect(checkbox).toBeVisible({ timeout: 10_000 });
       await expect(checkbox).not.toBeChecked();
@@ -494,6 +495,7 @@ test("动效开关：勾上「减少动效」后 <html> 带 data-motion，重启
         })
         .toBe("reduced");
       await win.locator("[data-testid=open-settings]").click();
+      await win.getByTestId("settings-nav-appearance").click();
       await expect(win.locator("[data-testid=settings-reduced-motion]")).toBeChecked({ timeout: 10_000 });
 
       // 取消勾选要真的恢复：属性摘掉，动画回来

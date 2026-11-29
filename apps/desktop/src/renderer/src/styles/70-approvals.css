@@ -12,7 +12,12 @@
   position: relative;
 }
 
-[data-theme="dark"] .badge {
+/*
+ * 顶栏计数徽标：按钮自己开定位（.topbar__jobs / .topbar__approvals），
+ * 徽标绝对贴在右上角。作用域收到 .topbar__actions，不再全局覆盖 05-base 的
+ * 通用 .badge（否则所有徽标都会被改成绝对定位 + 警示色）。
+ */
+[data-theme="dark"] .topbar__actions .badge {
   /* 暗色的 warn-fg 是浅黄，白字压上去几乎看不见 */
   color: var(--n-900);
 }
@@ -22,7 +27,7 @@
   color: var(--n-300);
 }
 
-.badge {
+.topbar__actions .badge {
   position: absolute;
   top: -4px;
   right: -4px;

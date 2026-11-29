@@ -234,7 +234,7 @@ test("已记住的授权拉取失败：标题不给数字，也不说「还没�
 
     // 恢复后重新拉一次：0 是有效信息，必须写回（0），不能把 0 一律藏掉
     await win.unroute(match);
-    await panel.locator(".settings__actions .btn").click();
+    await panel.getByRole("button", { name: "关闭", exact: true }).click();
     await expect(panel).toHaveCount(0);
     await win.locator("[data-testid=open-approvals]").click();
     await expect(win.locator("[data-testid=approvals-grants]")).toContainText("已记住的授权（0）", {

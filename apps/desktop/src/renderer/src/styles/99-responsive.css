@@ -96,12 +96,6 @@
     z-index: 1;
     display: block;
     background: var(--color-scrim);
-    animation: scrim-in var(--dur-base) var(--ease-out-quint);
-  }
-
-  @keyframes scrim-in {
-    from { opacity: 0; }
-    to { opacity: 1; }
   }
 
   /*
@@ -148,7 +142,7 @@
    * 这里只补两件原来没管的事：窄一点的内边距，以及品牌名不许折成两行。
    */
   .topbar {
-    padding: 0 var(--space-3);
+    --topbar-padding: var(--space-3);
   }
 
   .brand {
@@ -205,7 +199,9 @@
  */
 @media (min-width: 1800px) {
   .sidebar {
-    flex-basis: 248px;
+    /* 296px：1800px 以上的窗口里 220px 薄得像一条边，名字与"3 分钟前"挤在一格；
+       296px 让左栏在超宽屏下仍有正常的阅读宽度（原 248px 比默认 264px 还窄，是 bug） */
+    flex-basis: 296px;
   }
 }
 

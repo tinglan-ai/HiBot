@@ -228,6 +228,15 @@
   max-width: 100%;
   margin: 2px 0 6px;
   border-radius: var(--radius-md);
+  /* 渐进增强：支持 interpolate-size 的内核里，展开/收起是平滑手风琴；
+     不支持的内核忽略这两条，保持原来的瞬时开合，没有回归。 */
+  interpolate-size: allow-keywords;
+}
+
+.msg__reasoning::details-content {
+  transition:
+    content-size var(--dur-base) var(--ease-out-quint),
+    opacity var(--dur-base) var(--ease-out-quint);
 }
 
 .msg__reasoning-summary {
@@ -277,7 +286,8 @@
 .msg__reasoning[open] .msg__reasoning-icon { transform: rotate(90deg); }
 
 .msg__reasoning-size {
-  color: color-mix(in srgb, var(--color-text-tertiary) 78%, transparent);
+  /* 实色三级文字：此前 78% 透明在浅底上只有约 3.41:1，去掉透明后亮暗两套都 ≥4.5:1 */
+  color: var(--color-text-tertiary);
   font-variant-numeric: tabular-nums;
 }
 

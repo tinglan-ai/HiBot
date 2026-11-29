@@ -79,7 +79,7 @@ async function openApp(
         await expect(win.locator("[data-testid=sessions-panel]")).toBeVisible();
       },
       async closeSessions(): Promise<void> {
-        await win.locator("[data-testid=sessions-panel] .settings__actions .btn").click();
+        await win.getByTestId("sessions-panel").getByRole("button", { name: "关闭", exact: true }).click();
         await expect(win.locator("[data-testid=sessions-panel]")).toHaveCount(0);
       },
       /** 在面板里点一行的主按钮切过去（面板会随之收起，和真人操作一致） */

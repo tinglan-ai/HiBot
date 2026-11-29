@@ -23,7 +23,7 @@ test("打包出来的 exe 能启动、连上宿主、跑完一轮对话", async 
   const app = await electron.launch({
     executablePath: EXE,
     args: [`--user-data-dir=${join(home, "electron-user-data")}`],
-    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_INSTALLER_NO_SYSTEM: "1", HIBOT_MOCK_SCRIPT: "echo" },
   });
   try {
     const win = await app.firstWindow();

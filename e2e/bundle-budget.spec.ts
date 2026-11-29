@@ -28,6 +28,7 @@ const INDEX_HTML = resolve(RENDERER_OUT, "index.html");
  * 留 14KB 余量给"下一块界面"，但别再往上调——先看是不是又多带了什么进首屏。
  */
 const BUDGET_KB = 120;
+const STAGE_A_MAX_KB = 106.5;
 
 /**
  * zod 特征串：渲染器的首屏里不该再出现它们。
@@ -74,6 +75,7 @@ test.describe("首屏体积", () => {
     expect(gzipKb, "首屏 js 合计 " + gzipKb.toFixed(1) + "KB gzip，超出预算 " + BUDGET_KB + "KB").toBeLessThanOrEqual(
       BUDGET_KB,
     );
+    expect(gzipKb, `Stage A 首屏 gzip 实测 ${gzipKb} KiB`).toBeLessThanOrEqual(STAGE_A_MAX_KB);
 
     for (const row of rows) {
       for (const marker of ZOD_MARKERS) {

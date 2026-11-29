@@ -89,6 +89,7 @@ test("更新：有新版 → 下载并校验 → 二次确认说清后果 → �
   const { app, win } = await launch(home);
   try {
     await win.locator("[data-testid=open-settings]").click();
+    await win.getByTestId("settings-nav-update").click();
     await expect(win.locator("[data-testid=settings-update]")).toBeVisible({ timeout: 20_000 });
     await expect(win.locator("[data-testid=update-current]")).toContainText("0.1.0", {
       timeout: 20_000,

@@ -77,24 +77,14 @@
 .system .bot-tier {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-2);
 }
 
 .system .bot-tier__option {
   padding: 11px 12px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
 }
 
 .system .bot-tier__option:hover {
-  border-color: var(--color-border-strong);
   background: var(--color-hover);
-}
-
-.system .bot-tier__option:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 2px;
 }
 
 /* 选中必须盖过 hover（66-avatar-crop.css 里那条 hover 选择器权重相同，这里多一层 .system） */
@@ -106,13 +96,7 @@
 }
 
 .system .bot-tier__label {
-  font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--color-text-primary);
-}
-
-.system .bot-tier__option--active .bot-tier__label {
-  color: var(--color-brand-solid);
 }
 
 /* 暗色下 brand-600 压不住深色底：选中档的标题换亮一档 */
@@ -121,8 +105,6 @@
 }
 
 .system .bot-tier__hint {
-  font-size: var(--text-xs);
-  line-height: 18px;
   color: var(--color-text-secondary);
 }
 

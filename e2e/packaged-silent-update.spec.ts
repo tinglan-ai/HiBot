@@ -18,8 +18,6 @@ import { appRoot } from "./launch.js";
 const execFileAsync = promisify(execFile);
 const EXE = resolve(appRoot, "dist/win-unpacked/HiBot.exe");
 const SOURCE_ASAR = join(appRoot, "dist/win-unpacked/resources/app.asar");
-const REAL_HOME = join(process.env.USERPROFILE ?? "C:\\Users\\28420", ".hibot");
-const REAL_DB = join(REAL_HOME, "hibot.db");
 
 function sha256(file: string): string {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
@@ -64,14 +62,20 @@ test("packaged installer silently replaces a pending update", async () => {
   test.skip(!existsSync(EXE), "win-unpacked product is missing; build it before running packaged E2E");
   expect(existsSync(SOURCE_ASAR)).toBe(true);
 
-  const realDbBefore = statSync(REAL_DB).mtimeMs;
   const home = mkdtempSync(join(tmpdir(), "hibot-packaged-update-"));
+  const fakeProfile = join(home, "profile");
+  const fallbackHome = join(fakeProfile, ".hibot");
+  const fallbackDb = join(fallbackHome, "hibot.db");
   const oldInstall = join(home, "old-install");
   const targetAsar = join(oldInstall, "resources", "app.asar");
   const pendingPath = join(home, "update-pending.json");
   let installer: ChildProcess | undefined;
 
   try {
+    mkdirSync(join(fakeProfile, "Desktop"), { recursive: true });
+    mkdirSync(fallbackHome, { recursive: true });
+    writeFileSync(fallbackDb, "default home sentinel", "utf8");
+    const fallbackDbBefore = statSync(fallbackDb).mtimeMs;
     mkdirSync(oldInstall, { recursive: true });
     mkdirSync(join(oldInstall, "resources"), { recursive: true });
     writeFileSync(join(oldInstall, "HiBot.exe"), "old executable placeholder", "utf8");
@@ -99,6 +103,7 @@ test("packaged installer silently replaces a pending update", async () => {
     installer = spawn(EXE, ["--install-mode", `--user-data-dir=${join(home, "user-data")}`], {
       env: {
         ...env,
+        USERPROFILE: fakeProfile,
         HIBOT_HOME: home,
         HIBOT_INSTALLER_NO_SYSTEM: "1",
       },
@@ -113,7 +118,9 @@ test("packaged installer silently replaces a pending update", async () => {
     expect(sha256(targetAsar)).toBe(sha256(SOURCE_ASAR));
     expect(existsSync(join(oldInstall, "HiBot.exe"))).toBe(true);
     expect(existsSync(join(oldInstall, "locales"))).toBe(true);
-    expect(statSync(REAL_DB).mtimeMs).toBe(realDbBefore);
+    expect(statSync(fallbackDb).mtimeMs).toBe(fallbackDbBefore);
+    expect(readFileSync(fallbackDb, "utf8")).toBe("default home sentinel");
+    expect(existsSync(join(fallbackHome, "logs"))).toBe(false);
     expect(await registryKeyExists("HKCU\\Software\\Classes\\hibot")).toBe(false);
   } finally {
     await killTree(installer?.pid);

@@ -277,6 +277,7 @@ test("通知设置落在本地存储：默认开着免打扰，关掉之后重�
       const { app, win } = await launch(dir, "echo");
       try {
         await win.locator("[data-testid=open-settings]").click();
+        await win.getByTestId("settings-nav-notify").click();
         await expect(win.locator("[data-testid=settings-notify]")).toBeVisible({ timeout: 15_000 });
 
         // 首次启动还没写过任何设置：两个开关都是开
@@ -309,6 +310,7 @@ test("通知设置落在本地存储：默认开着免打扰，关掉之后重�
       const { app, win } = await launch(dir, "echo");
       try {
         await win.locator("[data-testid=open-settings]").click();
+        await win.getByTestId("settings-nav-notify").click();
         await expect(win.locator("[data-testid=settings-notify-quiet]")).not.toBeChecked({ timeout: 15_000 });
         await expect(win.locator("[data-testid=settings-notify-status]")).toContainText("任何时间");
       } finally {

@@ -669,16 +669,19 @@ test("截图：命令面板与外观设置 @shot", async () => {
     // 外观区：主题三选 + 8 个色块 + 减少动效
     await win.locator("[data-testid=open-settings]").click();
     await expect(win.locator("[data-testid=settings-panel]")).toBeVisible({ timeout: 10_000 });
+    await win.getByTestId("settings-nav-appearance").click();
     await win.locator("[data-testid=accent-teal]").scrollIntoViewIfNeeded();
     await win.waitForTimeout(200);
     await win.screenshot({ path: resolve(__dirname, "../.tmp/settings-appearance.png") });
 
     // 「系统」区（托盘 / 自启 / 窗口记忆）：滚到底才看得到，浅色先拍一张
+    await win.getByTestId("settings-nav-system").click();
     await win.locator("[data-testid=settings-close-tray]").scrollIntoViewIfNeeded();
     await win.waitForTimeout(200);
     await win.screenshot({ path: resolve(__dirname, "../.tmp/settings-system.png") });
 
     // 换主题色 + 换深色，看一眼"同一块界面在另一套色下的分量"
+    await win.getByTestId("settings-nav-appearance").click();
     await win.locator("[data-testid=accent-teal]").click();
     await win.locator("[data-testid=theme-mode-dark]").click();
     await win.waitForTimeout(250);
@@ -922,6 +925,7 @@ test("截图：用量按网关（含「≈ $X*」与星号说明） @shot", asyn
     await expect(win.locator("[data-testid=bot-text]").last()).toContainText("小众网关的回话", { timeout: 30_000 });
 
     await win.locator("[data-testid=open-settings]").click();
+    await win.getByTestId("settings-nav-usage").click();
     const table = win.locator("[data-testid=usage-by-provider]");
     await expect(table).toBeVisible({ timeout: 20_000 });
     const rows = win.locator("[data-testid=usage-provider-row]");
@@ -953,6 +957,7 @@ test("截图：设置里的权限区 @shot", async () => {
   try {
     const { win } = session;
     await win.locator("[data-testid=open-settings]").click();
+    await win.getByTestId("settings-nav-permission").click();
     const section = win.locator("[data-testid=settings-permission]");
     await expect(section).toBeVisible({ timeout: 15_000 });
     await expect(win.locator("[data-testid=settings-permission-workspace]")).toBeEnabled({ timeout: 15_000 });
@@ -1009,7 +1014,7 @@ test("截图：群聊摘要 @shot", async () => {
     await win.locator("[data-testid=group-summary-generate]").click();
     await expect(win.locator("[data-testid=group-summary-text]")).toBeVisible({ timeout: 20_000 });
     // 收起面板再聊一句：这一条落在摘要覆盖点之后，「之后还有 N 条」才有内容
-    await win.locator("[data-testid=sessions-panel] .settings__actions .btn").click();
+    await win.getByTestId("sessions-panel").getByRole("button", { name: "关闭", exact: true }).click();
     await expect(win.locator("[data-testid=sessions-panel]")).toHaveCount(0);
     await say("再加一条：周三评审。");
     await expect(win.locator("[data-testid=bot-text]")).toHaveCount(6, { timeout: 30_000 });

@@ -45,6 +45,7 @@ async function launch(home: string): Promise<{ app: ElectronApplication; win: Pa
 /** 打开设置并等「用量」区与预算表单都挂上来（面板是懒加载的） */
 async function openUsage(win: Page) {
   await win.locator("[data-testid=open-settings]").click();
+  await win.getByTestId("settings-nav-usage").click();
   await expect(win.locator("[data-testid=settings-usage]")).toBeVisible({ timeout: 20_000 });
   await expect(win.locator("[data-testid=usage-budget]")).toBeVisible({ timeout: 20_000 });
 }

@@ -142,6 +142,15 @@ function systemTheme(): ResolvedTheme {
   return nativeTheme.shouldUseDarkColors ? "dark" : "light";
 }
 
+function titleBarOverlay(theme: ResolvedTheme): Electron.TitleBarOverlay {
+  return { color: "#00000000", symbolColor: theme === "dark" ? "#f4efeb" : "#211a17", height: 56 };
+}
+
+function syncTitleBarOverlay(): void {
+  if (process.platform !== "win32") return;
+  for (const win of windows.list()) win.setTitleBarOverlay(titleBarOverlay(uiFile.resolvedTheme));
+}
+
 /**
  * 真的在退出了。
  *
@@ -415,16 +424,16 @@ function createWindow(): BrowserWindow | undefined {
     y: restored.y,
     width: restored.width,
     height: restored.height,
-    // 720/600：左栏收到 720 以下会退化成抽屉（见渲染器 styles/99-responsive.css），
-    // 再窄对话区就只剩一列字，不如让用户去用抽屉。150% 缩放下 720 物理像素 ≈ 480 CSS 像素，
-    // 抽屉 264 + 输入框仍然放得下，这是能用的下限。
+    // 720×600 DIP；900 CSS 像素以下用抽屉。Windows 标题栏与 56px 顶栏共用同一行，
+    // 因此最小窗口保有原来被系统标题栏占用的对话区高度。
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
     show: false,
     // 冷启动底色：深色主题下这一帧是用户在 CSS 落地前唯一看到的东西，
     // 写死浅色就会闪白（M2 上一轮记下的缺陷）。值来自 ui.json 的解析结果，见 ui-prefs.ts。
     backgroundColor: WINDOW_BACKGROUND[uiFile.resolvedTheme],
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : process.platform === "win32" ? "hidden" : "default",
+    ...(process.platform === "win32" ? { titleBarOverlay: titleBarOverlay(uiFile.resolvedTheme) } : {}),
     webPreferences: {
       // 用 app.getAppPath() 而不是 __dirname：主进程被 rollup 拆成 chunks/ 下的文件之后，
     // __dirname 变成 out/main/chunks，../preload 就指到不存在的地方去了
@@ -747,7 +756,9 @@ ipcMain.handle("hibot:ui-prefs-set", (_event, input: unknown) => {
   const written = writeUiPrefs(dataDir, patch);
   if (!written.ok) error = `设置没能保存到磁盘：${written.error}`;
 
+  const previousTheme = uiFile.resolvedTheme;
   uiFile = readUiFile(dataDir, systemTheme());
+  if (previousTheme !== uiFile.resolvedTheme) syncTitleBarOverlay();
   return { ok: error === null, error, ...prefsSnapshot() };
 });
 
@@ -1014,6 +1025,11 @@ if (!gotLock) {
     if (shouldRegisterProtocol) registerDeepLinkProtocol();
 
     const firstWindow = createWindow();
+    nativeTheme.on("updated", () => {
+      if (uiFile.theme !== "system" || uiFile.resolvedTheme === systemTheme()) return;
+      uiFile.resolvedTheme = systemTheme();
+      syncTitleBarOverlay();
+    });
     startupLog.stage("window");
 
     /*

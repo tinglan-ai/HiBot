@@ -48,6 +48,8 @@
   --color-ok-fg: #1d7a45;
   --color-bad-bg: #fdeaea;
   --color-bad-fg: #b02a2a;
+  /* 危险实色按钮底（浅色主题）：白字压在 #b02a2a 上约 5.9:1，达标 */
+  --color-danger-solid: #b02a2a;
 
   /* 形态：v2 整体比 v1 再大一档，卡片才有"产品感" */
   --radius-sm: 8px; --radius-md: 10px; --radius-lg: 14px;
@@ -90,7 +92,12 @@
   --color-text-primary: #f4efeb;
   --color-text-secondary: #c4bab3;
   --color-text-tertiary: #9c928a;
-  --color-brand-solid: #7c6ce0;
+  /*
+   * 品牌实色不再在这里写死。
+   * 深色下沿用 :root 的 --color-brand-solid: var(--brand-600)：它随 [data-accent] 联动，
+   * 8 个主题色的 brand-600 与白字对比都 ≥4.5:1（WCAG AA）。此前写死 #7c6ce0 既忽略
+   * [data-accent]（深色下换主题色时按钮仍是紫），又只有 4.14:1，两者一起修掉。
+   */
   --color-focus-ring: var(--brand-400);
   --color-raised: #2a2320;
   --color-hover: #2b241f;
@@ -102,6 +109,8 @@
   --color-ok-fg: #5fce8d;
   --color-bad-bg: #341919;
   --color-bad-fg: #ff8b8b;
+  /* 危险实色按钮底：暗色下 --color-bad-fg 是浅红，白字压上去不达标，单独给一档深红 */
+  --color-danger-solid: #b03a2e;
 
   --shadow-card: inset 0 0 0 1px rgb(255 255 255 / 5%), 0 4px 12px -4px rgb(0 0 0 / 45%);
   --shadow-float: inset 0 0 0 1px rgb(255 255 255 / 7%), 0 12px 32px -12px rgb(0 0 0 / 65%);

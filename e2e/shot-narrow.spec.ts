@@ -331,13 +331,21 @@ test("截图（窄窗）：设置面板的用量与权限区 @shot", async () =>
     await expect(win.locator("[data-testid=bot-text]").last()).toContainText("窄窗用量回话", { timeout: 30_000 });
 
     await win.locator("[data-testid=open-settings]").click();
+    await win.getByTestId("settings-nav-usage").click();
     await expect(win.locator("[data-testid=settings-usage]")).toBeVisible({ timeout: 20_000 });
     await expect(win.locator("[data-testid=usage-by-provider]")).toBeVisible({ timeout: 20_000 });
 
-    for (const size of NARROW_SIZES) {
+    for (const size of [{ width: 960, height: 700 }, { width: 853, height: 640 }, { width: 720, height: 700 }]) {
       await resizeTo(win, size.width, size.height);
       await expectNoDocumentOverflow(win);
       await expectPanelInViewport(win, "[data-testid=settings-panel]", "设置面板");
+      const nav = win.getByRole("navigation", { name: "设置分类" });
+      await expect(nav).toHaveCSS("flex-direction", size.width < 900 ? "row" : "column");
+      if (size.width >= 900) await expect(nav).toHaveCSS("width", "180px");
+      await win.getByTestId("settings-nav-usage").click();
+      await expect(win.getByTestId("usage-by-provider")).toBeVisible();
+      const overflow = await win.locator(".preferences__content").evaluate((el) => el.scrollWidth - el.clientWidth);
+      expect(overflow).toBeLessThanOrEqual(1);
 
       // ① 用量：五列表格与金额列都要落在面板/视口内
       await win.locator("[data-testid=usage-today]").scrollIntoViewIfNeeded();
@@ -356,6 +364,7 @@ test("截图（窄窗）：设置面板的用量与权限区 @shot", async () =>
       await win.screenshot({ path: join(SHOT_DIR, "narrow-settings-usage-" + String(size.width) + ".png") });
 
       // ② 权限：三档按钮竖排，每一档都必须完整、可点
+      await win.getByTestId("settings-nav-permission").click();
       await win.locator("[data-testid=settings-permission]").scrollIntoViewIfNeeded();
       await expectInViewport(win, "[data-testid=settings-permission-tier]", "权限三档");
       await expectInViewport(win, "[data-testid=settings-permission-readonly]", "权限「只读」档");
@@ -566,7 +575,7 @@ test("截图（窄窗）：群聊摘要 @shot", async () => {
     await win.locator("[data-testid=group-summary-generate]").click();
     await expect(win.locator("[data-testid=group-summary-text]")).toBeVisible({ timeout: 20_000 });
     // 收起面板再聊一句：这一条落在摘要覆盖点之后，「之后还有 N 条」才有内容
-    await win.locator("[data-testid=sessions-panel] .settings__actions .btn").click();
+    await win.getByTestId("sessions-panel").getByRole("button", { name: "关闭", exact: true }).click();
     await expect(win.locator("[data-testid=sessions-panel]")).toHaveCount(0);
     await say("再加一条：周三评审。");
     await expect(win.locator("[data-testid=bot-text]")).toHaveCount(6, { timeout: 30_000 });

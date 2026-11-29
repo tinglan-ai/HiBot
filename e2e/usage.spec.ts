@@ -42,9 +42,10 @@ async function launch(home: string): Promise<{ app: ElectronApplication; win: Pa
   return { app, win };
 }
 
-/** 打开设置并等「用量」区挂上来（面板是懒加载的，区在面板最下面） */
+/** 打开设置并选中「用量」。 */
 async function openUsage(win: Page) {
   await win.locator("[data-testid=open-settings]").click();
+  await win.getByTestId("settings-nav-usage").click();
   const section = win.locator("[data-testid=settings-usage]");
   await expect(section).toBeVisible({ timeout: 20_000 });
   return section;

@@ -14,8 +14,6 @@ import {
 import { errorText } from "../../../lib/error.js";
 import { type MotionPreference } from "../../../lib/motion.js";
 import {
-} from "../../../lib/prefs.js";
-import {
   THEME_ACCENTS,
   THEME_MODES,
   getTheme,
@@ -34,6 +32,19 @@ import { SystemSection } from "../sections/system-section.js";
 import { UpdateSection } from "../sections/update-section.js";
 import { UsageSection } from "../sections/usage-section.js";
 
+const SETTINGS_SECTIONS = [
+  ["providers", "模型网关"],
+  ["image", "生图"],
+  ["appearance", "外观"],
+  ["permission", "权限"],
+  ["policy", "公司策略"],
+  ["system", "系统"],
+  ["rules", "定时规则"],
+  ["notify", "通知"],
+  ["usage", "用量"],
+  ["update", "更新"],
+] as const;
+
 /**
  * 模型接入设置。
  *
@@ -42,12 +53,14 @@ import { UsageSection } from "../sections/usage-section.js";
  */
 export function SettingsPanel({
   client,
+  initialSection = "providers",
   motion,
   onMotionChange,
   onClose,
   onSaved,
 }: {
   client: HibotClient;
+  initialSection?: (typeof SETTINGS_SECTIONS)[number][0];
   /** 动效偏好。状态放在 App：它要在应用启动时就落到 <html>，不能等设置面板打开 */
   motion: MotionPreference;
   onMotionChange: (next: MotionPreference) => void;
@@ -55,6 +68,7 @@ export function SettingsPanel({
   /** 保存成功后通知主界面刷新"配没配"，首屏引导要跟着变 */
   onSaved: () => void;
 }): React.JSX.Element {
+  const [section, setSection] = useState(initialSection);
   // null = 还没拉到。空数组 = 一个网关都没有，两者不能混：还没拉到就说"没配过"是在说假话
   const [providers, setProviders] = useState<ProviderList | null>(null);
   const [providersLoading, setProvidersLoading] = useState(true);
@@ -82,7 +96,6 @@ export function SettingsPanel({
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
   // 主题状态的唯一来源是 lib/theme.ts 的 store：面板只读它、写它，不自己留一份副本，
   // 否则将来的命令面板改了主题，这里会显示上一个值。
-  const theme = useSyncExternalStore(subscribeTheme, getTheme, getTheme);
 
   /** 把某个网关填进表单。apiKey 永远留空：明文不回显，留空就是"不改" */
   const editProvider = useCallback((provider: ProviderSettings | null) => {
@@ -235,11 +248,24 @@ export function SettingsPanel({
         onClick={(event) => event.stopPropagation()}
         onKeyDown={keepFocusInside}
       >
-        {/* 网关多了以后内容会比一屏高：内容自己滚，动作条永远留在底部（否则会盖住最后一行） */}
-        <div className="settings__scroll">
+        <header className="preferences__header">
           <h2 className="settings__title" id="settings-title">
             设置
           </h2>
+          <button type="button" className="dialog-close" onClick={onClose} aria-label="关闭设置">×</button>
+        </header>
+        <div className="preferences__layout">
+          <nav className="preferences__nav" aria-label="设置分类">
+            {SETTINGS_SECTIONS.map(([key, label]) => (
+              <button key={key} type="button" aria-pressed={section === key}
+                data-testid={`settings-nav-${key}`} onClick={() => setSection(key)}>
+                {label}
+              </button>
+            ))}
+          </nav>
+          <div className="preferences__content" key={section}>
+          {section === "providers" ? <section aria-labelledby="settings-provider-title">
+          <h3 className="appearance__title" id="settings-provider-title">模型网关</h3>
           <p className="settings__intro">
             可以接多个网关，每个 Bot 在「Bot 设置」里挑一个。密钥只存在这台机器上，界面只会回显尾号。
           </p>
@@ -325,8 +351,8 @@ export function SettingsPanel({
                     </button>
                     <button
                       type="button"
-                      className="btn btn--ghost btn--sm"
-                      onClick={() => setConfirmDeleteId(provider.id)}
+                        className="btn btn--ghost btn--sm provider-row__delete"
+                        onClick={() => setConfirmDeleteId(provider.id)}
                       disabled={busy}
                       data-testid="settings-provider-delete"
                     >
@@ -356,7 +382,7 @@ export function SettingsPanel({
                 </button>
                 <button
                   type="button"
-                  className="btn btn--sm"
+                  className="btn btn--sm btn--danger-solid"
                   onClick={() => void removeProvider(confirmDeleteId)}
                   disabled={busy}
                   data-testid="settings-provider-delete-ok"
@@ -396,7 +422,6 @@ export function SettingsPanel({
               <span className="settings__label">网关地址</span>
               <input
                 className="settings__input"
-                autoFocus
                 spellCheck={false}
                 autoComplete="off"
                 placeholder="https://your-gateway.example.com/v1"
@@ -427,7 +452,7 @@ export function SettingsPanel({
               testId="settings-model"
             />
 
-            <label className="settings__field">
+            <label className="settings__field settings__field--key">
               <span className="settings__label">API Key</span>
               <input
                 className="settings__input"
@@ -448,22 +473,52 @@ export function SettingsPanel({
                 </span>
               )}
             </label>
+            <div className="settings__actions preferences__provider-actions">
+              <div className={`settings__status settings__status--${status === null ? "idle" : status.tone}`}
+                data-testid="settings-status" role="status">
+                {status?.text ?? ""}
+              </div>
+              <button className="btn btn--ghost" onClick={() => void test()}
+                disabled={!check.ok || busy || editingId === null}
+                title={editingId === null ? "先保存这个网关，再测连接" : "用已保存的配置真发一次请求"}
+                data-testid="settings-test">
+                测试连接
+              </button>
+              <button className="btn" onClick={() => void save()}
+                disabled={!check.ok || busy || trimmedName === "" || nameError !== null} data-testid="settings-save">
+                保存
+              </button>
+            </div>
           </div>
+          </section> : null}
 
-          {/*
-            生图（M4）：**不放进上面那张网关表单**。
-            它是另一份网关配置（地址/模型/尺寸各自一套），混进网关列表里，
-            用户会以为改这里等于改了聊天用的那个网关。紧跟在网关表单后面，
-            是因为两者都是"配接入"，但它自己是一张卡、自己一个保存按钮。
-          */}
-          <ImageSection client={client} />
+          {section === "image" ? <ImageSection client={client} /> : null}
+          {section === "appearance" ? <AppearanceSection motion={motion} onMotionChange={onMotionChange} /> : null}
+          {section === "permission" ? <PermissionSection client={client} /> : null}
+          {section === "policy" && typeof window !== "undefined" ? (
+            <PolicySection origin={window.hibot.origin} token={window.hibot.token} />
+          ) : null}
+          {section === "system" ? <SystemSection /> : null}
+          {section === "rules" && typeof window !== "undefined" ? (
+            <RulesSection origin={window.hibot.origin} token={window.hibot.token} />
+          ) : null}
+          {section === "notify" ? <NotifySection /> : null}
+          {section === "usage" ? <UsageSection client={client} /> : null}
+          {section === "update" ? <UpdateSection client={client} /> : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
-          {/*
-            外观（M2-HIB-101/102）：独立一段。
-            它不是网关的一部分——网关是"怎么连模型"，这里是"界面长什么样"，
-            混在表单里会让人以为不改网关就不该动它。
-          */}
-          <section className="appearance" aria-labelledby="appearance-title">
+export function AppearanceSection({ motion, onMotionChange }: {
+  motion: MotionPreference;
+  onMotionChange: (next: MotionPreference) => void;
+}): React.JSX.Element {
+  const theme = useSyncExternalStore(subscribeTheme, getTheme, getTheme);
+  return (
+    <section className="appearance" aria-labelledby="appearance-title">
             <h3 className="appearance__title" id="appearance-title">
               外观
             </h3>
@@ -538,63 +593,7 @@ export function SettingsPanel({
                 </span>
               </span>
             </label>
-          </section>
-
-          <PermissionSection client={client} />
-          {/*
-            公司策略紧跟在权限后面：它回答的正是"我为什么改不动某个设置"。
-
-            SSR 下（单测用 renderToStaticMarkup 渲染整个面板）没有 window：
-            这时整段不渲染，而不是"画成一个空策略"——那会让测试里的面板看起来
-            比真实运行时少一块，反而更难看懂。typeof 判断不会抛，直接读会。
-          */}
-          {typeof window === "undefined" ? null : (
-            <PolicySection origin={window.hibot.origin} token={window.hibot.token} />
-          )}
-          <SystemSection />
-          {/* 定时规则（PRD E7）：到点自己干活。挂在权限之后、通知之前——
-              它和权限一样是"这台机器上的行为设定"，而不是"怎么连模型" */}
-          {typeof window === "undefined" ? null : <RulesSection origin={window.hibot.origin} token={window.hibot.token} />}
-          {/* 通知与用量各自一条支线在填，面板只负责把它们按顺序摆好 */}
-          <NotifySection />
-          <UsageSection client={client} />
-          <UpdateSection client={client} />
-        </div>
-
-        <div className="settings__actions">
-          {/*
-            状态行放进按钮这一排：它跟着操作走，又不会因为内容滚动而被盖住。
-          */}
-          <div
-            className={`settings__status settings__status--${status === null ? "idle" : status.tone}`}
-            data-testid="settings-status"
-            role="status"
-          >
-            {status?.text ?? ""}
-          </div>
-          <button className="btn btn--ghost" onClick={onClose}>
-            关闭
-          </button>
-          <button
-            className="btn btn--ghost"
-            onClick={() => void test()}
-            disabled={!check.ok || busy || editingId === null}
-            title={editingId === null ? "先保存这个网关，再测连接" : "用已保存的配置真发一次请求"}
-            data-testid="settings-test"
-          >
-            测试连接
-          </button>
-          <button
-            className="btn"
-            onClick={() => void save()}
-            disabled={!check.ok || busy || trimmedName === "" || nameError !== null}
-            data-testid="settings-save"
-          >
-            保存
-          </button>
-        </div>
-      </div>
-    </div>
+    </section>
   );
 }
 
