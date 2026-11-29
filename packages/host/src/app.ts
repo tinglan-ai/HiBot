@@ -50,13 +50,14 @@ import type {
   FileSnapshotsRepo,
 } from "@hibot/store";
 import { newId } from "@hibot/store";
-import { tierRank, type JobService, type PermissionTier } from "@hibot/tools";
+import { tierRank, type JobService, type PermissionTier, type SkillToolHandle } from "@hibot/tools";
 import { createBudgetRoutes, readBudgetSettings } from "./routes/budget.js";
 import { createDiagnosticsRoutes } from "./routes/diagnostics.js";
 import { createGroupSummaryRoutes } from "./routes/group-summary.js";
 import { createBudgetGate } from "./budget.js";
 import { createResumeRoutes, TASK_RESUMABLE } from "./routes/resume.js";
 import { mountRules } from "./routes/rules.js";
+import { createSkillRoutes } from "./routes/skills.js";
 import { createTaskStepsRoutes } from "./routes/task-steps.js";
 import { createTransferRoutes } from "./routes/transfer.js";
 import { createUpdateRoutes } from "./routes/update.js";
@@ -94,8 +95,16 @@ import { createFileHistory } from "./file-history.js";
 import { createRunRoutes } from "./routes/runs.js";
 import type { RuleScheduler } from "./rules.js";
 import { isModelAllowed, readPolicy, stricterTier, tighterBudget } from "./policy.js";
+import {
+  composeSkillInvocation,
+  parseSkillInvocation,
+  scanSkills,
+  skillCatalogLines,
+  readSkillBodyOrRef,
+} from "./skills.js";
 import type {
   AgentsRepo,
+  AgentSkillsRepo,
   ApprovalsRepo,
   AuditRepo,
   GrantsRepo,
@@ -213,6 +222,9 @@ export interface BuildAppOptions {
    * 为了它们都得造一个库不值得；而"没挂载"比"挂了一个永远空着的列表"更容易发现缺线。
    */
   rules?: RulesRepo;
+  /** Skill enablement metadata and the home directory containing skills/. */
+  skills?: AgentSkillsRepo;
+  homeDir?: string;
   /**
    * 文件快照（B0「撤销这一轮」）。
    *
@@ -644,7 +656,12 @@ export function buildApp(options: BuildAppOptions): Hono {
    * 在结构上不可能发生（以前 systemPrompt 就是四条路各拼一次）。
    */
   function systemPromptFor(agent: AgentRow): string {
-    const base = composeSystemPrompt(agent, options.systemPrompt);
+    const enabledSkills = options.skills === undefined
+      ? []
+      : scanSkills(options.homeDir ?? options.dataDir).filter(
+          (skill) => skill.valid && skill.missingFile !== true && options.skills?.isEnabled(agent.id, skill.id),
+        );
+    const base = composeSystemPrompt(agent, options.systemPrompt, skillCatalogLines(enabledSkills));
     const remembered = memoryService?.forPrompt(agent.id, MEMORY_PROMPT_BUDGET) ?? "";
     return remembered === "" ? base : `${base}\n\n${remembered}`;
   }
@@ -697,7 +714,7 @@ export function buildApp(options: BuildAppOptions): Hono {
    * 系统提示 = Bot 人格 + 全局规则。
    * 人格在前：模型对开头的身份设定更敏感；规则在后，作为底线覆盖人格里的小任性。
    */
-  function composeSystemPrompt(agent: { name: string; persona: string } | null, base?: string): string {
+  function composeSystemPrompt(agent: { name: string; persona: string } | null, base?: string, skillsText = ""): string {
     const persona = agent?.persona.trim() ?? "";
     const name = agent?.name ?? "HiBot";
     /**
@@ -709,7 +726,8 @@ export function buildApp(options: BuildAppOptions): Hono {
      * 后者不能由前者是否填写来决定。
      */
     const identity = persona === "" ? `你叫「${name}」。${DEFAULT_PERSONA}` : `你叫「${name}」。${persona}`;
-    const composed = base ? `${identity}\n\n${base}` : identity;
+    const composedParts = [identity, base ?? "", skillsText].filter((part) => part !== "");
+    const composed = composedParts.join("\n\n");
     return `${composed}\n\n${TOOL_NARRATION_RULE}`;
   }
 
@@ -796,6 +814,16 @@ export function buildApp(options: BuildAppOptions): Hono {
   // 挂在这条线之后 = 一定在鉴权之后（上面那个 use 已经 return 过 401）。
   if (memoryService !== null) {
     app.route("/", createMemoryRoutes({ memory: memoryService, agents }));
+  }
+  if (options.skills !== undefined) {
+    app.route(
+      "/",
+      createSkillRoutes({
+        homeDir: options.homeDir ?? options.dataDir,
+        skills: options.skills,
+        agents,
+      }),
+    );
   }
   // 撤销这一轮（B0）：读清单 + 回放。挂在鉴权之后，和其余路由一样
   app.route("/", createRunRoutes({ fileHistory, workspaceRoot: options.workspaceRoot }));
@@ -961,6 +989,25 @@ export function buildApp(options: BuildAppOptions): Hono {
         : {
             memory: (agentId: string | null) => (agentId === null ? null : bindMemory(memoryService, agentId)),
           }),
+      ...(options.skills === undefined
+        ? {}
+        : {
+            skills: (agentId: string | null): SkillToolHandle | null => {
+              if (agentId === null) return null;
+              const homeDir = options.homeDir ?? options.dataDir;
+              const records = new Map(scanSkills(homeDir).map((record) => [record.id, record]));
+              return {
+                read: (name: string, path?: string): string => {
+                  if (!options.skills?.isEnabled(agentId, name)) throw new Error("NOT_FOUND: 这个技能没有给这个 Bot 启用");
+                  const record = records.get(name);
+                  if (record === undefined || !record.valid || record.missingFile === true) {
+                    throw new Error("NOT_FOUND: 找不到这个技能文件");
+                  }
+                  return readSkillBodyOrRef(join(homeDir, "skills", name), path);
+                },
+              };
+            },
+          }),
       // 文件历史（B0）：一轮改了哪些文件，以及能不能撤销。四条回合路径共用这一份
       fileHistory,
     };
@@ -972,6 +1019,20 @@ export function buildApp(options: BuildAppOptions): Hono {
       .participants(sessionId)
       .map((id) => agents.get(id))
       .filter((a): a is AgentRow => a !== null);
+  }
+
+  type ActiveSkill = { id: string; tools: readonly string[]; body: string; args: string };
+  function skillForAgent(agent: AgentRow, text: string): ActiveSkill | null {
+    if (options.skills === undefined) return null;
+    const records = scanSkills(options.homeDir ?? options.dataDir);
+    const enabled = new Set(
+      records.filter((record) => record.valid && record.missingFile !== true && options.skills?.isEnabled(agent.id, record.id)).map((record) => record.id),
+    );
+    const invocation = parseSkillInvocation(text, enabled);
+    if (invocation === null) return null;
+    const record = records.find((item) => item.id === invocation.id && item.valid && item.missingFile !== true);
+    if (record === undefined) return null;
+    return { id: record.id, tools: record.tools, body: record.body, args: invocation.args };
   }
 
   /**
@@ -1100,12 +1161,18 @@ export function buildApp(options: BuildAppOptions): Hono {
       },
     ): Promise<{ assistantMessageId: string; text: string; seq: number }> => {
       const { agent, provider, model: modelName } = plan;
+      // 只按当前波次的输入识别显式技能调用；委派回合不能继承首条
+      // 用户消息的技能收窄，否则会跨回合减少工具集。
+      const activeSkill = skillForAgent(agent, replyInput.userText);
+      const expandedText = activeSkill === null ? replyInput.userText : composeSkillInvocation(activeSkill.body, activeSkill.args);
       const { assistantMessageId, failed } = await runAssistantTurn(turnDeps(effectiveTier(globalTier, agent)), {
         sessionId,
         authorAgentId: agent.id,
         authorName: agent.name,
         ...(isGroup ? { groupParticipants: participantsForHistory } : {}),
-        userText: replyInput.userText,
+        userText: expandedText,
+        ...(activeSkill === null ? {} : { activeSkill }),
+        ...(options.skills === undefined ? {} : { enabledSkillIds: new Set(options.skills.listEnabled(agent.id)) }),
         provider,
         // Bot 自己的模型优先：同一个网关下，"便宜的 Bot"和"聪明的 Bot"可以并存
         model: modelName,
@@ -2269,6 +2336,13 @@ export function buildApp(options: BuildAppOptions): Hono {
     }
     const plans = planned.plans;
 
+    // 用户消息只落一条，但群聊中各 Bot 的技能授权可能不同。快照记录
+    // 该条消息实际命中的技能正文；historyContent 会再按每个 Bot 的
+    // activeSkill 做授权过滤，未启用的 Bot 仍只看到原文。
+    const invocationSnapshot = plans
+      .map((plan) => skillForAgent(plan.agent, parsed.data.text))
+      .find((skill): skill is ActiveSkill => skill !== null);
+
     logger.info("回合开始", {
       sessionId,
       models: plans.map((p) => p.model),
@@ -2303,6 +2377,9 @@ export function buildApp(options: BuildAppOptions): Hono {
           sessionId,
           text: parsed.data.text,
           clientMessageId: parsed.data.clientMessageId,
+          ...(invocationSnapshot === undefined
+            ? {}
+            : { skillId: invocationSnapshot.id, skillBody: invocationSnapshot.body }),
         },
       );
 

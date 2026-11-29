@@ -12,7 +12,7 @@ import { tierRank, type PermissionTier, type ToolDefinition, type ToolGroup } fr
  */
 
 /** 恒定投喂。这四个是入口：看目录、看文件、搜代码、申请别的工具；缺任何一个模型都会卡住。 */
-const ALWAYS_ON: ReadonlySet<string> = new Set(["read_file", "list_dir", "search_files", REQUEST_TOOLS_NAME]);
+const ALWAYS_ON: ReadonlySet<string> = new Set(["read_file", "list_dir", "search_files", "read_skill", REQUEST_TOOLS_NAME]);
 
 /**
  * 写意图。中英文都收：用户说"改一下"和说 "edit this" 的概率一样高。

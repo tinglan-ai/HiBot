@@ -39,7 +39,7 @@ function fake(
 describe("selectTools：恒定投喂", () => {
   it("闲聊只给只读入口和 request_tools", () => {
     const got = names(selectTools(input(), ALL_TOOLS));
-    expect(got).toEqual(["read_file", "list_dir", "search_files", REQUEST_TOOLS_NAME]);
+    expect(got).toEqual(["read_file", "list_dir", "search_files", "read_skill", REQUEST_TOOLS_NAME]);
   });
 
   it("request_tools 永远在，空消息也不例外", () => {
@@ -145,6 +145,7 @@ describe("selectTools：近期工具与申请", () => {
       "read_file",
       "list_dir",
       "search_files",
+      "read_skill",
       REQUEST_TOOLS_NAME,
     ]);
   });
@@ -156,6 +157,7 @@ describe("selectTools：档位过滤", () => {
       "read_file",
       "list_dir",
       "search_files",
+      "read_skill",
       REQUEST_TOOLS_NAME,
     ]);
   });
@@ -192,7 +194,7 @@ describe("selectTools：档位过滤", () => {
 describe("selectTools：顺序稳定", () => {
   it("输出顺序跟 all 一致，不受申请顺序影响", () => {
     const got = names(selectTools(input({ requested: ["write_file", "read_file"] }), ALL_TOOLS));
-    expect(got).toEqual(["read_file", "list_dir", "write_file", "search_files", REQUEST_TOOLS_NAME]);
+    expect(got).toEqual(["read_file", "list_dir", "write_file", "search_files", "read_skill", REQUEST_TOOLS_NAME]);
   });
 
   it("同一输入调两次结果完全一致（prompt 缓存靠它）", () => {
@@ -219,6 +221,7 @@ describe("selectToolsFor 与 toOpenAiTools", () => {
       "read_file",
       "list_dir",
       "search_files",
+      "read_skill",
       REQUEST_TOOLS_NAME,
     ]);
     expect(subset[0]?.function.parameters["type"]).toBe("object");

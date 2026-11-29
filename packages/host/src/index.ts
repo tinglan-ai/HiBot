@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import {
   createAgentsRepo,
+  createAgentSkillsRepo,
   createApprovalsRepo,
   createAuditRepo,
   createGrantsRepo,
@@ -271,6 +272,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
   const tasks = createTaskRunsRepo(db);
   // 定时规则（PRD E7）：到点自己干活的那张表
   const rules = createRulesRepo(db);
+  const skills = createAgentSkillsRepo(db);
   // 文件快照（B0「撤销这一轮」）：一卷一卷地记下这一轮改了哪些文件，撤销按卷回放
   const fileSnapshots = createFileSnapshotsRepo(db);
   const interrupted = tasks.interruptRunning();
@@ -354,6 +356,8 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     bus,
     sessions,
     agents,
+    skills,
+    homeDir: dataDir,
     personaVersions,
     avatars,
     image,

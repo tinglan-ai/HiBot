@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Db } from "@hibot/store";
 import {
   createAgentsRepo,
+  createAgentSkillsRepo,
   createApprovalsRepo,
   createFileSnapshotsRepo,
   createMemoryService,
@@ -70,6 +71,7 @@ export function makeHost(options: HostOptions = {}) {
   const sessions = createSessionsRepo(db);
   const agents = createAgentsRepo(db);
   agents.ensureDefault();
+  const skills = createAgentSkillsRepo(db);
   const messages = createMessagesRepo(db);
   const approvals = createApprovalsRepo(db);
   const grants = createGrantsRepo(db);
@@ -125,6 +127,8 @@ export function makeHost(options: HostOptions = {}) {
     bus,
     sessions,
     agents,
+    skills,
+    homeDir: dataDir,
     personaVersions,
     avatars,
     image,
@@ -158,6 +162,7 @@ export function makeHost(options: HostOptions = {}) {
     bus,
     sessions,
     agents,
+    skills,
     messages,
     approvals,
     grants,

@@ -7,6 +7,7 @@ import { HOTKEY_TOOLS } from "./builtin-hotkey.js";
 import { SCREEN_TOOLS } from "./builtin-screen.js";
 import { requestToolsTool } from "./builtin-request.js";
 import { searchFilesTool } from "./builtin-search.js";
+import { readSkillTool } from "./builtin-skill.js";
 import { WRITE_TOOLS } from "./builtin-write.js";
 import { WEB_TOOLS } from "./builtin-web.js";
 import type { ToolDefinition } from "./types.js";
@@ -31,6 +32,7 @@ export const ALL_TOOLS: readonly ToolDefinition[] = [
   ...MEMORY_TOOLS,
   ...IMAGE_TOOLS,
   searchFilesTool,
+  readSkillTool,
   ...WEB_TOOLS,
   requestToolsTool,
 ];

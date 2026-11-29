@@ -15,6 +15,7 @@ import {
   type JobService,
   type MemoryHandle,
   type PermissionTier,
+  type SkillToolHandle,
   type ToolDefinition,
   type ToolResult,
 } from "@hibot/tools";
@@ -37,6 +38,7 @@ import { BudgetBlockedError } from "./budget.js";
 import { mergeSummary, summarizeTurn } from "./session-summary.js";
 import { isToolDisabled } from "./policy.js";
 import { explainModelError } from "./model-error.js";
+import { composeSkillInvocation, intersectSkillTools, parseSkillInvocation } from "./skills.js";
 
 export interface RunTurnInput {
   sessionId: string;
@@ -54,6 +56,8 @@ export interface RunTurnInput {
   authorName?: string;
   /** 这一轮的 run_id（B0 文件历史）。不传就新生成一个：单聊里没有更细的调用方 */
   runId?: string;
+  /** 显式技能调用的正文快照；仅用于本轮用户消息与历史。 */
+  activeSkill?: { id: string; tools: readonly string[]; body?: string; args?: string };
 }
 
 /**
@@ -72,6 +76,10 @@ export interface AssistantTurnInput {
   groupParticipants?: ReadonlyArray<{ id: string; name: string }>;
   /** 用户这一轮说的原话：按需投喂工具时用它判断意图 */
   userText: string;
+  /** 当前回合启用的技能快照；仅影响本回合工具白名单与模型历史。 */
+  activeSkill?: { id: string; tools: readonly string[] };
+  /** 当前 Bot 可见的历史技能快照授权；不影响工具白名单。 */
+  enabledSkillIds?: ReadonlySet<string>;
   provider: LlmProvider;
   model: string;
   systemPrompt?: string;
@@ -157,6 +165,8 @@ export interface RunTurnDeps {
    * 不传 = 没有记忆服务，记忆工具会明说"宿主没提供"，不假装写成功。
    */
   memory?: (agentId: string | null) => MemoryHandle | null;
+  /** 当前 Bot 的技能读取入口；按 agentId 隔离，未提供时不注入技能工具。 */
+  skills?: (agentId: string | null) => SkillToolHandle | null;
   /** 生图（另一个网关）。不传 = 生图工具报"宿主没提供"，不会假装画了一张 */
   images?: ImageGenerator;
   /**
@@ -290,6 +300,7 @@ interface TurnState {
   authorName: string;
   participants?: ReadonlyArray<{ id: string; name: string }>;
   userText: string;
+  activeSkill?: { id: string; tools: readonly string[] };
   provider: LlmProvider;
   model: string;
   signal: AbortSignal;
@@ -380,12 +391,14 @@ type ToolCallOutcome = { kind: "done"; content: string } | { kind: "suspended" }
  */
 export function appendUserMessage(
   deps: Pick<RunTurnDeps, "messages" | "sessions" | "bus">,
-  input: { sessionId: string; text: string; clientMessageId: string },
+  input: { sessionId: string; text: string; clientMessageId: string; skillId?: string | null; skillBody?: string | null },
 ): MessageRow {
   const { message, created } = deps.messages.append({
     sessionId: input.sessionId,
     role: "user",
     clientMessageId: input.clientMessageId,
+    ...(input.skillId === undefined ? {} : { skillId: input.skillId }),
+    ...(input.skillBody === undefined ? {} : { skillBody: input.skillBody }),
   });
   if (!created) {
     // 返回"首次结果"需要额外的关联查询，等真出现重试需求再做。
@@ -428,12 +441,14 @@ export async function runTurn(
     sessionId: input.sessionId,
     text: input.userText,
     clientMessageId: input.clientMessageId,
+    ...(input.activeSkill?.body === undefined ? {} : { skillId: input.activeSkill.id, skillBody: input.activeSkill.body }),
   });
   return runAssistantTurn(deps, {
     sessionId: input.sessionId,
     authorAgentId: input.authorAgentId ?? null,
     authorName: input.authorName ?? "HiBot",
     userText: input.userText,
+    ...(input.activeSkill === undefined ? {} : { activeSkill: input.activeSkill }),
     provider: input.provider,
     model: input.model,
     ...(input.systemPrompt !== undefined ? { systemPrompt: input.systemPrompt } : {}),
@@ -501,6 +516,7 @@ export async function runAssistantTurn(
     authorName: input.authorName,
     ...(input.groupParticipants !== undefined ? { participants: input.groupParticipants } : {}),
     userText: input.userText,
+    ...(input.activeSkill === undefined ? {} : { activeSkill: input.activeSkill }),
     provider: input.provider,
     model: input.model,
     signal: input.signal ?? new AbortController().signal,
@@ -627,6 +643,7 @@ export async function resumeTurn(
     authorName: journal.authorName,
     ...(journal.participants !== null ? { participants: journal.participants } : {}),
     userText: journal.userText,
+    ...(journal.activeSkill === undefined ? {} : { activeSkill: journal.activeSkill }),
     provider: input.provider,
     model: input.model,
     signal: input.signal ?? new AbortController().signal,
@@ -1158,6 +1175,9 @@ function writeCheckpoint(
     participants: state.participants ?? null,
     // 续跑必须接回同一个 run：换了它，挂起前后改的文件会被分成两组撤销单元
     runId: state.runId,
+    ...(state.activeSkill === undefined
+      ? {}
+      : { activeSkill: { id: state.activeSkill.id, tools: [...state.activeSkill.tools] } }),
   });
 }
 
@@ -1172,7 +1192,7 @@ export function readDecision(status: ApprovalStatus): ApprovalDecision | null {
 /** 这一轮投喂哪些工具（《10-架构/04》§2.15）。每轮重算：request_tools 解锁后要立刻生效。 */
 function toolsFor(
   deps: RunTurnDeps,
-  state: Pick<TurnState, "userText" | "requested" | "recentTools">,
+  state: Pick<TurnState, "userText" | "requested" | "recentTools" | "activeSkill">,
 ): readonly ToolDefinition[] {
   const selected = selectToolsFor({
     text: state.userText,
@@ -1183,8 +1203,12 @@ function toolsFor(
   });
   // 公司策略禁用的工具**根本不出现**：模型看不见比看见了再被拒更省一次往返
   const policy = deps.policy?.();
-  if (policy === undefined || policy.disabledTools.length === 0) return selected;
-  return selected.filter((tool) => !isToolDisabled(policy, tool.name));
+  const policySelected =
+    policy === undefined || policy.disabledTools.length === 0
+      ? selected
+      : selected.filter((tool) => !isToolDisabled(policy, tool.name));
+  if (state.activeSkill === undefined || state.activeSkill.tools.length === 0) return policySelected;
+  return intersectSkillTools(listTools(), policySelected, ["read_skill", REQUEST_TOOLS_NAME, ...state.activeSkill.tools]);
 }
 
 /**
@@ -1574,6 +1598,7 @@ async function runOneTool(
     const outsideApproved = deps.tier === "full" && (granted !== null || decision.ruleId === "grant.hit");
     // 记忆按"这次是谁在动手"取：群聊里同一条会话会有几只 Bot 轮流调工具
     const memoryHandle = deps.memory?.(ctx.agentId) ?? null;
+    const skillHandle = deps.skills?.(ctx.agentId) ?? null;
     /**
      * 文件快照入口（B0）：宿主把"存到哪、怎么回放"都绑好，工具只管改之前叫一声。
      * 没有引擎（测试、老调用方）时不注入，写工具退回按时间戳的旧备份。
@@ -1591,6 +1616,7 @@ async function runOneTool(
       outsideApproved,
       runId: ctx.runId,
       ...(memoryHandle === null ? {} : { memory: memoryHandle }),
+      ...(skillHandle === null ? {} : { skills: skillHandle }),
       ...(deps.images === undefined ? {} : { images: deps.images }),
       ...(fileSnapshots === undefined ? {} : { fileSnapshots }),
     });
@@ -1697,10 +1723,21 @@ function unlockRequestedTools(rawArguments: string, tier: PermissionTier, reques
  * 那些话都是自己说的，接着就"接着自己上一句"往下编。
  */
 function historyContent(message: MessageRow & { parts: ReadonlyArray<{ kind: string; content: string }> }, input: AssistantTurnInput): string {
-  const text = message.parts
+  const originalText = message.parts
     .filter((p) => p.kind === "text")
     .map((p) => p.content)
     .join("");
+  const invocation =
+    message.role === "user" &&
+    message.skillId !== null &&
+    message.skillBody !== null &&
+    (input.activeSkill?.id === message.skillId || input.enabledSkillIds?.has(message.skillId) === true)
+      ? parseSkillInvocation(originalText, new Set([message.skillId]))
+      : null;
+  const text =
+    invocation !== null && message.skillBody !== null
+      ? composeSkillInvocation(message.skillBody, invocation.args)
+      : originalText;
   if (text === "" || message.role !== "assistant" || input.groupParticipants === undefined) {
     return text;
   }

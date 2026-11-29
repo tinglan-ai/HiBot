@@ -18,3 +18,4 @@ export * from "./policy.js";
 export * from "./update.js";
 export * from "./rules.js";
 export * from "./runs.js";
+export * from "./skills.js";

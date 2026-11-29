@@ -1,6 +1,7 @@
 import type { MemoryHandle } from "@hibot/tools";
 import type {
   createAgentsRepo,
+  createAgentSkillsRepo,
   createApprovalsRepo,
   createAuditRepo,
   createGrantsRepo,
@@ -15,6 +16,7 @@ import type {
 
 export type SessionsRepo = ReturnType<typeof createSessionsRepo>;
 export type AgentsRepo = ReturnType<typeof createAgentsRepo>;
+export type AgentSkillsRepo = ReturnType<typeof createAgentSkillsRepo>;
 export type MessagesRepo = ReturnType<typeof createMessagesRepo>;
 export type ApprovalsRepo = ReturnType<typeof createApprovalsRepo>;
 export type GrantsRepo = ReturnType<typeof createGrantsRepo>;

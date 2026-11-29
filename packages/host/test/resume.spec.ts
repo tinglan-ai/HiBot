@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ChatRequest, LlmEvent, LlmProvider } from "@hibot/llm";
 import { describe, expect, it } from "vitest";
 import {
   auth,
@@ -54,6 +55,7 @@ function seedApprovedCheckpoint(
   first: ReturnType<typeof makeHost>,
   sessionId: string,
   target: string,
+  activeSkill?: { id: string; tools: string[] },
 ): string {
   const message = first.messages.append({ sessionId, role: "assistant" }).message;
   const part = first.messages.appendPart({
@@ -92,8 +94,20 @@ function seedApprovedCheckpoint(
     requestedTools: [],
     authorName: "HiBot",
     participants: null,
+    ...(activeSkill === undefined ? {} : { activeSkill }),
   });
   return approval.id;
+}
+
+function capturingProvider(requests: ChatRequest[]): LlmProvider {
+  return {
+    id: "resume-capture",
+    async *chat(request: ChatRequest): AsyncGenerator<LlmEvent, void, void> {
+      requests.push(request);
+      yield { type: "text_delta", text: "续跑完成" };
+      yield { type: "done", finishReason: "stop" };
+    },
+  };
 }
 
 describe("审批挂起与恢复", () => {
@@ -249,6 +263,26 @@ describe("审批挂起与恢复", () => {
     await until(() => !existsSync(target), "启动恢复把认可的操作执行掉");
     expect(second.audit.listBySession(sessionId).filter((r) => r.toolName === "delete_path")).toHaveLength(1);
     expect(second.journal.getByApproval(approvalId), "执行完才消费断点").toBeUndefined();
+    second.db.close();
+  });
+
+  it("重启后续跑保留断点中的技能工具白名单", async () => {
+    const { workspaceRoot, target } = makeVictim();
+    const first = makeHost({ workspaceRoot });
+    const sessionId = await createSession(first.app);
+    const approvalId = seedApprovedCheckpoint(first, sessionId, target, {
+      id: "weekly-report",
+      tools: ["read_file"],
+    });
+    const requests: ChatRequest[] = [];
+    const second = makeHost({ db: first.db, workspaceRoot, provider: capturingProvider(requests) });
+
+    await until(() => !existsSync(target), "续跑执行已批准的文件操作");
+    await until(() => requests.length > 0, "续跑后的模型请求");
+    const names = requests[0]?.tools?.map((tool) => tool.function.name) ?? [];
+    expect(names).toContain("read_file");
+    expect(names).not.toContain("write_file");
+    expect(second.journal.getByApproval(approvalId)).toBeUndefined();
     second.db.close();
   });
 

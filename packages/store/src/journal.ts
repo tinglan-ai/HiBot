@@ -29,6 +29,11 @@ export interface ParticipantSnapshot {
   name: string;
 }
 
+export interface JournalActiveSkill {
+  id: string;
+  tools: string[];
+}
+
 export interface JournalRow {
   id: string;
   sessionId: string;
@@ -61,6 +66,7 @@ export interface JournalRow {
    * 0028 之前的老断点没有这一列，读回 null，续跑时按新的一轮处理。
    */
   runId: string | null;
+  activeSkill?: JournalActiveSkill;
   createdAt: number;
 }
 
@@ -82,6 +88,7 @@ export interface JournalInput {
   participants: readonly ParticipantSnapshot[] | null;
   /** 这一轮的 run_id（B0）。老调用方不传就是 null：断点仍能续跑，只是不接进文件历史 */
   runId?: string | null;
+  activeSkill?: JournalActiveSkill;
 }
 
 interface RawJournal {
@@ -102,6 +109,7 @@ interface RawJournal {
   author_name: string;
   participants: string | null;
   run_id: string | null;
+  active_skill: string | null;
   created_at: number;
 }
 
@@ -115,6 +123,7 @@ const ChatMessageShape = z.object({
 });
 
 const ParticipantShape = z.object({ id: z.string(), name: z.string() });
+const JournalActiveSkillShape = z.object({ id: z.string(), tools: z.array(z.string()) });
 
 /**
  * 解析 JSON 列。
@@ -167,6 +176,9 @@ const toRow = (r: RawJournal): JournalRow => ({
       ? null
       : parseColumn(r.participants, z.array(ParticipantShape), r.id, "participants"),
   runId: r.run_id ?? null,
+  ...(r.active_skill === null
+    ? {}
+    : { activeSkill: parseColumn(r.active_skill, JournalActiveSkillShape, r.id, "active_skill") }),
   createdAt: r.created_at,
 });
 
@@ -177,8 +189,8 @@ export function createJournalRepo(db: Db) {
       db.prepare(
         `INSERT INTO turn_journal (id, session_id, agent_id, message_id, tool_part_id, approval_id, tool_call_id,
                                    tool_name, arguments, pending_calls, chat_messages, remaining_rounds,
-                                   user_text, requested_tools, author_name, participants, run_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                   user_text, requested_tools, author_name, participants, run_id, active_skill, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         input.sessionId,
@@ -197,6 +209,9 @@ export function createJournalRepo(db: Db) {
         input.authorName,
         input.participants === null ? null : JSON.stringify(input.participants),
         input.runId ?? null,
+        input.activeSkill === undefined
+          ? null
+          : JSON.stringify({ id: input.activeSkill.id, tools: [...input.activeSkill.tools] }),
         Date.now(),
       );
       return this.get(id) as JournalRow;

@@ -127,4 +127,35 @@ describe("回合断点", () => {
     expect(() => journal.get(created.id)).toThrow(/chat_messages/);
     db.close();
   });
+
+  it("active skill snapshot round-trips id and tool allowlist", () => {
+    const { db, session, message, journal } = setup();
+    const created = journal.create({
+      ...input(session.id, message.id),
+      activeSkill: { id: "weekly-report", tools: ["read_file", "write_file"] },
+    });
+    expect(journal.get(created.id)?.activeSkill).toEqual({
+      id: "weekly-report",
+      tools: ["read_file", "write_file"],
+    });
+    db.close();
+  });
+
+  it("legacy checkpoints have no active skill", () => {
+    const { db, session, message, journal } = setup();
+    const created = journal.create(input(session.id, message.id));
+    expect(journal.get(created.id)?.activeSkill).toBeUndefined();
+    db.close();
+  });
+
+  it("rejects malformed active skill snapshots", () => {
+    const { db, session, message, journal } = setup();
+    const created = journal.create(input(session.id, message.id));
+    db.prepare("UPDATE turn_journal SET active_skill = ? WHERE id = ?").run(
+      '{"id":"weekly-report","tools":"read_file"}',
+      created.id,
+    );
+    expect(() => journal.get(created.id)).toThrow(/active_skill/);
+    db.close();
+  });
 });

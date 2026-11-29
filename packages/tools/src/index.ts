@@ -9,6 +9,8 @@ export * from "./select.js";
 export { readFileTool, listDirTool, runCommandTool, BUILTIN_TOOLS } from "./builtin.js";
 export { readProcessOutputTool, killProcessTool, JOB_TOOLS } from "./builtin-jobs.js";
 export { searchFilesTool } from "./builtin-search.js";
+export { readSkillTool } from "./builtin-skill.js";
+export { ALL_TOOLS } from "./all-tools.js";
 export { listWindowsTool, readUiTreeTool, SCREEN_TOOLS } from "./builtin-screen.js";
 export { invokeUiElementTool, setUiValueTool, CONTROL_TOOLS } from "./builtin-control.js";
 export { sendHotkeyTool, windowControlTool, HOTKEY_TOOLS } from "./builtin-hotkey.js";

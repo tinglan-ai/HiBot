@@ -172,6 +172,10 @@ export interface MemoryHandle {
   list(): Array<{ content: string; category: MemoryCategoryName; pinned: boolean; updatedAt: number }>;
 }
 
+export interface SkillToolHandle {
+  read(name: string, path?: string): string;
+}
+
 /**
  * 「这一轮改了什么」的快照入口（B0 文件历史）。
  *
@@ -225,6 +229,8 @@ export interface ToolContext {
   jobs?: JobService;
   /** 这个 Bot 的记忆。没有它时记忆类工具直接报"宿主没提供"，不假装写成功 */
   memory?: MemoryHandle;
+  /** Skills enabled for the current Bot only. */
+  skills?: SkillToolHandle;
   /**
    * 这一轮的标识（B0）。没有它 = 不在某一轮里（老调用方、单测），写工具退回旧备份。
    *

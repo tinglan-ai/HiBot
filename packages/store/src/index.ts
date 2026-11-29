@@ -18,10 +18,12 @@ export {
   type AuditVerdict,
 } from "./audit.js";
 export { createAgentsRepo, type AgentRow, type AgentTier } from "./agents.js";
+export { createAgentSkillsRepo, type AgentSkillRow, type AgentSkillsRepo } from "./agent-skills.js";
 export {
   createJournalRepo,
   type ChatMessageSnapshot,
   type JournalInput,
+  type JournalActiveSkill,
   type JournalRow,
   type ParticipantSnapshot,
   type ToolCallSnapshot,

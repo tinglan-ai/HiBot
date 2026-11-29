@@ -24,6 +24,9 @@ export interface MessageRow {
    * 内联重试靠它判断"这个用户消息后面有没有已经答完的回复"。
    */
   completedAt: number | null;
+  /** Explicit skill invocation captured with this user message, if any. */
+  skillId: string | null;
+  skillBody: string | null;
 }
 
 export interface PartRow {
@@ -52,6 +55,8 @@ interface RawMessage {
   delegation_reason: string | null;
   created_at: number;
   completed_at: number | null;
+  skill_id: string | null;
+  skill_body: string | null;
 }
 interface RawPart {
   id: string;
@@ -106,6 +111,8 @@ const toMessage = (r: RawMessage): MessageRow => ({
   delegationReason: r.delegation_reason ?? null,
   createdAt: r.created_at,
   completedAt: r.completed_at ?? null,
+  skillId: r.skill_id ?? null,
+  skillBody: r.skill_body ?? null,
 });
 
 const toPart = (p: RawPart): PartRow => ({
@@ -250,6 +257,9 @@ export function createMessagesRepo(db: Db) {
       delegatedByAgentId?: string | null;
       /** 委派时的那句交办原文；普通回复不传 */
       delegationReason?: string | null;
+      /** Skill expansion snapshot; present only for an explicit invocation. */
+      skillId?: string | null;
+      skillBody?: string | null;
     }): { message: MessageRow; created: boolean } {
       if (input.clientMessageId) {
         const existing = getRow<RawMessage>(
@@ -267,14 +277,16 @@ export function createMessagesRepo(db: Db) {
       const authorAgentId = input.authorAgentId ?? null;
       const delegatedByAgentId = input.delegatedByAgentId ?? null;
       const delegationReason = input.delegationReason ?? null;
+      const skillId = input.skillId ?? null;
+      const skillBody = input.skillBody ?? null;
 
       db.exec("BEGIN");
       try {
         // 会话没有消息时 MAX(seq) 是 NULL，COALESCE 兜成 0 → 第一条 seq=1
         const inserted = db
           .prepare(
-            `INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, delegated_by_agent_id, delegation_reason, created_at)
-             SELECT ?, ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?
+            `INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, delegated_by_agent_id, delegation_reason, created_at, skill_id, skill_body)
+             SELECT ?, ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?
                FROM messages WHERE session_id = ?
              RETURNING seq`,
           )
@@ -287,6 +299,8 @@ export function createMessagesRepo(db: Db) {
             delegatedByAgentId,
             delegationReason,
             now,
+            skillId,
+            skillBody,
             input.sessionId,
           ) as
           | { seq: number }
@@ -309,6 +323,8 @@ export function createMessagesRepo(db: Db) {
             delegationReason,
             createdAt: now,
             completedAt: null,
+            skillId,
+            skillBody,
           },
           created: true,
         };
