@@ -7,7 +7,7 @@
 每个 Bot 有名字、有人格、有头像、有记忆、有自己的工作目录和权限。
 你交代一件事，它在后台做完；需要你拍板时，才来找你。
 
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Electron](https://img.shields.io/badge/Electron-45-2B2E3A?logo=electron&logoColor=9FEAF9)](https://www.electronjs.org)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -604,7 +604,7 @@ chunk 到了再换成真内容，布局不跳；按钮本身不变文案——�
 
 ## 许可
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE)
 
 第三方组件的许可与声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
