@@ -42,3 +42,6 @@ desktop.ini
 test-results/
 playwright-report/
 blob-report/
+
+# 外部参考仓库（只读，不纳入版本控制）
+.recon/
