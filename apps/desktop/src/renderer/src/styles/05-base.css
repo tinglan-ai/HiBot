@@ -49,7 +49,7 @@
   place-items: center;
   width: 24px;
   height: 24px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   /* 渐变走品牌 token：随 [data-accent] 联动，不再写死紫罗兰 */
   background: linear-gradient(145deg, var(--color-brand-solid), var(--brand-700));
   color: #fff;

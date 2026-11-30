@@ -68,7 +68,7 @@
     inset: 10px auto 10px 10px;
     z-index: 2;
     width: 264px;
-    border-radius: 16px;
+    border-radius: var(--radius-xl);
     transform: translateX(-100%);
     visibility: hidden;
     box-shadow: var(--shadow-panel);

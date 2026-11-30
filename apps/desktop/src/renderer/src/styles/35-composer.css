@@ -49,7 +49,7 @@
   margin: 0 auto 18px;
   padding: 9px 10px 7px 16px;
   border: 1px solid var(--color-border);
-  border-radius: 20px;
+  border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--shadow-float);
   transition:
@@ -207,6 +207,7 @@
   *, *::before, *::after {
     animation: none !important;
     transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
   }
 }
 
@@ -215,4 +216,5 @@
 [data-motion="reduced"] *::after {
   animation: none !important;
   transition-duration: 0.01ms !important;
+  transition-delay: 0ms !important;
 }

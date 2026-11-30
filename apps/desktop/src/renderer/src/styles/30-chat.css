@@ -126,7 +126,7 @@
   width: 60px;
   height: 60px;
   margin: 0 auto 20px;
-  border-radius: 20px;
+  border-radius: var(--radius-xl);
   background:
     radial-gradient(120% 120% at 30% 20%, #c9bcff 0%, transparent 55%),
     linear-gradient(145deg, #7c6ce0 0%, #5b45b5 100%);

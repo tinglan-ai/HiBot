@@ -89,6 +89,20 @@
 
 .tool__icon svg { width: 15px; height: 15px; }
 
+.tool--running .tool__icon {
+  background: color-mix(in srgb, var(--color-brand-solid) 14%, var(--color-surface));
+  color: var(--color-brand-solid);
+  animation: tool-icon-pulse 1.3s ease-in-out infinite;
+}
+
+.tool--ok .tool__icon { background: var(--color-ok-bg); color: var(--color-ok-fg); }
+.tool--error .tool__icon { background: var(--color-bad-bg); color: var(--color-bad-fg); }
+.tool--denied .tool__icon { background: var(--color-warn-bg); color: var(--color-warn-fg); }
+
+@keyframes tool-icon-pulse {
+  50% { opacity: 0.68; }
+}
+
 /* 动作 + 目标一行读完；目标太长就截断，完整值留在 title 里 */
 .tool__title {
   flex: 1 1 auto;
@@ -135,27 +149,7 @@
   color: var(--color-brand-solid);
 }
 
-/*
- * 运行中：一道微光扫过胶囊，不用 spinner。
- * 只动 transform：长对话里几十张卡可能同时动，动 background-position 会一直重绘整条消息。
- */
-.tool--running .tool__status::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    100deg,
-    transparent 32%,
-    color-mix(in srgb, var(--brand-500) 40%, transparent) 50%,
-    transparent 68%
-  );
-  transform: translateX(-100%);
-  animation: tool-running-shimmer 1.6s var(--ease-out-quint) infinite;
-}
-
-@keyframes tool-running-shimmer {
-  to { transform: translateX(100%); }
-}
+/* 状态变化由图标颜色与轻脉冲表达，避免整枚状态胶囊持续闪动。 */
 
 .tool__args {
   margin-top: 10px;

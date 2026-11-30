@@ -19,7 +19,7 @@
   padding: 16px 12px 12px;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
-  border-radius: 16px;
+  border-radius: var(--radius-xl);
   background: var(--color-sidebar);
 }
 
@@ -308,7 +308,7 @@
   position: relative;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
-  border-radius: 16px;
+  border-radius: var(--radius-xl);
   box-shadow: var(--shadow-card);
   background:
     radial-gradient(1100px 520px at 72% -12%, color-mix(in srgb, var(--brand-500) 7%, transparent), transparent 62%),
