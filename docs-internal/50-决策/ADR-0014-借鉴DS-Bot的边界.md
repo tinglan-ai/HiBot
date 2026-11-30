@@ -1,4 +1,4 @@
-# ADR-0003 借鉴 DS-Bot 的边界
+# ADR-0014 借鉴 DS-Bot 的边界
 
 > 状态：已接受 ｜ 日期：2026-11-30 ｜ 决策者：项目负责人
 
@@ -28,7 +28,7 @@ HiBot 首屏 JavaScript gzip 必须不超过 120 KB，内部目标不超过 115 
 
 若未来确需引入其源文件，随分发附带 Apache-2.0 LICENSE、保留原 NOTICE，并在每个修改过的文件中显著标明修改。Apache-2.0 不授予商标权：不得使用 DS Bot 名称、Logo 或暗示与其存在官方关系。
 
-此类例外必须同时建立 `THIRD-PARTY-NOTICES.md`，逐条记录源仓库、commit、原文件路径、原许可证及改动内容；未完成记录前不得分发。该例外不改变「不搬源码」的默认决策。
+此类例外必须同时建立 `THIRD_PARTY_NOTICES.md`，逐条记录源仓库、commit、原文件路径、原许可证及改动内容；未完成记录前不得分发。该例外不改变「不搬源码」的默认决策。
 
 ## 退出条件
 
@@ -37,5 +37,5 @@ HiBot 首屏 JavaScript gzip 必须不超过 120 KB，内部目标不超过 115 
 ## 验证方式
 
 - 每次界面改动后检查首屏 gzip ≤120 KB，且所有首屏 chunk 均无 Zod 特征。
-- 检查仓库不含 DS-Bot 源文件；如有经新决策批准的例外，逐项核对 `THIRD-PARTY-NOTICES.md` 与实际文件及改动一致。
+- 检查仓库不含 DS-Bot 源文件；如有经新决策批准的例外，逐项核对 `THIRD_PARTY_NOTICES.md` 与实际文件及改动一致。
 - 发布前核对 LICENSE、NOTICE、文件修改标注及品牌使用符合本 ADR。
