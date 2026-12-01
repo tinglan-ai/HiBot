@@ -131,7 +131,7 @@ export interface ExportSession {
 }
 
 export interface ExportMessagePart {
-  kind: "text" | "reasoning" | "tool_call" | "attachment";
+  kind: "text" | "reasoning" | "tool_call" | "attachment" | "compaction";
   ordinal: number;
   content: string;
   createdAt: number;

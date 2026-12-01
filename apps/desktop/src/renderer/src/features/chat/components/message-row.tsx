@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Markdown } from "../../../components/markdown.js";
 import { blobUrl, type HibotClient, type MessageView, type PartView } from "../../../lib/client.js";
 import { copyText } from "../../../lib/clipboard.js";
@@ -15,6 +15,8 @@ import {
 import { BotAvatar } from "../../bots/components/bot-avatar.js";
 import { ToolCardView } from "./tool-card.js";
 import "./message-row.css";
+
+const LazyCompactionPart = lazy(async () => import("./compaction-part.js").then((module) => ({ default: module.CompactionPart })));
 
 /** 超过这个量级才折叠：值不值得多一个按钮，取决于它真的挡不挡视线 */
 const FOLD_OVER_CHARS = 2000;
@@ -350,6 +352,14 @@ export function MessageRow({
       continue;
     }
     if (rest <= 0) break;
+    if (part.kind === "compaction") {
+      body.push(
+        <Suspense key={part.id} fallback={<p className="msg__compaction-fallback">{part.content}</p>}>
+          <LazyCompactionPart content={part.content} />
+        </Suspense>,
+      );
+      continue;
+    }
     if (part.kind === "tool_call") {
       const card = parseToolCard(part.content);
       if (card !== null) {

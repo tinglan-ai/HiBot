@@ -11,7 +11,7 @@ const envelope = {
   at: z.number().int().nonnegative(),
 };
 
-const partKind = z.enum(["text", "reasoning", "tool_call", "attachment"]);
+const partKind = z.enum(["text", "reasoning", "tool_call", "attachment", "compaction"]);
 
 export const MessagePartDelta = z.object({
   ...envelope,

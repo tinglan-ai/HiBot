@@ -305,6 +305,40 @@
   overflow-wrap: anywhere;
 }
 
+/* 上下文压缩折叠条：摘要是低优先级元信息，原文仅在用户主动展开时出现。 */
+.msg__compaction {
+  max-width: 100%;
+  margin: 4px 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+}
+
+.msg__compaction-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.msg__compaction-summary::-webkit-details-marker { display: none; }
+.msg__compaction-summary::before { content: "›"; color: var(--color-brand-solid); font-size: 18px; line-height: 1; }
+.msg__compaction[open] .msg__compaction-summary::before { transform: rotate(90deg); }
+.msg__compaction-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-tertiary); font-size: var(--text-xs); }
+.msg__compaction-content { max-height: min(42vh, 420px); overflow: auto; padding: 0 10px 10px; }
+.msg__compaction-originals { margin: 0; padding-inline-start: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg__compaction-originals li { margin: 4px 0; }
+.msg__compaction-text { max-height: 220px; overflow: auto; margin: 8px 0; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--color-surface); font: var(--text-xs)/1.6 var(--font-mono); }
+.msg__compaction-unavailable { margin: 8px 0; color: var(--color-text-tertiary); font-size: var(--text-xs); }
+.msg__compaction-copy { padding: 2px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font: inherit; font-size: var(--text-2xs); cursor: pointer; }
+.msg__compaction-copy:hover { background: var(--color-hover); color: var(--color-text-primary); }
+.msg__compaction-copy:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
+.msg__compaction-fallback { margin: 4px 0; color: var(--color-text-tertiary); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* 长回复折叠 */
 .msg__fold {
   align-self: flex-start;

@@ -90,7 +90,7 @@ export const SessionMessagesResponse = z.object({
       parts: z.array(
         z.object({
           id: z.string(),
-          kind: z.enum(["text", "reasoning", "tool_call", "attachment"]),
+          kind: z.enum(["text", "reasoning", "tool_call", "attachment", "compaction"]),
           content: z.string(),
         }),
       ),

@@ -14,6 +14,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyText } from "../lib/clipboard.js";
+import { CodeBlockHeader } from "./code-block-header.js";
 import { parseBlocks, type Block, type Inline, type ListBlock } from "../lib/markdown.js";
 
 export interface MarkdownProps {
@@ -161,14 +162,12 @@ function CodeBlock({ block }: { block: Extract<Block, { type: "code" }> }): Reac
 
   return (
     <div className="md-code" ref={rootRef} data-highlighted="false">
-      <div className="md-code__bar">
-        <span className="md-code__lang">{block.lang ?? "代码"}</span>
-        {block.settled ? (
-          <button type="button" className="md-code__copy" onClick={copy}>
-            {copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : "复制"}
-          </button>
-        ) : null}
-      </div>
+      <CodeBlockHeader
+        language={block.lang ?? "代码"}
+        settled={block.settled}
+        copyLabel={copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : "复制"}
+        onCopy={copy}
+      />
       <pre><code>{block.code}</code></pre>
     </div>
   );

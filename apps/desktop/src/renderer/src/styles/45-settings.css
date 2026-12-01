@@ -1,19 +1,10 @@
-/* 45-settings.css —— 弹层外壳与设置容器（v2.1：Preferences 式标题、分组卡片、固定动作条）
-   ------------------------------------------------------------
-   主智能体在这一轮重写了外壳结构；这里只在其上细化材质与排版：
-   面板仍是 20px 圆角 + --shadow-dialog，标题带品牌徽记，字段仍是 label + input，
-   分组交给 46/47/49 各自的 section 卡片。结构不变，改的都是观感。
-
-   本轮（UI 深度）把控件收成一套系统：开关 44×24、单选 18px 圆点、
-   输入 38px + 3px 聚焦外环、四段设置共用一张 section 卡片。
-   控件全部由 CSS 自绘，DOM 类名 / testid / 原生 input 语义一个不动。 */
-
 :root {
   --z-overlay: 40;
   --z-dialog: 50;
   --color-scrim: color-mix(in srgb, var(--n-1000) 42%, transparent);
 }
 
+/* 45-settings.css: dialog shell and settings surfaces. Layout and DOM semantics stay stable. */
 [data-theme="dark"] {
   --color-scrim: color-mix(in srgb, var(--n-1000) 68%, transparent);
 }
@@ -537,6 +528,12 @@ input.settings__checkbox[type="radio"]:focus-visible {
 .skill-detail__invalid { margin: 12px 0; padding: 8px; border-radius: var(--radius-sm); background: var(--color-bad-bg); color: var(--color-bad-fg); font-size: var(--text-xs); }
 .skill-detail__references { margin: 0; padding-inline-start: 18px; color: var(--color-text-secondary); font-size: var(--text-xs); }
 .skill-detail__body { max-height: 260px; overflow: auto; margin: 10px 0 0; padding: 10px; border-radius: var(--radius-sm); background: var(--code-bg); color: var(--color-text-primary); font: 12px/18px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.context-settings { display: grid; gap: 14px; }
+.context-settings .settings__intro { max-width: 620px; }
+.settings__toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; padding: 12px 14px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-2); }
+.settings__toggle-row > span { display: grid; gap: 3px; min-width: 0; }
+.settings__toggle-row small { color: var(--color-text-secondary); font-size: var(--text-xs); line-height: 18px; }
 
 .skill-mentions__main { display: grid; min-width: 220px; gap: 2px; }
 .skill-mentions__main small { overflow: hidden; color: var(--color-text-secondary); text-overflow: ellipsis; white-space: nowrap; }

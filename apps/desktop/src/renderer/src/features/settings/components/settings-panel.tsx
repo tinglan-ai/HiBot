@@ -31,6 +31,7 @@ import { RulesSection } from "../sections/rules-section.js";
 import { SystemSection } from "../sections/system-section.js";
 import { UpdateSection } from "../sections/update-section.js";
 import { UsageSection } from "../sections/usage-section.js";
+import { ContextSection } from "../sections/context-section.js";
 import { SkillsSection } from "../sections/skills-section.js";
 
 const SETTINGS_SECTIONS = [
@@ -43,6 +44,7 @@ const SETTINGS_SECTIONS = [
   ["rules", "定时规则"],
   ["notify", "通知"],
   ["usage", "用量"],
+  ["context", "上下文"],
   ["skills", "技能"],
   ["update", "更新"],
 ] as const;
@@ -508,6 +510,7 @@ export function SettingsPanel({
           ) : null}
           {section === "notify" ? <NotifySection /> : null}
           {section === "usage" ? <UsageSection client={client} /> : null}
+          {section === "context" ? <ContextSection client={client} /> : null}
           {section === "skills" ? <SkillsSection client={client} agentId={currentAgentId} /> : null}
           {section === "update" ? <UpdateSection client={client} /> : null}
           </div>

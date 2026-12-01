@@ -484,7 +484,7 @@ const asNumberOrNull = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 
 const ROLES = new Set(["user", "assistant", "system"]);
-const PART_KINDS = new Set(["text", "reasoning", "tool_call", "attachment"]);
+const PART_KINDS = new Set(["text", "reasoning", "tool_call", "attachment", "compaction"]);
 const TIERS = new Set(["readonly", "workspace", "full"]);
 const REPLY_POLICIES = new Set(["all", "primary"]);
 const TASK_STATUSES = new Set(["running", "done", "failed", "killed", "interrupted"]);

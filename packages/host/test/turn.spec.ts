@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describeToolCall } from "@hibot/protocol";
 import { describe, expect, it } from "vitest";
+import type { ChatRequest, LlmEvent, LlmProvider } from "@hibot/llm";
 import {
   auth,
   createSession,
@@ -45,6 +46,46 @@ describe("一次完整回合", () => {
     expect(loaded[1]?.role).toBe("assistant");
     const assistantText = loaded[1]?.parts.filter((p) => p.kind === "text").map((p) => p.content).join("");
     expect(assistantText).toContain("你好");
+    db.close();
+  });
+
+  it("达到 45% 后把旧消息折叠成摘要，但原消息仍保留", async () => {
+    const requests: ChatRequest[] = [];
+    let calls = 0;
+    const provider: LlmProvider = {
+      id: "compaction-test",
+      async *chat(request): AsyncGenerator<LlmEvent, void, void> {
+        requests.push(request);
+        calls += 1;
+        yield { type: "text_delta", text: calls === 1 ? "摘要：第一轮的约束是不能泄露密钥" : "继续处理" };
+        yield { type: "usage", inputTokens: 60_000, outputTokens: 5 };
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+    const { app, messages, usage, db } = makeHost({ provider });
+    const sessionId = await createSession(app);
+    for (let index = 0; index < 26; index += 1) {
+      const role = index % 2 === 0 ? "user" : "assistant";
+      const row = messages.append({ sessionId, role });
+      messages.appendPart({ messageId: row.message.id, kind: "text", content: index === 0 ? "第一轮的约束是不能泄露密钥" : `历史消息 ${index}` });
+      if (role === "assistant") messages.markCompleted(row.message.id);
+    }
+    for (let index = 0; index < 3; index += 1) {
+      usage.record({ sessionId, agentId: "default", providerId: provider.id, model: "mock-model", promptTokens: 60_000, completionTokens: 5 });
+    }
+    const before = messages.listBySession(sessionId).length;
+    const response = await app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "继续", clientMessageId: "compaction-1" }),
+    });
+    expect(response.status).toBe(200);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.messages.some((message) => message.content.includes("第一轮的约束是不能泄露密钥"))).toBe(true);
+    expect(requests[1]?.messages.some((message) => message.content.includes("摘要：第一轮的约束是不能泄露密钥"))).toBe(true);
+    const after = messages.listBySession(sessionId);
+    expect(after.length).toBe(before + 2);
+    expect(after.flatMap((message) => message.parts).some((part) => part.kind === "compaction")).toBe(true);
     db.close();
   });
 

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { CodeBlockHeader } from "../../../components/code-block-header.js";
 import type { Block } from "../../../lib/markdown.js";
 import { copyText } from "../../../lib/clipboard.js";
 import { highlightCode } from "../../../lib/code-highlight.js";
@@ -11,14 +12,12 @@ export function HighlightedCodeBlock({ block }: { block: Extract<Block, { type: 
   const tokens = highlightCode(block.code, block.lang ?? null);
   return (
     <div className="md-code" data-highlighted="true">
-      <div className="md-code__bar">
-        <span className="md-code__lang">{block.lang ?? "代码"}</span>
-        {block.settled ? (
-          <button type="button" className="md-code__copy" onClick={copy}>
-            {copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : "复制"}
-          </button>
-        ) : null}
-      </div>
+      <CodeBlockHeader
+        language={block.lang ?? "代码"}
+        settled={block.settled}
+        copyLabel={copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : "复制"}
+        onCopy={copy}
+      />
       <pre><code>{tokens.map((token, index) =>
         token.kind === "plain" ? token.value : <span className={`syntax-part syntax-part--${token.kind}`} key={index}>{token.value}</span>,
       )}</code></pre>

@@ -30,10 +30,21 @@ const sample = (overrides: Partial<Parameters<ReturnType<typeof createUsageRepo>
 });
 
 describe("用量台账", () => {
+  it("最近三次 input_tokens 按倒序返回，供压缩中位数估算", () => {
+    const { db, session, usage } = setup();
+    const first = usage.record(sample({ sessionId: session.id, promptTokens: 900 }));
+    const second = usage.record(sample({ sessionId: session.id, promptTokens: 2_000 }));
+    const third = usage.record(sample({ sessionId: session.id, promptTokens: 1_100 }));
+    age(db, first, 1_000);
+    age(db, second, 2_000);
+    age(db, third, 3_000);
+    expect(usage.recentInputTokens(session.id, 3)).toEqual([1_100, 2_000, 900]);
+    db.close();
+  });
+
   it("记一条用量：total 由输入加输出算出来，字段原样读回", () => {
     const { db, session, usage } = setup();
     const row = usage.record(sample({ sessionId: session.id, taskId: "task-9" }));
-
     const back = usage.get(row.id);
     expect(back).toBeDefined();
     expect(back?.sessionId).toBe(session.id);
@@ -81,7 +92,6 @@ describe("用量台账", () => {
     age(db, late, 3_000);
 
     expect(usage.list().map((r) => r.id)).toEqual([early.id, middle.id, late.id]);
-    // 边界值算在窗口内：界面的"今天"就是从零点开始的闭区间
     expect(usage.list({ from: 2_000, to: 3_000 }).map((r) => r.id)).toEqual([middle.id, late.id]);
     expect(usage.list({ from: 3_001 })).toEqual([]);
     db.close();

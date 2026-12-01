@@ -54,6 +54,8 @@ export type { ModelCatalog, ModelList } from "./model-catalog.js";
 export type { ModelRuntime } from "./model-runtime.js";
 export { buildApp } from "./app.js";
 export { runTurn } from "./turn.js";
+export { readContextSettings, writeContextSettings, type ContextSettings } from "./context-settings.js";
+export { compactionPrompt, estimatePromptTokens, planCompaction } from "./compaction.js";
 export { AvatarValidationError, createAvatarStore, type AvatarStore } from "./avatars.js";
 export { createBlobStore, type BlobStore } from "./blobs.js";
 export { ImageGenError, createImageProvider, type ImageProvider } from "./image-provider.js";

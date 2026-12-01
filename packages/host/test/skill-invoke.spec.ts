@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -193,6 +193,28 @@ describe("explicit skill invocation", () => {
       host.db.close();
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("upgrades a version-30 database through 0031 without changing existing messages", () => {
+    const oldDir = mkdtempSync(join(tmpdir(), "hibot-migrations-30-"));
+    const migrationFiles = readdirSync(defaultMigrationsDir()).filter((file) => /^\d{4}_.*\.sql$/.test(file) && Number(file.slice(0, 4)) <= 30);
+    for (const file of migrationFiles) copyFileSync(join(defaultMigrationsDir(), file), join(oldDir, file));
+    expect(migrationFiles).toHaveLength(30);
+    const db = openDb(":memory:");
+    try {
+      expect(migrate(db, oldDir).to).toBe(30);
+      db.exec("INSERT INTO sessions (id, agent_id, created_at, updated_at) VALUES ('old-session', 'default', 1, 1)");
+      db.exec("INSERT INTO messages (id, session_id, role, seq, created_at, completed_at, skill_id, skill_body) VALUES ('old-message', 'old-session', 'user', 1, 1, NULL, NULL, NULL)");
+      const result = migrate(db, defaultMigrationsDir());
+      expect(result.applied).toContain("0031_message_skill_agents.sql");
+      expect((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(32);
+      expect((db.prepare("SELECT skill_agent_ids FROM messages WHERE id = 'old-message'").get() as { skill_agent_ids: string }).skill_agent_ids).toBe("[]");
+      expect((db.prepare("PRAGMA table_info(messages)").all() as Array<{ name: string }>).map((column) => column.name)).toContain("skill_agent_ids");
+      expect(migrate(db, defaultMigrationsDir()).applied).toEqual([]);
+    } finally {
+      db.close();
+      rmSync(oldDir, { recursive: true, force: true });
     }
   });
 

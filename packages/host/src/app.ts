@@ -66,6 +66,7 @@ import { createBlobStore } from "./blobs.js";
 import { referencedBlobIds } from "./image-refs.js";
 import type { ImageProvider } from "./image-provider.js";
 import { readGlobalTier, writeGlobalTier } from "./config.js";
+import { readContextSettings, writeContextSettings } from "./context-settings.js";
 import type { EventBus } from "./events.js";
 import { ModelCatalogError, type ModelCatalog } from "./model-catalog.js";
 import type { ModelRuntime } from "./model-runtime.js";
@@ -85,6 +86,7 @@ import { rewritePersona } from "./persona-rewrite.js";
 import {
   UNKNOWN_PROVIDER_LABEL,
   estimateCost,
+  priceFor,
   summarizeByProvider,
   summarizeUsage,
   type UsageRepo,
@@ -975,6 +977,45 @@ export function buildApp(options: BuildAppOptions): Hono {
       jobs,
       tasks,
       usage,
+      compaction: {
+        enabled: () => readContextSettings(options.dataDir).compactionEnabled,
+        contextWindowTokens: 128_000,
+        summarize: async (prompt, signal, sessionId) => {
+          const configured = model.providers().providers
+            .filter((provider) => provider.configured)
+            .map((provider) => model.resolve({ providerId: provider.id, model: provider.model }))
+            .filter((resolved): resolved is NonNullable<typeof resolved> => resolved !== null)
+            .toSorted((a, b) => (priceFor(a.model).input + priceFor(a.model).output) - (priceFor(b.model).input + priceFor(b.model).output));
+          // 测试/CLI 注入的 provider 是 buildApp 的强制替身，不能被本地配置抢走。
+          const selected = options.provider !== undefined
+            ? { provider: options.provider, model: options.defaultModel }
+            : configured[0] ?? null;
+          if (selected === null) throw new Error("没有可用的模型用于上下文摘要");
+          let text = "";
+          let inputTokens = 0;
+          let outputTokens = 0;
+          for await (const event of selected.provider.chat({
+            model: selected.model,
+            messages: [{ role: "user", content: prompt }],
+            maxTokens: 1_500,
+            signal,
+          })) {
+            if (event.type === "text_delta") text += event.text;
+            else if (event.type === "usage") {
+              inputTokens = event.inputTokens;
+              outputTokens = event.outputTokens;
+            } else if (event.type === "error") throw new Error(event.message);
+          }
+          if (inputTokens > 0 || outputTokens > 0) {
+            try {
+              usage.record({ sessionId, agentId: null, providerId: selected.provider.id, model: selected.model, promptTokens: inputTokens, completionTokens: outputTokens });
+            } catch (error) {
+              logger.warn("上下文摘要用量未能记录", { detail: error instanceof Error ? error.message : String(error) });
+            }
+          }
+          return { model: selected.model, text };
+        },
+      },
       bus,
       workspaceRoot: options.workspaceRoot,
       tier,
@@ -2852,6 +2893,21 @@ export function buildApp(options: BuildAppOptions): Hono {
    * 不塞进 GET /v1/agents：那是 Bot 自己的字段，而这是宿主的策略，两者混在一起以后
    * "这只 Bot 能干什么"就没法在一处读出来了。
    */
+  app.get(`${API_PREFIX}/settings/context`, (c) => c.json(readContextSettings(options.dataDir)));
+
+  app.put(`${API_PREFIX}/settings/context`, async (c) => {
+    const body: unknown = await c.req.json().catch(() => null);
+    if (typeof body !== "object" || body === null || typeof (body as Record<string, unknown>)["compactionEnabled"] !== "boolean") {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "compactionEnabled 必须是布尔值。" }), 400);
+    }
+    try {
+      return c.json(writeContextSettings(options.dataDir, { compactionEnabled: (body as { compactionEnabled: boolean }).compactionEnabled }));
+    } catch (error) {
+      logger.warn("上下文压缩设置未能保存", { detail: error instanceof Error ? error.message : String(error) });
+      return c.json(makeProblem("INTERNAL", { detail: "设置未能保存。" }), 500);
+    }
+  });
+
   app.get(`${API_PREFIX}/settings/permission`, (c) =>
     // global 与 ceiling 今天恒等（全局档位就是硬上限）；分开返回是因为语义不同：
     // 前者是"宿主配的档"，后者是"Bot 实际能到哪"，界面只该读后者。

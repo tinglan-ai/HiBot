@@ -58,7 +58,7 @@ function isDelegation(value: unknown): boolean {
   );
 }
 
-const PART_KINDS: ReadonlySet<string> = new Set(["text", "reasoning", "tool_call", "attachment"]);
+const PART_KINDS: ReadonlySet<string> = new Set(["text", "reasoning", "tool_call", "attachment", "compaction"]);
 
 function isPartKind(value: unknown): boolean {
   return typeof value === "string" && PART_KINDS.has(value);

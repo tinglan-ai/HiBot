@@ -350,7 +350,7 @@ export function App(): React.JSX.Element {
   const [skillIndex, setSkillIndex] = useState(0);
   const [skillPickerHidden, setSkillPickerHidden] = useState(false);
   const [enabledSkills, setEnabledSkills] = useState<SkillSummary[]>([]);
-  const [settingsSection, setSettingsSection] = useState<"providers" | "usage" | "skills" | null>(null);
+  const [settingsSection, setSettingsSection] = useState<"providers" | "usage" | "context" | "skills" | null>(null);
   // 发送状态绑在会话上：切到别的 Bot 时按钮不能还挂着"停止"，那是上一个 Bot 的回合
   const [sendingFor, setSendingFor] = useState<string | null>(null);
   /**
@@ -2915,6 +2915,7 @@ export function App(): React.JSX.Element {
               ref={scrollRef}
               onScroll={handleScroll}
               data-testid="chat-scroll"
+              data-scroll-viewport="true"
             >
               {state.messages.length === 0 ? (
                 /*

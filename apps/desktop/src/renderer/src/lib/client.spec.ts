@@ -213,6 +213,25 @@ describe("模型清单请求", () => {
   });
 });
 
+describe("上下文设置客户端接口", () => {
+  it("GET/PUT 使用上下文设置端点并持久化布尔开关", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      calls.push(init === undefined ? { url } : { url, init });
+      const enabled = init?.method === "PUT";
+      return Promise.resolve(new Response(JSON.stringify({ compactionEnabled: enabled }), { status: 200 }));
+    });
+    const client = createClient("http://127.0.0.1:1", "t");
+
+    await expect(client.getContextSettings()).resolves.toEqual({ compactionEnabled: false });
+    await expect(client.setContextSettings(true)).resolves.toEqual({ compactionEnabled: true });
+
+    expect(calls[0]?.url).toBe("http://127.0.0.1:1/v1/settings/context");
+    expect(calls[1]?.url).toBe("http://127.0.0.1:1/v1/settings/context");
+    expect(calls[1]?.init).toMatchObject({ method: "PUT", body: JSON.stringify({ compactionEnabled: true }) });
+  });
+});
+
 describe("技能客户端接口", () => {
   it("list/get 使用正确 URL，并编码 agentId 与 skill id", async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];

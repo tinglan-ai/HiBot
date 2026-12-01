@@ -39,6 +39,8 @@ import { mergeSummary, summarizeTurn } from "./session-summary.js";
 import { isToolDisabled } from "./policy.js";
 import { explainModelError } from "./model-error.js";
 import { composeSkillInvocation, intersectSkillTools, parseSkillInvocation } from "./skills.js";
+import { DEFAULT_CONTEXT_WINDOW_TOKENS, buildOriginalPayload, compactContext } from "./compaction.js";
+import { scanText } from "./secret-scan.js";
 
 export interface RunTurnInput {
   sessionId: string;
@@ -137,6 +139,12 @@ export interface RunTurnDeps {
    * 只在网关真的回了 usage 时才写——拿不到就不记（见 recordUsage）。
    */
   usage: UsageRepo;
+  /** Context compaction policy. Defaults on for backward-compatible callers. */
+  compaction?: {
+    enabled: () => boolean;
+    contextWindowTokens: number;
+    summarize: (prompt: string, signal: AbortSignal, sessionId: string) => Promise<{ model: string; text: string }>;
+  };
   bus: EventBus;
   /** 工具的工作区边界与权限档位 */
   workspaceRoot: string;
@@ -493,11 +501,52 @@ export async function runAssistantTurn(
   });
 
   // 组装上下文：系统提示 + 最近历史（含刚写入的用户消息）
-  const history = messages.listBySession(
+  let history = messages.listBySession(
     input.sessionId,
-    input.historyLimit ?? RESUME_HISTORY_LIMIT,
+    deps.compaction === undefined ? (input.historyLimit ?? RESUME_HISTORY_LIMIT) : Math.max(input.historyLimit ?? RESUME_HISTORY_LIMIT, 2_000),
     input.historyUpToSeq,
   );
+  let compactionNotice: string | null = null;
+  if (deps.compaction?.enabled() === true) {
+    const samples = deps.usage.recentInputTokens(input.sessionId, 3);
+    if (samples.length > 0) {
+      try {
+        const result = await compactContext({
+          messages: history,
+          recentInputTokens: samples,
+          contextWindowTokens: deps.compaction.contextWindowTokens || DEFAULT_CONTEXT_WINDOW_TOKENS,
+          summarize: async (prompt) => (await deps.compaction?.summarize(prompt, input.signal ?? new AbortController().signal, input.sessionId))?.text ?? "",
+        });
+        if (result.summary !== null) {
+          const summaryPart = messages.appendPart({
+            messageId: assistant.id,
+            kind: "compaction",
+            content: JSON.stringify({
+              foldedCount: result.folded.length,
+              summary: result.summary,
+              ...buildOriginalPayload(result.folded, { isSecret: (text) => scanText(text) !== null }),
+            }),
+          });
+          bus.emit({
+            type: "message.part.delta",
+            sessionId: input.sessionId,
+            messageId: assistant.id,
+            partId: summaryPart.id,
+            kind: "compaction",
+            delta: summaryPart.content,
+          });
+          compactionNotice = result.summary;
+          const retained = new Set(result.recent.map((message) => message.seq));
+          history = history.filter((message) => retained.has(message.seq));
+        }
+      } catch (error) {
+        deps.logger.warn("上下文压缩失败，使用完整历史继续", {
+          sessionId: input.sessionId,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
   // 步骤登记簿先建出来：TurnState.taskIds 指向它手里那个数组，宿主只记一份"这一轮起了什么"
   const stepLog: TurnStepLog = { taskIds: [], pending: [] };
   /**
@@ -550,6 +599,7 @@ export async function runAssistantTurn(
 
   state.chatMessages = [
     ...(systemPrompt ? [{ role: "system" as const, content: systemPrompt }] : []),
+    ...(compactionNotice === null ? [] : [{ role: "system" as const, content: `更早对话摘要：${compactionNotice}` }]),
     ...history.map((m) => ({
       role: m.role,
       content: historyContent(m, input),

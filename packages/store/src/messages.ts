@@ -3,7 +3,7 @@ import { newId } from "./ids.js";
 import { collectHits, createSearchIndex, makeSnippet, planMatch } from "./search.js";
 
 export type Role = "user" | "assistant" | "system";
-export type PartKind = "text" | "reasoning" | "tool_call" | "attachment";
+export type PartKind = "text" | "reasoning" | "tool_call" | "attachment" | "compaction";
 
 export interface MessageRow {
   id: string;

@@ -46,6 +46,10 @@ import type {
   UsageResponse,
 } from "@hibot/protocol";
 
+export interface ContextSettings {
+  compactionEnabled: boolean;
+}
+
 /**
  * 生图配置的类型对外仍然从 client 取（界面只认这一层）。
  *
@@ -296,6 +300,9 @@ export interface HibotClient {
   removeSkill(id: string): Promise<void>;
   /** 导入一个技能目录的文件集合，返回新技能摘要。 */
   importSkill(files: Array<{ path: string; content: string }>): Promise<SkillSummary>;
+  /** 上下文压缩开关；默认开启，关闭后回到模型上下文上限报错路径。 */
+  getContextSettings(): Promise<ContextSettings>;
+  setContextSettings(compactionEnabled: boolean): Promise<ContextSettings>;
   /** 保存后返回最新配置；apiKey 省略 = 沿用已存的密钥 */
   saveModelSettings(input: SaveModelSettingsInput): Promise<ModelSettings>;
   /** 用宿主里"已保存"的配置真打一次请求，结果拿人话回来 */
@@ -345,7 +352,7 @@ export interface HibotClient {
 
 export interface PartView {
   id: string;
-  kind: "text" | "reasoning" | "tool_call" | "attachment";
+  kind: "text" | "reasoning" | "tool_call" | "attachment" | "compaction";
   content: string;
 }
 
@@ -895,6 +902,14 @@ export function createClient(origin: string, token: string): HibotClient {
       }),
 
     getModelSettings: () => json<ModelSettings>("/v1/settings/model"),
+
+    getContextSettings: () => json<ContextSettings>("/v1/settings/context"),
+
+    setContextSettings: (compactionEnabled) =>
+      json<ContextSettings>("/v1/settings/context", {
+        method: "PUT",
+        body: JSON.stringify({ compactionEnabled }),
+      }),
 
     async listSkills(agentId) {
       const query = agentId === undefined ? "" : `?agentId=${encodeURIComponent(agentId)}`;

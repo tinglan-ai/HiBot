@@ -154,6 +154,16 @@ export function createUsageRepo(db: Db) {
       return raw ? toRow(raw) : undefined;
     },
 
+    /** 最近日志按时间倒序读取，供上下文 token 估算使用。 */
+    recentInputTokens(sessionId: string, limit = 3): number[] {
+      return allRows<{ prompt_tokens: number }>(
+        db,
+        "SELECT prompt_tokens FROM usage_events WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        sessionId,
+        Math.max(0, Math.trunc(limit)),
+      ).map((row) => row.prompt_tokens);
+    },
+
     /**
      * 时间窗内的全部用量，按时间升序（分组由 host 侧的纯函数做）。
      *

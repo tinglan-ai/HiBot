@@ -66,7 +66,7 @@ export interface TransferSnapshot {
     createdAt: number;
     completedAt: number | null;
     parts: Array<{
-      kind: "text" | "reasoning" | "tool_call" | "attachment";
+      kind: "text" | "reasoning" | "tool_call" | "attachment" | "compaction";
       ordinal: number;
       content: string;
       createdAt: number;
@@ -152,7 +152,7 @@ export function createTransferRepo(db: Db) {
 
       const parts = allRows<{
         messageId: string;
-        kind: "text" | "reasoning" | "tool_call" | "attachment";
+        kind: "text" | "reasoning" | "tool_call" | "attachment" | "compaction";
         ordinal: number;
         content: string;
         createdAt: number;
