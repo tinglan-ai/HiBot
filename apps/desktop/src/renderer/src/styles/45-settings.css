@@ -75,19 +75,38 @@
 }
 
 @keyframes settings-fade { from { opacity: 0.92; } to { opacity: 1; } }
+@keyframes settings-fade-out { from { opacity: 1; } to { opacity: 0; } }
 
 @keyframes settings-rise {
-  from { transform: translateY(6px) scale(0.99); }
+  from { opacity: 0.94; transform: translateY(8px) scale(0.985); }
   to { opacity: 1; transform: none; }
+}
+
+@keyframes settings-fall {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(8px) scale(0.985); }
+}
+
+.settings--closing {
+  pointer-events: none;
+  animation: settings-fade-out var(--dur-enter) var(--ease-out-quint) forwards;
+}
+
+.settings--closing .settings__panel {
+  animation: settings-fall var(--dur-enter) var(--ease-out-quint) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .settings,
-  .settings__panel { animation: none; }
+  .settings__panel,
+  .settings--closing,
+  .settings--closing .settings__panel { animation: none; }
 }
 
 [data-motion="reduced"] .settings,
-[data-motion="reduced"] .settings__panel { animation: none; }
+[data-motion="reduced"] .settings__panel,
+[data-motion="reduced"] .settings--closing,
+[data-motion="reduced"] .settings--closing .settings__panel { animation: none; }
 
 /* ---------- 标题：品牌徽记 + 20/650 标题 + 12-13 的说明 ---------- */
 .settings__title {

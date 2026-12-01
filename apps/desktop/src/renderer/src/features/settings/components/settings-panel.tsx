@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type {
   ProviderList,
   ProviderSettings,
@@ -136,7 +136,27 @@ export function SettingsPanel({
   const [dirty, setDirty] = useState(false);
   // 删网关不可撤销（密钥文件跟着删），所以点一下还得再问一次
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+  const [closing, setClosing] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const requestClose = useCallback(() => {
+    if (closing) return;
+    const reduced =
+      document.documentElement.getAttribute("data-motion") === "reduced" ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      onClose();
+      return;
+    }
+    setClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      onClose();
+    }, 200);
+  }, [closing, onClose]);
+  useEffect(() => () => {
+    if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+  }, []);
+  const dialogRef = useDialogFocus<HTMLDivElement>(requestClose);
   // 主题状态的唯一来源是 lib/theme.ts 的 store：面板只读它、写它，不自己留一份副本，
   // 否则将来的命令面板改了主题，这里会显示上一个值。
 
@@ -279,7 +299,7 @@ export function SettingsPanel({
   }
 
   return (
-    <div className="settings" data-testid="settings-backdrop" onClick={onClose}>
+    <div className={`settings${closing ? " settings--closing" : ""}`} data-testid="settings-backdrop" onClick={requestClose}>
       <div
         ref={dialogRef}
         tabIndex={-1}
@@ -295,7 +315,7 @@ export function SettingsPanel({
           <h2 className="settings__title" id="settings-title">
             设置
           </h2>
-          <button type="button" className="dialog-close" onClick={onClose} aria-label="关闭设置">×</button>
+          <button type="button" className="dialog-close" onClick={requestClose} disabled={closing} aria-label="关闭设置">×</button>
         </header>
         <div className="preferences__layout">
           <nav

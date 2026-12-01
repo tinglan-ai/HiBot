@@ -83,7 +83,7 @@
 /* 行间距：padding 进 borderBox，虚拟滚动的推进量自动含间距 */
 .msg {
   position: relative;
-  padding: 20px 12px 0;
+  padding: var(--msg-gap-turn) 12px 0;
   border-radius: var(--radius-lg);
   transition: background var(--dur-fast) var(--ease-out-quint);
 }
@@ -96,7 +96,8 @@
   background: color-mix(in srgb, var(--color-text-primary) 3.5%, transparent);
 }
 
-.msg--cont { padding-top: 8px; }
+.msg--cont { padding-top: var(--msg-gap-cont); }
+.msg:has(> .msg__day) { padding-top: var(--msg-gap-day); }
 
 /* 空态：一块柔和的品牌光斑 + 更大的标题 */
 .empty {

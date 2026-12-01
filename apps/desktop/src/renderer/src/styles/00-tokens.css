@@ -59,6 +59,9 @@
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
   --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px;
   --space-16: 64px;
+  --msg-gap-cont: 4px;
+  --msg-gap-turn: 20px;
+  --msg-gap-day: 24px;
 
   /* 字号 */
   --text-2xs: 11px;

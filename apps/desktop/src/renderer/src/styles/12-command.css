@@ -10,6 +10,16 @@
  * 选择器写两个类而不是 .command__panel：本文件在 @import 里排在 45-settings.css
  * **前面**，同特异度下后加载的 .settings__panel 会把这里的几何盖掉。
  */
+@keyframes command-rise {
+  from { opacity: 0.9; transform: translateY(-6px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes command-fall {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-6px) scale(0.96); }
+}
+
 .settings__panel.command__panel {
   max-width: 640px;
   max-height: 64vh;
@@ -18,7 +28,20 @@
   padding: 0;
   overflow: hidden;
   border-radius: var(--radius-xl);
+  animation: command-rise var(--dur-base) var(--ease-out-quint);
 }
+
+.settings--closing .settings__panel.command__panel {
+  animation: command-fall var(--dur-base) var(--ease-out-quint) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings__panel.command__panel,
+  .settings--closing .settings__panel.command__panel { animation: none; }
+}
+
+[data-motion="reduced"] .settings__panel.command__panel,
+[data-motion="reduced"] .settings--closing .settings__panel.command__panel { animation: none; }
 
 /*
  * 面板没有可见标题（输入框本身就是它），但对话框必须有可访问名字。

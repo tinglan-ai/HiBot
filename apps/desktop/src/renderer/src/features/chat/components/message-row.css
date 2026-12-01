@@ -49,14 +49,12 @@
 /* 日期做成浅底胶囊：一条线加两个小字太像分隔符，不像"翻页" */
 .msg__day-text {
   flex: 0 0 auto;
-  padding: 2px 10px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-2);
-  color: var(--color-text-secondary);
+  padding: 0 6px;
+  color: var(--color-text-tertiary);
   font-size: var(--text-2xs);
-  font-weight: 600;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  line-height: 18px;
+  line-height: 16px;
 }
 
 .msg__avatar {
