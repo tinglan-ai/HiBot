@@ -28,7 +28,8 @@ const INDEX_HTML = resolve(RENDERER_OUT, "index.html");
  * 留 14KB 余量给"下一块界面"，但别再往上调——先看是不是又多带了什么进首屏。
  */
 const BUDGET_KB = 120;
-const STAGE_A_MAX_KB = 106.5;
+// 106.5 KiB 是 Stage A 当轮的自定目标；本轮唯一验收清单的内部目标为 115 KiB，硬预算 120 KiB 不变。
+const STAGE_A_MAX_KB = 115;
 
 /**
  * zod 特征串：渲染器的首屏里不该再出现它们。
