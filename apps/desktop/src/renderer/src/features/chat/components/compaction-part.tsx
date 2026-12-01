@@ -7,17 +7,36 @@ interface CompactionPayload {
   original?: string[];
 }
 
+/**
+ * 原文条目两种形态都认：宿主现在写 { id, text }（见 host/src/compaction.ts 的
+ * buildOriginalPayload），早期/降级是纯文本。认不出就整块不要——宁可退回摘要，
+ * 也不渲染半截原文。
+ */
+function originalTexts(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const texts: string[] = [];
+  for (const item of value) {
+    if (typeof item === "string") {
+      texts.push(item);
+      continue;
+    }
+    const text = typeof item === "object" && item !== null ? (item as { text?: unknown }).text : undefined;
+    if (typeof text !== "string") return undefined;
+    texts.push(text);
+  }
+  return texts;
+}
+
 function parsePayload(content: string): CompactionPayload {
   try {
     const value: unknown = JSON.parse(content);
     if (typeof value === "object" && value !== null) {
       const record = value as Record<string, unknown>;
+      const original = originalTexts(record["original"]);
       return {
         foldedCount: typeof record["foldedCount"] === "number" ? Math.max(0, record["foldedCount"]) : 0,
         summary: typeof record["summary"] === "string" ? record["summary"] : content,
-        ...(Array.isArray(record["original"]) && record["original"].every((item) => typeof item === "string")
-          ? { original: record["original"] as string[] }
-          : {}),
+        ...(original === undefined ? {} : { original }),
       };
     }
   } catch {
