@@ -16,6 +16,7 @@ import type {
   SearchHit,
   TaskSummary,
   SessionSummary,
+  SkillSummary,
 } from "@hibot/protocol";
 import { type ApprovalView, createClient } from "./lib/client.js";
 import { briefError, errorText } from "./lib/error.js";
@@ -27,6 +28,7 @@ import {
   type MotionPreference,
 } from "./lib/motion.js";
 import { applyMention, matchMentionTargets, mentionQueryAt, type MentionTarget } from "./lib/mentions.js";
+import { applySkillInvocation, matchSkillTargets, skillInvocationQueryAt } from "./lib/skill-invocation.js";
 import {
   drain,
   EMPTY_OUTBOX,
@@ -40,6 +42,7 @@ import { canRetryAgain, planSendFailure, retryLabel, type RetryAction } from "./
 import { exportFileName, sessionTitle } from "./lib/sessions.js";
 import { copyText } from "./lib/clipboard.js";
 import { getOverrides, resolveShortcuts, subscribeOverrides } from "./lib/keymap.js";
+import { toggleTheme } from "./lib/theme.js";
 import { archiveCountLabel } from "./lib/count-label.js";
 import { onOpen } from "./lib/ui-events.js";
 import { formatLastActive } from "./lib/time.js";
@@ -184,6 +187,7 @@ const APP_KEY_COMMANDS: readonly string[] = [
   "open-approvals",
   "open-settings-direct",
   "open-settings",
+  "toggle-theme",
   "new-session",
   "toggle-sidebar",
   "font-larger",
@@ -343,9 +347,12 @@ export function App(): React.JSX.Element {
   const [mentionIndex, setMentionIndex] = useState(0);
   // 按 Esc 关掉之后不该立刻又被算出来：等用户再敲一个字才重新出现
   const [mentionHidden, setMentionHidden] = useState(false);
+  const [skillIndex, setSkillIndex] = useState(0);
+  const [skillPickerHidden, setSkillPickerHidden] = useState(false);
+  const [enabledSkills, setEnabledSkills] = useState<SkillSummary[]>([]);
+  const [settingsSection, setSettingsSection] = useState<"providers" | "usage" | "skills" | null>(null);
   // 发送状态绑在会话上：切到别的 Bot 时按钮不能还挂着"停止"，那是上一个 Bot 的回合
   const [sendingFor, setSendingFor] = useState<string | null>(null);
-  const [settingsSection, setSettingsSection] = useState<"providers" | "usage" | null>(null);
   /**
    * 正在看哪个 Bot 的记忆（null = 关着）。
    *
@@ -690,6 +697,42 @@ export function App(): React.JSX.Element {
   const mentionOpen = mentionMatches.length > 0;
   // 列表变短时（继续打字）索引要收回来，否则回车选中一个不存在的项
   const activeMention = mentionMatches[Math.min(mentionIndex, mentionMatches.length - 1)] ?? null;
+  const skillRange = skillPickerHidden ? null : skillInvocationQueryAt(draft, caret);
+  const skillMatches = useMemo(
+    () => skillRange === null ? [] : matchSkillTargets(enabledSkills, skillRange.query),
+    [enabledSkills, skillRange],
+  );
+  const skillPickerOpen = !mentionOpen && skillMatches.length > 0;
+  const activeSkill = skillMatches[Math.min(skillIndex, skillMatches.length - 1)] ?? null;
+
+  useEffect(() => {
+    let active = true;
+    if (currentAgentId === null) {
+      setEnabledSkills([]);
+      return () => { active = false; };
+    }
+    void client.listSkills(currentAgentId).then((skills) => {
+      if (active) setEnabledSkills(skills.filter((skill) => skill.enabled === true && skill.valid));
+    }).catch(() => {
+      if (active) setEnabledSkills([]);
+    });
+    return () => { active = false; };
+  }, [client, currentAgentId, settingsSection]);
+
+  const pickSkill = useCallback((skill: Pick<SkillSummary, "id" | "name" | "description">) => {
+    if (skillRange === null) return;
+    const next = applySkillInvocation(draft, skillRange, skill.id);
+    setDraft(next.text);
+    setCaret(next.caret);
+    setSkillIndex(0);
+    setSkillPickerHidden(true);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(next.caret, next.caret);
+    });
+  }, [draft, skillRange]);
 
   /**
    * 选中一个候选人：补进草稿、把光标放到名字后面。
@@ -746,6 +789,8 @@ export function App(): React.JSX.Element {
       draftRef.current = savedDraft;
       setCaret(savedDraft.length);
       setMentionHidden(false);
+      setSkillPickerHidden(false);
+      setSkillIndex(0);
       setMentionIndex(0);
       // null 表示只拿到了 id（按 agent.sessionId 恢复），标题先兜底，开关一次面板就校正
       setCurrentSession(session);
@@ -1409,6 +1454,7 @@ export function App(): React.JSX.Element {
       "open-approvals": openApprovalsPanel,
       "open-settings-direct": () => openPanel("settings", () => setSettingsSection("providers")),
       "open-settings": () => openPanel("settings", () => setSettingsSection("providers")),
+      "toggle-theme": toggleTheme,
       "new-session": () => newSessionRef.current(),
       "toggle-sidebar": toggleSidebar,
       "font-larger": largerFont,
@@ -1510,6 +1556,8 @@ export function App(): React.JSX.Element {
        */
       if (overlayOpenRef.current) return;
       for (const commandId of APP_KEY_COMMANDS) {
+        // 命令面板已挂载后由它接管主题键，避免一次按键在两层各切换一次。
+        if (commandId === "toggle-theme" && paletteRequested) continue;
         if (hit(commandId)) {
           fire(commandId);
           return;
@@ -1519,7 +1567,7 @@ export function App(): React.JSX.Element {
 
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [keymapOpen, overrides, sendingFor, sessionId]);
+  }, [keymapOpen, overrides, paletteRequested, sendingFor, sessionId]);
 
   /**
    * 命令面板宿主是首屏之外的 chunk，但 Ctrl+K 不能等它加载后才开始监听。
@@ -1683,8 +1731,10 @@ export function App(): React.JSX.Element {
         // 切走的会话还在产字，等切回来时全靠这份记录恢复光标
         if (event.type === "message.part.delta" || event.type === "tool.call.started") {
           streamingRef.current.set(event.sessionId, event.messageId);
+          if (event.sessionId !== activeSessionRef.current) setAgents((list) => [...list]);
         } else if (event.type === "message.completed") {
           streamingRef.current.delete(event.sessionId);
+          if (event.sessionId !== activeSessionRef.current) setAgents((list) => [...list]);
         }
         // 用户消息的 id 是「重新生成」的入口：流式失败时错误事件不带它，只能发送时记
         if (event.type === "message.created" && event.message.role === "user") {
@@ -2160,6 +2210,8 @@ export function App(): React.JSX.Element {
     // 草稿清空后联想必须跟着复位，否则下一次打开输入框还挂着上一次的候选
     setCaret(0);
     setMentionHidden(false);
+    setSkillPickerHidden(false);
+    setSkillIndex(0);
     setMentionIndex(0);
     /*
      * 断网了：不进网络，直接排队。
@@ -2736,6 +2788,27 @@ export function App(): React.JSX.Element {
                       data-testid="bot-item"
                     >
                       <BotAvatar agent={agent} size={18} />
+                      {(() => {
+                        const waiting = pending.some((approval) => approval.agentId === agent.id);
+                        const status = agent.id !== currentAgentId
+                          ? (waiting ? "waiting" : "idle")
+                          : state.error !== null
+                            ? "failed"
+                            : waiting
+                              ? "waiting"
+                              : state.streamingId !== null || state.typingAgentIds.length > 0
+                                ? "running"
+                                : "idle";
+                        return status === "idle" ? null : (
+                          <span
+                            className={`bot-item__status bot-item__status--${status}`}
+                            data-testid="bot-status"
+                            data-state={status}
+                            aria-label={status === "running" ? "正在回复" : status === "waiting" ? "等待确认" : "回复失败"}
+                            title={status === "running" ? "正在回复" : status === "waiting" ? "等待确认" : "回复失败"}
+                          />
+                        );
+                      })()}
                       <span className="bot-item__name">{agent.name}</span>
                       <span className="bot-item__meta">{formatLastActive(agent.lastActiveAt, Date.now())}</span>
                     </button>
@@ -3127,6 +3200,18 @@ export function App(): React.JSX.Element {
           ) : null}
 
           <footer className="composer">
+            {skillPickerOpen ? (
+              <ul id="skill-list" className="mentions skill-mentions" role="listbox" aria-label="可用技能" data-testid="skill-list">
+                {skillMatches.map((skill, index) => (
+                  <li key={skill.id} id={`skill-${skill.id}`} role="option" aria-setsize={skillMatches.length} aria-posinset={index + 1}
+                    aria-selected={index === Math.min(skillIndex, skillMatches.length - 1)}
+                    className={`mentions__item${index === Math.min(skillIndex, skillMatches.length - 1) ? " mentions__item--active" : ""}`}
+                    onMouseDown={(event) => { event.preventDefault(); pickSkill(skill); }} data-testid="skill-option">
+                    <span className="skill-mentions__main"><strong>{skill.name}</strong><small>{skill.description}</small></span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {mentionOpen ? (
               /**
                * 联想列表浮在输入框上方。用 role="listbox" + aria-activedescendant
@@ -3177,7 +3262,10 @@ export function App(): React.JSX.Element {
               value={draft}
               role="combobox"
               aria-autocomplete="list"
-              aria-expanded={mentionOpen}
+              aria-expanded={mentionOpen || skillPickerOpen}
+               {...(skillPickerOpen && activeSkill !== null
+                 ? { "aria-controls": "skill-list", "aria-activedescendant": `skill-${activeSkill.id}` }
+                 : {})}
               {...(mentionOpen && activeMention !== null
                 ? { "aria-controls": "mention-list", "aria-activedescendant": `mention-${activeMention.id}` }
                 : {})}
@@ -3198,6 +3286,8 @@ export function App(): React.JSX.Element {
                 setCaret(e.target.selectionStart);
                 // 继续打字就重新开始联想（Esc 收起后要能再出现）
                 setMentionHidden(false);
+                setSkillPickerHidden(false);
+                setSkillIndex(0);
                 setMentionIndex(0);
               }}
               // 方向键 / 鼠标点击移动光标也要更新：候选是按"光标前那一段"算的
@@ -3213,21 +3303,31 @@ export function App(): React.JSX.Element {
                  * 这一步必须在发送之前：用户打出 "@小" 再按回车，意思是"就他"，
                  * 不是"把 @小 两个字发出去"。
                  */
-                if (mentionOpen) {
+                if (mentionOpen || skillPickerOpen) {
                   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                     e.preventDefault();
                     const step = e.key === "ArrowDown" ? 1 : -1;
-                    setMentionIndex((cur) => {
-                      const next = cur + step;
-                      if (next < 0) return mentionMatches.length - 1;
-                      if (next >= mentionMatches.length) return 0;
-                      return next;
-                    });
+                    if (mentionOpen) {
+                      setMentionIndex((cur) => {
+                        const next = cur + step;
+                        if (next < 0) return mentionMatches.length - 1;
+                        if (next >= mentionMatches.length) return 0;
+                        return next;
+                      });
+                    } else {
+                      setSkillIndex((cur) => {
+                        const next = cur + step;
+                        if (next < 0) return skillMatches.length - 1;
+                        if (next >= skillMatches.length) return 0;
+                        return next;
+                      });
+                    }
                     return;
                   }
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
-                    if (activeMention !== null) pickMention(activeMention);
+                    if (mentionOpen && activeMention !== null) pickMention(activeMention);
+                    else if (activeSkill !== null) pickSkill(activeSkill);
                     return;
                   }
                 }
@@ -3245,12 +3345,19 @@ export function App(): React.JSX.Element {
                     setMentionHidden(true);
                     return;
                   }
-                  if (draft !== "") {
+                  if (skillPickerOpen) {
                     e.preventDefault();
+                    setSkillPickerHidden(true);
+                    return;
+                  }
+                   if (draft !== "") {
+                     e.preventDefault();
                     setDraft("");
                     draftRef.current = "";
                     setCaret(0);
                     setMentionHidden(false);
+                    setSkillPickerHidden(false);
+                    setSkillIndex(0);
                     setMentionIndex(0);
                     // 草稿按会话分开存：清空要连那份一起清，否则切走再切回又冒出来
                     const sid = activeSessionRef.current;
@@ -3462,6 +3569,7 @@ export function App(): React.JSX.Element {
           <Settings
             client={client}
             initialSection={settingsSection}
+             currentAgentId={currentAgentId}
             motion={motion}
             onMotionChange={setMotion}
             onClose={closeSettings}

@@ -31,6 +31,7 @@ import { RulesSection } from "../sections/rules-section.js";
 import { SystemSection } from "../sections/system-section.js";
 import { UpdateSection } from "../sections/update-section.js";
 import { UsageSection } from "../sections/usage-section.js";
+import { SkillsSection } from "../sections/skills-section.js";
 
 const SETTINGS_SECTIONS = [
   ["providers", "模型网关"],
@@ -42,6 +43,7 @@ const SETTINGS_SECTIONS = [
   ["rules", "定时规则"],
   ["notify", "通知"],
   ["usage", "用量"],
+  ["skills", "技能"],
   ["update", "更新"],
 ] as const;
 
@@ -58,6 +60,7 @@ export function SettingsPanel({
   onMotionChange,
   onClose,
   onSaved,
+  currentAgentId = null,
 }: {
   client: HibotClient;
   initialSection?: (typeof SETTINGS_SECTIONS)[number][0];
@@ -67,6 +70,7 @@ export function SettingsPanel({
   onClose: () => void;
   /** 保存成功后通知主界面刷新"配没配"，首屏引导要跟着变 */
   onSaved: () => void;
+  currentAgentId?: string | null;
 }): React.JSX.Element {
   const [section, setSection] = useState(initialSection);
   // null = 还没拉到。空数组 = 一个网关都没有，两者不能混：还没拉到就说"没配过"是在说假话
@@ -504,6 +508,7 @@ export function SettingsPanel({
           ) : null}
           {section === "notify" ? <NotifySection /> : null}
           {section === "usage" ? <UsageSection client={client} /> : null}
+          {section === "skills" ? <SkillsSection client={client} agentId={currentAgentId} /> : null}
           {section === "update" ? <UpdateSection client={client} /> : null}
           </div>
         </div>

@@ -443,6 +443,108 @@ input.settings__checkbox[type="radio"]:focus-visible {
 }
 
 /* 窄窗：32px 的外圈留白太贵，面板贴边会让可读宽度多出 32px */
+.skills-settings__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.skills-settings__import-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.skills-settings__import {
+  position: relative;
+  overflow: hidden;
+}
+
+.skills-settings__import input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.skills-settings__layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.9fr) minmax(260px, 1.1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.skills-settings__list {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.skill-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px 8px;
+  align-items: center;
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+}
+
+.skill-row--selected {
+  border-color: color-mix(in srgb, var(--brand-500) 60%, var(--color-border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 12%, transparent);
+}
+
+.skill-row__main {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.skill-row__main span,
+.skill-row__main small {
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-row__main small { color: var(--color-text-tertiary); font-size: var(--text-2xs); }
+.skill-row__state { color: var(--color-text-tertiary); font-size: var(--text-2xs); white-space: nowrap; }
+.skill-row__state--on { color: var(--color-ok-fg); }
+.skill-row__invalid { grid-column: 1 / -1; color: var(--color-bad-fg); font-size: var(--text-2xs); }
+.skill-row__delete { grid-column: 1 / -1; justify-self: start; }
+.skill-row > .settings__checkbox { grid-column: 2; grid-row: 1; }
+.skill-detail {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+}
+.skill-detail h4 { margin: 0 0 10px; font-size: var(--text-md); }
+.skill-detail h5 { margin: 14px 0 6px; color: var(--color-text-secondary); font-size: var(--text-xs); }
+.skill-detail__facts { display: grid; gap: 6px; margin: 0; font-size: var(--text-xs); }
+.skill-detail__facts div { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 8px; }
+.skill-detail__facts dt { color: var(--color-text-tertiary); }
+.skill-detail__facts dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.skill-detail__invalid { margin: 12px 0; padding: 8px; border-radius: var(--radius-sm); background: var(--color-bad-bg); color: var(--color-bad-fg); font-size: var(--text-xs); }
+.skill-detail__references { margin: 0; padding-inline-start: 18px; color: var(--color-text-secondary); font-size: var(--text-xs); }
+.skill-detail__body { max-height: 260px; overflow: auto; margin: 10px 0 0; padding: 10px; border-radius: var(--radius-sm); background: var(--code-bg); color: var(--color-text-primary); font: 12px/18px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.skill-mentions__main { display: grid; min-width: 220px; gap: 2px; }
+.skill-mentions__main small { overflow: hidden; color: var(--color-text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 700px) {
+  .skills-settings__layout { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 820px) {
   .settings { padding: 16px; }
   .settings__panel { padding: 20px; }

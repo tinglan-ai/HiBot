@@ -28,6 +28,8 @@ import type {
   ProviderSettings,
   SaveImageSettingsInput,
   SaveModelSettingsInput,
+  SkillDetail,
+  SkillSummary,
   UpdateApplyResult,
   UpdateCheckResult,
   UpdateDownloadResult,
@@ -282,6 +284,18 @@ export interface HibotClient {
   setGlobalPermission(global: PermissionSettings["global"]): Promise<PermissionSettings>;
   /** 模型接入配置；密钥只回流尾号，明文永远不出宿主进程 */
   getModelSettings(): Promise<ModelSettings>;
+  /** 技能列表；传 agentId 时附带当前 Bot 的启用状态。 */
+  listSkills(agentId?: string): Promise<SkillSummary[]>;
+  /** 技能详情，包含正文与 references。 */
+  getSkill(id: string): Promise<SkillDetail>;
+  /** 为当前 Bot 启用技能，返回最终启用状态。 */
+  enableSkill(id: string, agentId: string): Promise<boolean>;
+  /** 为当前 Bot 停用技能；宿主返回 204 空体。 */
+  disableSkill(id: string, agentId: string): Promise<void>;
+  /** 删除技能目录及其授权记录；宿主返回 204 空体。 */
+  removeSkill(id: string): Promise<void>;
+  /** 导入一个技能目录的文件集合，返回新技能摘要。 */
+  importSkill(files: Array<{ path: string; content: string }>): Promise<SkillSummary>;
   /** 保存后返回最新配置；apiKey 省略 = 沿用已存的密钥 */
   saveModelSettings(input: SaveModelSettingsInput): Promise<ModelSettings>;
   /** 用宿主里"已保存"的配置真打一次请求，结果拿人话回来 */
@@ -532,6 +546,11 @@ export function createClient(origin: string, token: string): HibotClient {
     const res = await fetch(`${origin}${path}`, { headers });
     if (!res.ok) throw new ApiError((await failureDetail(res)) || `HTTP ${res.status}`, res.status);
     return await res.text();
+  }
+
+  async function noContent(path: string, init?: RequestInit): Promise<void> {
+    const res = await fetch(`${origin}${path}`, { ...init, headers: { ...headers, ...init?.headers } });
+    if (!res.ok) throw new ApiError((await failureDetail(res)) || `HTTP ${res.status}`, res.status);
   }
 
   return {
@@ -876,6 +895,41 @@ export function createClient(origin: string, token: string): HibotClient {
       }),
 
     getModelSettings: () => json<ModelSettings>("/v1/settings/model"),
+
+    async listSkills(agentId) {
+      const query = agentId === undefined ? "" : `?agentId=${encodeURIComponent(agentId)}`;
+      const body = await json<{ skills: SkillSummary[] }>(`/v1/skills${query}`);
+      return body.skills;
+    },
+
+    async getSkill(id) {
+      const body = await json<SkillDetail>(`/v1/skills/${encodeURIComponent(id)}`);
+      return body;
+    },
+
+    async enableSkill(id, agentId) {
+      const body = await json<{ enabled: boolean }>(`/v1/skills/${encodeURIComponent(id)}/enable`, {
+        method: "POST",
+        body: JSON.stringify({ agentId, enabled: true }),
+      });
+      return body.enabled;
+    },
+
+    async disableSkill(id, agentId) {
+      const query = new URLSearchParams({ agentId });
+      await noContent(`/v1/skills/${encodeURIComponent(id)}/enable?${query.toString()}`, { method: "DELETE" });
+    },
+
+    async removeSkill(id) {
+      await noContent(`/v1/skills/${encodeURIComponent(id)}`, { method: "DELETE" });
+    },
+
+    async importSkill(files) {
+      return await json<SkillSummary>("/v1/skills/import", {
+        method: "POST",
+        body: JSON.stringify({ files }),
+      });
+    },
 
   // ── 多网关 ────────────────────────────────────────────────
   // 列表里只有尾号，没有明文；密钥只在宿主进程里出现（《05》§3）

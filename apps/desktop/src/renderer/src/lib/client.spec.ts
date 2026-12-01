@@ -213,6 +213,72 @@ describe("模型清单请求", () => {
   });
 });
 
+describe("技能客户端接口", () => {
+  it("list/get 使用正确 URL，并编码 agentId 与 skill id", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      calls.push(init === undefined ? { url } : { url, init });
+      const body = url.includes("/v1/skills/one%2Ftwo")
+        ? { id: "one/two", name: "技能", description: "", tags: [], tools: [], bodyBytes: 0, valid: true, body: "正文", references: [], path: "/tmp/SKILL.md" }
+        : { skills: [] };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    });
+    const client = createClient("http://127.0.0.1:1", "t");
+
+    await client.listSkills("agent 1");
+    await client.getSkill("one/two");
+
+    expect(calls[0]?.url).toBe("http://127.0.0.1:1/v1/skills?agentId=agent%201");
+    expect(calls[1]?.url).toBe("http://127.0.0.1:1/v1/skills/one%2Ftwo");
+    expect(calls[0]?.init?.method).toBeUndefined();
+    expect(calls[1]?.init?.method).toBeUndefined();
+  });
+
+  it("enable 发送 POST body，disable/remove 发送 DELETE 并接受 204 空体", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      calls.push(init === undefined ? { url } : { url, init });
+      if (init?.method === "POST") return Promise.resolve(new Response(JSON.stringify({ enabled: true }), { status: 200 }));
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    const client = createClient("http://127.0.0.1:1", "t");
+
+    await expect(client.enableSkill("guide", "agent-1")).resolves.toBe(true);
+    await expect(client.disableSkill("guide", "agent 1")).resolves.toBeUndefined();
+    await expect(client.removeSkill("guide")).resolves.toBeUndefined();
+
+    expect(calls[0]?.url).toBe("http://127.0.0.1:1/v1/skills/guide/enable");
+    expect(calls[0]?.init).toMatchObject({ method: "POST", body: JSON.stringify({ agentId: "agent-1", enabled: true }) });
+    expect(calls[1]?.url).toBe("http://127.0.0.1:1/v1/skills/guide/enable?agentId=agent+1");
+    expect(calls[1]?.init?.method).toBe("DELETE");
+    expect(calls[2]?.url).toBe("http://127.0.0.1:1/v1/skills/guide");
+    expect(calls[2]?.init?.method).toBe("DELETE");
+  });
+
+  it("import 发送 files body，并把 HTTP 错误保留为 ApiError 状态码", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      calls.push(init === undefined ? { url } : { url, init });
+      return Promise.resolve(new Response(JSON.stringify({ detail: "这个技能已经存在。" }), { status: 409 }));
+    });
+    const files = [{ path: "guide/SKILL.md", content: "---\\nname: guide\\n---\\n正文" }];
+    const error = await clientImportError(files);
+    expect(error).toMatchObject({ status: 409 });
+    expect(error.message).toContain("这个技能已经存在");
+    expect(calls[0]?.url).toBe("http://127.0.0.1:1/v1/skills/import");
+    expect(calls[0]?.init).toMatchObject({ method: "POST", body: JSON.stringify({ files }) });
+  });
+});
+
+async function clientImportError(files: Array<{ path: string; content: string }>): Promise<Error & { status?: number }> {
+  try {
+    await createClient("http://127.0.0.1:1", "t").importSkill(files);
+    throw new Error("expected importSkill to fail");
+  } catch (error) {
+    return error as Error & { status?: number };
+  }
+}
+
 describe("断线自动重连", () => {
   it("重连带 last-event-id 续传，onOpen 让界面恢复在线", async () => {
     const lastEventIds = stubFetch((call) =>

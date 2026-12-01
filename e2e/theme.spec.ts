@@ -55,6 +55,24 @@ const htmlTheme = (win: Page): Promise<string | null> =>
 const cssVar = (win: Page, name: string): Promise<string> =>
   win.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
 
+test("冷启动未预热命令面板时，Ctrl+Shift+P 仍切换主题", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hibot-e2e-theme-cold-hotkey-"));
+  try {
+    const { app, win } = await launch(home);
+    try {
+      // 不打开命令面板、不触发任何预加载，直接验证首次快捷键。
+      const before = await htmlTheme(win);
+      await win.keyboard.press("Control+Shift+p");
+      await expect.poll(() => htmlTheme(win), { timeout: 5_000 }).not.toBe(before);
+      await expect(win.locator("[data-testid=command-palette]")).toHaveCount(0);
+    } finally {
+      await app.close();
+    }
+  } finally {
+    cleanup(home);
+  }
+});
+
 test("选深色：落到 <html>，重启应用后仍然是深色", async () => {
   const home = mkdtempSync(join(tmpdir(), "hibot-e2e-theme-dark-"));
   try {
