@@ -391,7 +391,7 @@ type ToolCallOutcome = { kind: "done"; content: string } | { kind: "suspended" }
  */
 export function appendUserMessage(
   deps: Pick<RunTurnDeps, "messages" | "sessions" | "bus">,
-  input: { sessionId: string; text: string; clientMessageId: string; skillId?: string | null; skillBody?: string | null },
+  input: { sessionId: string; text: string; clientMessageId: string; skillId?: string | null; skillBody?: string | null; skillAgentIds?: readonly string[] },
 ): MessageRow {
   const { message, created } = deps.messages.append({
     sessionId: input.sessionId,
@@ -399,6 +399,7 @@ export function appendUserMessage(
     clientMessageId: input.clientMessageId,
     ...(input.skillId === undefined ? {} : { skillId: input.skillId }),
     ...(input.skillBody === undefined ? {} : { skillBody: input.skillBody }),
+    ...(input.skillAgentIds === undefined ? {} : { skillAgentIds: input.skillAgentIds }),
   });
   if (!created) {
     // 返回"首次结果"需要额外的关联查询，等真出现重试需求再做。
@@ -1731,7 +1732,9 @@ function historyContent(message: MessageRow & { parts: ReadonlyArray<{ kind: str
     message.role === "user" &&
     message.skillId !== null &&
     message.skillBody !== null &&
-    (input.activeSkill?.id === message.skillId || input.enabledSkillIds?.has(message.skillId) === true)
+    (message.skillAgentIds.length === 0
+      ? input.activeSkill?.id === message.skillId || input.enabledSkillIds?.has(message.skillId) === true
+      : message.skillAgentIds.includes(input.authorAgentId ?? ""))
       ? parseSkillInvocation(originalText, new Set([message.skillId]))
       : null;
   const text =

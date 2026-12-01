@@ -27,6 +27,8 @@ export interface MessageRow {
   /** Explicit skill invocation captured with this user message, if any. */
   skillId: string | null;
   skillBody: string | null;
+  /** Bot ids authorized to expand the skill snapshot when this message was sent. */
+  skillAgentIds: string[];
 }
 
 export interface PartRow {
@@ -57,6 +59,7 @@ interface RawMessage {
   completed_at: number | null;
   skill_id: string | null;
   skill_body: string | null;
+  skill_agent_ids: string;
 }
 interface RawPart {
   id: string;
@@ -100,6 +103,16 @@ function escapeLike(raw: string): string {
   return raw.replace(/[\\%_]/gu, (ch) => `\\${ch}`);
 }
 
+function parseSkillAgentIds(raw: string | null | undefined): string[] {
+  if (raw === undefined || raw === null) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) && parsed.every((id): id is string => typeof id === "string") ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 const toMessage = (r: RawMessage): MessageRow => ({
   id: r.id,
   sessionId: r.session_id,
@@ -113,6 +126,7 @@ const toMessage = (r: RawMessage): MessageRow => ({
   completedAt: r.completed_at ?? null,
   skillId: r.skill_id ?? null,
   skillBody: r.skill_body ?? null,
+  skillAgentIds: parseSkillAgentIds(r.skill_agent_ids),
 });
 
 const toPart = (p: RawPart): PartRow => ({
@@ -260,6 +274,7 @@ export function createMessagesRepo(db: Db) {
       /** Skill expansion snapshot; present only for an explicit invocation. */
       skillId?: string | null;
       skillBody?: string | null;
+      skillAgentIds?: readonly string[];
     }): { message: MessageRow; created: boolean } {
       if (input.clientMessageId) {
         const existing = getRow<RawMessage>(
@@ -279,14 +294,15 @@ export function createMessagesRepo(db: Db) {
       const delegationReason = input.delegationReason ?? null;
       const skillId = input.skillId ?? null;
       const skillBody = input.skillBody ?? null;
+      const serializedSkillAgentIds = JSON.stringify(input.skillAgentIds ?? []);
 
       db.exec("BEGIN");
       try {
         // 会话没有消息时 MAX(seq) 是 NULL，COALESCE 兜成 0 → 第一条 seq=1
         const inserted = db
           .prepare(
-            `INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, delegated_by_agent_id, delegation_reason, created_at, skill_id, skill_body)
-             SELECT ?, ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?
+            `INSERT INTO messages (id, session_id, role, seq, client_message_id, author_agent_id, delegated_by_agent_id, delegation_reason, created_at, skill_id, skill_body, skill_agent_ids)
+             SELECT ?, ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?
                FROM messages WHERE session_id = ?
              RETURNING seq`,
           )
@@ -301,6 +317,7 @@ export function createMessagesRepo(db: Db) {
             now,
             skillId,
             skillBody,
+            serializedSkillAgentIds,
             input.sessionId,
           ) as
           | { seq: number }
@@ -325,6 +342,7 @@ export function createMessagesRepo(db: Db) {
             completedAt: null,
             skillId,
             skillBody,
+            skillAgentIds: input.skillAgentIds === undefined ? [] : [...input.skillAgentIds],
           },
           created: true,
         };

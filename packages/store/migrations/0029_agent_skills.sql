@@ -1,5 +1,6 @@
 -- 0029_agent_skills: per-Bot skill grants and explicit invocation snapshots.
--- Skill files remain the source of truth; message snapshots keep historical context stable.
+-- agent_skills records the current enablement relationship; deleting an agent cascades its grants.
+-- messages.skill_id/skill_body capture the invoked skill and exact body at send time so history remains stable after edits or deletion.
 
 CREATE TABLE IF NOT EXISTS agent_skills (
   agent_id   TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatRequest, LlmEvent, LlmProvider } from "@hibot/llm";
 import { defaultMigrationsDir, migrate, openDb } from "@hibot/store";
 import { parseSkillInvocation } from "../src/skills.js";
-import { auth, makeHost } from "./helpers.js";
+import { auth, createSession, makeHost } from "./helpers.js";
 
 function putSkill(homeDir: string, content: string): void {
   const directory = join(homeDir, "skills", "guide");
@@ -42,6 +42,39 @@ describe("explicit skill invocation", () => {
     expect(parseSkillInvocation("/usr/bin", enabled)).toBeNull();
     expect(parseSkillInvocation("/etc/hosts", enabled)).toBeNull();
     expect(parseSkillInvocation("/unknown 参数", enabled)).toBeNull();
+  });
+
+  it("treats disabled, unknown, and path-like invocations as ordinary text", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "hibot-skill-ordinary-"));
+    const requests: ChatRequest[] = [];
+    try {
+      putSkill(dataDir, "---\nname: guide\ndescription: ordinary text test\ntools: [read_file]\n---\n只在显式启用后注入的正文。\n");
+      const host = makeHost({ dataDir, provider: captureProvider(requests) });
+      const sessionId = await createSession(host.app);
+
+      const texts = ["/guide 未启用参数", "/missing 不存在参数", "/usr/bin/env"];
+      for (const [index, text] of texts.entries()) {
+        const response = await host.app.request(`/v1/sessions/${sessionId}/messages`, {
+          method: "POST",
+          headers: auth,
+          body: JSON.stringify({ text, clientMessageId: `skill-ordinary-${index}` }),
+        });
+        expect(response.status).toBe(200);
+      }
+
+      expect(requests).toHaveLength(texts.length);
+      expect(requests.map((request) => request.messages.filter((message) => message.role === "user").at(-1)?.content))
+        .toEqual(texts);
+      expect(requests.every((request) => request.messages.some((message) => message.content.includes("只在显式启用后注入的正文。")) === false)).toBe(true);
+      expect(host.messages.listBySession(sessionId).filter((message) => message.role === "user").map((message) => ({
+        text: message.parts.find((part) => part.kind === "text")?.content,
+        skillId: message.skillId,
+        skillBody: message.skillBody,
+      }))).toEqual(texts.map((text) => ({ text, skillId: null, skillBody: null })));
+      host.db.close();
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
   it("persists one raw user message and isolates expanded body and tool narrowing per group Bot", async () => {
@@ -94,6 +127,7 @@ describe("explicit skill invocation", () => {
       expect(userMessages[0]?.parts.find((part) => part.kind === "text")?.content).toBe(sentText);
       expect(userMessages[0]?.skillId).toBe("guide");
       expect(userMessages[0]?.skillBody).toContain("运行测试并输出结果。");
+      expect(userMessages[0]?.skillAgentIds).toEqual(["default"]);
 
       const beforeMentionedInvocation = requests.length;
       await host.app.request(`/v1/sessions/${groupId}/messages`, {
@@ -124,6 +158,8 @@ describe("explicit skill invocation", () => {
       expect(workerRequests[1]?.messages.filter((message) => message.role === "user").map((message) => message.content))
         .toEqual([sentText, "/guide @HiBot 只回答这个问题", "/guide 第二次参数"]);
 
+      // 历史消息使用发送时保存的 skill_body；停用后仍应还原旧正文，不被当前授权状态过滤。
+      host.skills.setEnabled("default", "guide", false);
       await host.app.request(`/v1/sessions/${groupId}/messages`, {
         method: "POST",
         headers: auth,
@@ -134,6 +170,11 @@ describe("explicit skill invocation", () => {
       ).at(-1);
       const latestDefaultHistory = latestDefault?.messages.filter((message) => message.role === "user").map((message) => message.content) ?? [];
       expect(latestDefaultHistory.join("\n---\n")).toContain("运行测试并输出结果。");
+      const latestWorker = requests.filter((request) =>
+        (request.messages.find((message) => message.role === "system")?.content ?? "").includes("你叫「Worker」"),
+      ).at(-1);
+      expect(latestWorker?.messages.filter((message) => message.role === "user").map((message) => message.content).join("\n---\n"))
+        .not.toContain("运行测试并输出结果。");
       expect(latestDefault?.tools?.map((tool) => tool.function.name)).toContain("read_skill");
       expect(latestDefault?.tools?.map((tool) => tool.function.name)).not.toEqual(enabledRequest?.tools?.map((tool) => tool.function.name));
 
@@ -162,7 +203,8 @@ describe("explicit skill invocation", () => {
       (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((column) => column.name);
     expect(result.applied).toContain("0029_agent_skills.sql");
     expect(result.applied).toContain("0030_turn_journal_skill.sql");
-    expect(columns("messages")).toEqual(expect.arrayContaining(["skill_id", "skill_body"]));
+    expect(result.applied).toContain("0031_message_skill_agents.sql");
+    expect(columns("messages")).toEqual(expect.arrayContaining(["skill_id", "skill_body", "skill_agent_ids"]));
     expect(columns("turn_journal")).toContain("active_skill");
     expect(columns("agent_skills")).toEqual(expect.arrayContaining(["agent_id", "skill_id", "enabled_at"]));
     const second = migrate(db, defaultMigrationsDir());

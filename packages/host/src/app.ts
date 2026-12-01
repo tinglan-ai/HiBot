@@ -2339,9 +2339,13 @@ export function buildApp(options: BuildAppOptions): Hono {
     // 用户消息只落一条，但群聊中各 Bot 的技能授权可能不同。快照记录
     // 该条消息实际命中的技能正文；historyContent 会再按每个 Bot 的
     // activeSkill 做授权过滤，未启用的 Bot 仍只看到原文。
-    const invocationSnapshot = plans
-      .map((plan) => skillForAgent(plan.agent, parsed.data.text))
-      .find((skill): skill is ActiveSkill => skill !== null);
+    const skillInvocations = plans
+      .map((plan) => ({ agentId: plan.agent.id, skill: skillForAgent(plan.agent, parsed.data.text) }))
+      .filter((entry): entry is { agentId: string; skill: ActiveSkill } => entry.skill !== null);
+    const invocationSnapshot = skillInvocations[0]?.skill;
+    const skillAgentIds = invocationSnapshot === undefined
+      ? []
+      : skillInvocations.filter((entry) => entry.skill.id === invocationSnapshot.id).map((entry) => entry.agentId);
 
     logger.info("回合开始", {
       sessionId,
@@ -2379,7 +2383,7 @@ export function buildApp(options: BuildAppOptions): Hono {
           clientMessageId: parsed.data.clientMessageId,
           ...(invocationSnapshot === undefined
             ? {}
-            : { skillId: invocationSnapshot.id, skillBody: invocationSnapshot.body }),
+            : { skillId: invocationSnapshot.id, skillBody: invocationSnapshot.body, skillAgentIds }),
         },
       );
 

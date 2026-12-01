@@ -138,7 +138,7 @@ export function parseSkillFrontmatter(raw: string): ParsedFrontmatter {
       values.set(key, parsed);
     } else if ((key === "tools" || key === "tags") && value !== "") {
       return { meta: empty, body: "", error: "bad_frontmatter" };
-    } else if (/[[\]{}&*!|>'"`]/u.test(value)) {
+    } else if (key !== "description" && /[[\]{}&*!|>'"`]/u.test(value)) {
       return { meta: empty, body: "", error: "bad_frontmatter" };
     } else {
       values.set(key, value.trim());

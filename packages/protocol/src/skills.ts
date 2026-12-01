@@ -32,6 +32,9 @@ export const SkillDetail = SkillSummary.extend({
 });
 export type SkillDetail = z.infer<typeof SkillDetail>;
 
+/** POST /v1/skills/:id/enable enables or grants a skill and returns { enabled }.
+ * DELETE /v1/skills/:id/enable revokes it and returns 204 with no response body.
+ */
 export const EnableSkillInput = z.object({ agentId: z.string().min(1), enabled: z.boolean() });
 export type EnableSkillInput = z.infer<typeof EnableSkillInput>;
 

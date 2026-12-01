@@ -78,6 +78,12 @@ describe("技能文件解析与路径边界", () => {
     expect(parsed.body).toBe("正文保留");
   });
 
+  it("普通英文描述允许冒号、短横线和括号", () => {
+    const parsed = parseSkillFrontmatter("---\nname: notes\ndescription: Review: check - docs (weekly)\n---\n正文");
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.meta.description).toBe("Review: check - docs (weekly)");
+  });
+
   it("区分缺失 frontmatter 和不支持的语法", () => {
     expect(parseSkillFrontmatter("plain body").error).toBe("missing_frontmatter");
     expect(parseSkillFrontmatter("---\nname: [bad\n---\nbody").error).toBe("bad_frontmatter");
@@ -174,6 +180,7 @@ describe("技能 HTTP API", () => {
 
     const disabled = await app.request("/v1/skills/weekly/enable?agentId=default", { method: "DELETE" });
     expect(disabled.status).toBe(204);
+    expect(await disabled.text()).toBe("");
     expect(skills.isEnabled("default", "weekly")).toBe(false);
     expect((await app.request("/v1/skills/weekly", { method: "GET" })).status).toBe(404);
     db.close();
