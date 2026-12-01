@@ -70,6 +70,14 @@
   transform: translateX(calc(200% + 6px));
 }
 
+.appearance__segments--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.appearance__segments--2::before {
+  width: calc((100% - 9px) / 2);
+}
+
 /* 暗色下凹槽要压得更深、滑块提亮一档：两边只差几级明度时，
    "选中"就退化成一块看不清的色差，滑块滑过去也看不出来 */
 [data-theme="dark"] .appearance__segments {

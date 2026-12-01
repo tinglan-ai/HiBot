@@ -367,6 +367,22 @@ h1 {
   }
 }
 
+/*
+ * 安装器也吃同一套降级：进度条的流光和完成标记的弹入都属于"装饰性动效"，
+ * 前者更是无限循环——开着它的人会觉得屏幕一直在动。两处都要能静下来。
+ */
+@media (prefers-reduced-motion: reduce) {
+  .track__shine,
+  .done-mark {
+    animation: none;
+  }
+}
+
+html[data-motion="reduced"] .track__shine,
+html[data-motion="reduced"] .done-mark {
+  animation: none;
+}
+
 .filename {
   margin: 12px 0 0;
   color: var(--text-3);

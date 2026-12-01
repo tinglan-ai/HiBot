@@ -12,6 +12,14 @@
 /** 存储键。名字带模块前缀：以后再见 `hibot.theme` 能直接认出是谁写的 */
 export const THEME_STORAGE_KEY = "hibot.theme";
 export const ACCENT_STORAGE_KEY = "hibot.accent";
+export const MESSAGE_LAYOUT_STORAGE_KEY = "hibot.message-layout";
+
+export type MessageLayout = "bubble" | "flat";
+
+export const MESSAGE_LAYOUTS: readonly { id: MessageLayout; label: string }[] = [
+  { id: "bubble", label: "气泡" },
+  { id: "flat", label: "扁平" },
+];
 
 export type ThemeMode = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
@@ -245,6 +253,41 @@ function onStorageChange(event: { readonly key: string | null }): void {
  * 必须在 createRoot 之前（main.tsx）：晚一帧就是"用户已经看见浅色界面，
  * 然后它才跳成深色"，比没做这个功能还难看。
  */
+const layoutListeners = new Set<() => void>();
+let messageLayout: MessageLayout = "bubble";
+
+export function readMessageLayout(store: ThemeStore | null): MessageLayout {
+  return readKey(store, MESSAGE_LAYOUT_STORAGE_KEY) === "flat" ? "flat" : "bubble";
+}
+
+export function applyMessageLayout(doc: ThemeDocument, layout: MessageLayout): void {
+  doc.documentElement.setAttribute("data-message-layout", layout);
+}
+
+export function getMessageLayout(): MessageLayout {
+  return messageLayout;
+}
+
+export function setMessageLayout(next: MessageLayout): void {
+  if (next === messageLayout) return;
+  messageLayout = next;
+  if (env !== null) {
+    try {
+      if (next === "bubble") env.store?.removeItem(MESSAGE_LAYOUT_STORAGE_KEY);
+      else env.store?.setItem(MESSAGE_LAYOUT_STORAGE_KEY, next);
+    } catch {
+      // 存储被禁时只保留当前会话态
+    }
+    applyMessageLayout(env.document, next);
+  }
+  for (const listener of layoutListeners) listener();
+}
+
+export function subscribeMessageLayout(listener: () => void): () => void {
+  layoutListeners.add(listener);
+  return () => layoutListeners.delete(listener);
+}
+
 export function initTheme(next: ThemeEnv = browserEnv()): void {
   // 同一进程里重复 init（HMR 重跑 main.tsx）不能挂出两份监听
   env?.media?.removeEventListener("change", onSystemChange);
@@ -252,6 +295,8 @@ export function initTheme(next: ThemeEnv = browserEnv()): void {
   env = next;
   const choice = readTheme(next.store);
   state = { ...choice, resolved: resolveTheme(choice.mode, next.media?.matches ?? false) };
+  messageLayout = readMessageLayout(next.store);
+  applyMessageLayout(next.document, messageLayout);
   applyState();
   next.media?.addEventListener("change", onSystemChange);
   next.events?.addEventListener("storage", onStorageChange);

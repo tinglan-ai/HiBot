@@ -224,6 +224,14 @@
   50% { opacity: 0.9; }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .job__dot--running,
+  .job__stop--busy { animation: none; }
+}
+
+[data-motion="reduced"] .job__dot--running,
+[data-motion="reduced"] .job__stop--busy { animation: none; }
+
 /* ---------- 被中断任务的续跑 ---------- */
 .job__resume {
   display: flex;

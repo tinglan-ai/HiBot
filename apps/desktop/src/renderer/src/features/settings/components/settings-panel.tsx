@@ -14,10 +14,14 @@ import {
 import { errorText } from "../../../lib/error.js";
 import { type MotionPreference } from "../../../lib/motion.js";
 import {
+  MESSAGE_LAYOUTS,
   THEME_ACCENTS,
   THEME_MODES,
+  getMessageLayout,
   getTheme,
+  setMessageLayout,
   setTheme,
+  subscribeMessageLayout,
   subscribeTheme,
 } from "../../../lib/theme.js";
 import { keepFocusInside, useDialogFocus } from "../../../hooks/use-dialog-focus.js";
@@ -34,20 +38,52 @@ import { UsageSection } from "../sections/usage-section.js";
 import { ContextSection } from "../sections/context-section.js";
 import { SkillsSection } from "../sections/skills-section.js";
 
-const SETTINGS_SECTIONS = [
-  ["providers", "模型网关"],
-  ["image", "生图"],
-  ["appearance", "外观"],
-  ["permission", "权限"],
-  ["policy", "公司策略"],
-  ["system", "系统"],
-  ["rules", "定时规则"],
-  ["notify", "通知"],
-  ["usage", "用量"],
-  ["context", "上下文"],
-  ["skills", "技能"],
-  ["update", "更新"],
+const SETTINGS_GROUPS = [
+  {
+    id: "model",
+    label: "模型与网关",
+    items: [
+      ["providers", "模型网关"],
+      ["image", "生图"],
+    ],
+  },
+  {
+    id: "chat",
+    label: "对话与上下文",
+    items: [
+      ["context", "上下文"],
+      ["skills", "技能"],
+      ["rules", "定时规则"],
+    ],
+  },
+  {
+    id: "safety",
+    label: "权限与审批",
+    items: [
+      ["permission", "权限"],
+      ["policy", "公司策略"],
+    ],
+  },
+  {
+    id: "appearance",
+    label: "外观与通知",
+    items: [
+      ["appearance", "外观"],
+      ["notify", "通知"],
+    ],
+  },
+  {
+    id: "system",
+    label: "系统",
+    items: [
+      ["system", "系统"],
+      ["usage", "用量"],
+      ["update", "更新"],
+    ],
+  },
 ] as const;
+
+type SettingsSectionKey = (typeof SETTINGS_GROUPS)[number]["items"][number][0];
 
 /**
  * 模型接入设置。
@@ -65,7 +101,7 @@ export function SettingsPanel({
   currentAgentId = null,
 }: {
   client: HibotClient;
-  initialSection?: (typeof SETTINGS_SECTIONS)[number][0];
+  initialSection?: SettingsSectionKey;
   /** 动效偏好。状态放在 App：它要在应用启动时就落到 <html>，不能等设置面板打开 */
   motion: MotionPreference;
   onMotionChange: (next: MotionPreference) => void;
@@ -74,7 +110,8 @@ export function SettingsPanel({
   onSaved: () => void;
   currentAgentId?: string | null;
 }): React.JSX.Element {
-  const [section, setSection] = useState(initialSection);
+  const [section, setSection] = useState<SettingsSectionKey>(initialSection);
+  const [navQuery, setNavQuery] = useState("");
   // null = 还没拉到。空数组 = 一个网关都没有，两者不能混：还没拉到就说"没配过"是在说假话
   const [providers, setProviders] = useState<ProviderList | null>(null);
   const [providersLoading, setProvidersLoading] = useState(true);
@@ -261,13 +298,85 @@ export function SettingsPanel({
           <button type="button" className="dialog-close" onClick={onClose} aria-label="关闭设置">×</button>
         </header>
         <div className="preferences__layout">
-          <nav className="preferences__nav" aria-label="设置分类">
-            {SETTINGS_SECTIONS.map(([key, label]) => (
-              <button key={key} type="button" aria-pressed={section === key}
-                data-testid={`settings-nav-${key}`} onClick={() => setSection(key)}>
-                {label}
-              </button>
-            ))}
+          <nav
+            className="preferences__nav"
+            aria-label="设置分类"
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
+                return;
+              }
+              const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-settings-nav]")];
+              if (buttons.length === 0) return;
+              const current = document.activeElement instanceof HTMLButtonElement ? buttons.indexOf(document.activeElement) : -1;
+              let nextIndex = 0;
+              if (event.key === "ArrowDown") nextIndex = current < 0 ? 0 : (current + 1) % buttons.length;
+              else if (event.key === "ArrowUp") nextIndex = current <= 0 ? buttons.length - 1 : current - 1;
+              else if (event.key === "End") nextIndex = buttons.length - 1;
+              event.preventDefault();
+              buttons[nextIndex]?.focus();
+            }}
+          >
+            <div className="preferences__search-wrap">
+              <input
+                type="search"
+                className="preferences__search"
+                value={navQuery}
+                onChange={(event) => setNavQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && navQuery !== "") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setNavQuery("");
+                  } else if (event.key === "ArrowDown") {
+                    const first = event.currentTarget.closest("nav")?.querySelector<HTMLButtonElement>("button[data-settings-nav]");
+                    if (first) {
+                      event.preventDefault();
+                      first.focus();
+                    }
+                  }
+                }}
+                placeholder="筛选设置…"
+                aria-label="筛选设置分类"
+                data-testid="settings-nav-search"
+              />
+            </div>
+            {(() => {
+              const q = navQuery.trim().toLowerCase();
+              const filteredGroups = SETTINGS_GROUPS.map((group) => ({
+                ...group,
+                items: group.items.filter(
+                  ([key, label]) =>
+                    q === "" ||
+                    label.toLowerCase().includes(q) ||
+                    key.toLowerCase().includes(q) ||
+                    group.label.toLowerCase().includes(q),
+                ),
+              })).filter((group) => group.items.length > 0);
+              if (filteredGroups.length === 0) {
+                return (
+                  <p className="preferences__nav-empty" data-testid="settings-nav-empty">
+                    没有匹配的设置项
+                  </p>
+                );
+              }
+              return filteredGroups.map((group) => (
+                <div key={group.id} className="preferences__group" role="group" aria-label={group.label}>
+                  <div className="preferences__group-title">{group.label}</div>
+                  {group.items.map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      data-settings-nav={key}
+                      aria-pressed={section === key}
+                      data-testid={`settings-nav-${key}`}
+                      onClick={() => setSection(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ));
+            })()}
           </nav>
           <div className="preferences__content" key={section}>
           {section === "providers" ? <section aria-labelledby="settings-provider-title">
@@ -525,6 +634,11 @@ export function AppearanceSection({ motion, onMotionChange }: {
   onMotionChange: (next: MotionPreference) => void;
 }): React.JSX.Element {
   const theme = useSyncExternalStore(subscribeTheme, getTheme, getTheme);
+  const messageLayout = useSyncExternalStore(
+    subscribeMessageLayout,
+    getMessageLayout,
+    getMessageLayout,
+  );
   return (
     <section className="appearance" aria-labelledby="appearance-title">
             <h3 className="appearance__title" id="appearance-title">
@@ -586,6 +700,26 @@ export function AppearanceSection({ motion, onMotionChange }: {
               所以它不显示"系统当前是什么"——那个由操作系统决定，勾掉这里也不该假装能覆盖系统。
               它归外观：和主题一样是"这台机器上的界面偏好"，不该散在网关表单末尾。
             */}
+            <div className="appearance__group">
+              <span className="appearance__label" id="appearance-layout-label">
+                消息布局
+              </span>
+              <div className="appearance__segments appearance__segments--2" role="group" aria-labelledby="appearance-layout-label">
+                {MESSAGE_LAYOUTS.map((layout) => (
+                  <button
+                    key={layout.id}
+                    type="button"
+                    className="appearance__segment"
+                    aria-pressed={messageLayout === layout.id}
+                    onClick={() => setMessageLayout(layout.id)}
+                    data-testid={`message-layout-${layout.id}`}
+                  >
+                    {layout.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <label className="settings__field settings__field--check">
               <input
                 type="checkbox"

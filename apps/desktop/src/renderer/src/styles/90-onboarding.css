@@ -302,6 +302,14 @@
   to { transform: none; }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .feedback__bone::after,
+  .onboarding__body { animation: none; }
+}
+
+[data-motion="reduced"] .feedback__bone::after,
+[data-motion="reduced"] .onboarding__body { animation: none; }
+
 .onboarding__title {
   margin: 0 0 6px;
   font-family: var(--font-display);

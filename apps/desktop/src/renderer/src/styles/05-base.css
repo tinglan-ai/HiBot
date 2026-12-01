@@ -302,12 +302,7 @@
   color: var(--color-text-tertiary);
 }
 
-.pill--idle .pill__dot { animation: pill-breathe 1.4s var(--ease-out-quint) infinite; }
-
-@keyframes pill-breathe {
-  0%, 100% { opacity: 0.3; }
-  50% { opacity: 1; }
-}
+/* 空闲态保持静止，不闪烁 */
 
 /* 原生 select 的统一外观：所有面板的下拉都从这里继承，避免各自写一遍 */
 select {

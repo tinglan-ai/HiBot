@@ -684,7 +684,7 @@ export function App(): React.JSX.Element {
       const agent = agentById.get(id);
       return agent === undefined
         ? []
-        : [{ id: agent.id, name: agent.name, emoji: agent.emoji, avatar: agent.avatar }];
+        : [{ id: agent.id, name: agent.name, emoji: agent.emoji, role: agent.persona.trim().split(/\r?\n/)[0] || null, avatar: agent.avatar }];
     });
   }, [currentSession, agentById]);
 
@@ -694,7 +694,7 @@ export function App(): React.JSX.Element {
     () => (mentionRange === null ? [] : matchMentionTargets(mentionTargets, mentionRange.query)),
     [mentionRange, mentionTargets],
   );
-  const mentionOpen = mentionMatches.length > 0;
+  const mentionOpen = mentionRange !== null;
   // 列表变短时（继续打字）索引要收回来，否则回车选中一个不存在的项
   const activeMention = mentionMatches[Math.min(mentionIndex, mentionMatches.length - 1)] ?? null;
   const skillRange = skillPickerHidden ? null : skillInvocationQueryAt(draft, caret);
@@ -3225,35 +3225,36 @@ export function App(): React.JSX.Element {
                 aria-label="可以 @ 的人"
                 data-testid="mention-list"
               >
-                {mentionMatches.map((target, index) => (
-                  <li
-                    key={target.id}
-                    id={`mention-${target.id}`}
-                    role="option"
-                    /*
-                     * setsize/posinset：读屏念"小周，2 之 1"才知道候选一共有几个、
-                     * 自己在第几个。只给 role="option" 的话它只会念名字。
-                     */
-                    aria-setsize={mentionMatches.length}
-                    aria-posinset={index + 1}
-                    aria-selected={index === Math.min(mentionIndex, mentionMatches.length - 1)}
-                    className={`mentions__item${
-                      index === Math.min(mentionIndex, mentionMatches.length - 1)
-                        ? " mentions__item--active"
-                        : ""
-                    }`}
-                    // onMouseDown 而不是 onClick：点下去的瞬间 textarea 会先失焦，
-                    // 触发 blur → 某些情况下列表先被收起，onClick 就再也等不到了
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      pickMention(target);
-                    }}
-                    data-testid="mention-option"
-                  >
-                    <BotAvatar agent={{ emoji: target.emoji, avatar: target.avatar ?? null }} size={20} />
-                    <span className="mentions__name">{target.name}</span>
+                {mentionMatches.length === 0 ? (
+                  <li className="mentions__empty" role="status" data-testid="mention-empty">
+                    没有匹配的群成员
                   </li>
-                ))}
+                ) : (
+                  mentionMatches.map((target, index) => (
+                    <li
+                      key={target.id}
+                      id={`mention-${target.id}`}
+                      role="option"
+                      aria-setsize={mentionMatches.length}
+                      aria-posinset={index + 1}
+                      aria-selected={index === Math.min(mentionIndex, mentionMatches.length - 1)}
+                      className={`mentions__item${
+                        index === Math.min(mentionIndex, mentionMatches.length - 1)
+                          ? " mentions__item--active"
+                          : ""
+                      }`}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        pickMention(target);
+                      }}
+                      data-testid="mention-option"
+                    >
+                      <BotAvatar agent={{ emoji: target.emoji, avatar: target.avatar ?? null }} size={20} />
+                      <span className="mentions__name">{target.name}</span>
+                      {target.role ? <span className="mentions__role">{target.role}</span> : null}
+                    </li>
+                  ))
+                )}
               </ul>
             ) : null}
             <div className="composer__row">

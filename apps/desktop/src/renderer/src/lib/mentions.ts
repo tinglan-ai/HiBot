@@ -11,6 +11,8 @@ export interface MentionTarget {
   id: string;
   name: string;
   emoji: string;
+  /** 角色/分工标签（群聊候选第三列展示，可选） */
+  role?: string | null;
   /** 头像引用；不传时按 emoji 渲染（单测与旧调用方不必补） */
   avatar?: string | null;
 }

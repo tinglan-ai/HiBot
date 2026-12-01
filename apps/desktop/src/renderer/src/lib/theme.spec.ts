@@ -371,9 +371,9 @@ describe("设置面板的外观区", () => {
     for (const mode of ["light", "dark", "system"]) {
       expect(html).toContain(`data-testid="theme-mode-${mode}"`);
     }
-    expect(html.match(/class="appearance__segment"/g)?.length).toBe(3);
-    // 默认「跟随系统」和紫罗兰：每组选中一个
-    expect(html.match(/aria-pressed="true"/g)?.length).toBe(2); // 一个主题 + 一个主题色
+    expect(html.match(/class="appearance__segment"/g)?.length).toBe(5);
+    // 默认「跟随系统」、紫罗兰和气泡布局：每组选中一个
+    expect(html.match(/aria-pressed="true"/g)?.length).toBe(3); // 一个主题 + 一个主题色 + 一个消息布局
 
     for (const accent of THEME_ACCENTS) {
       expect(html).toContain(`data-testid="accent-${accent.id}"`);

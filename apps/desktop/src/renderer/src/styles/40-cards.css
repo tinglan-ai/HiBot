@@ -103,6 +103,12 @@
   50% { opacity: 0.68; }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .tool--running .tool__icon { animation: none; }
+}
+
+[data-motion="reduced"] .tool--running .tool__icon { animation: none; }
+
 /* 动作 + 目标一行读完；目标太长就截断，完整值留在 title 里 */
 .tool__title {
   flex: 1 1 auto;

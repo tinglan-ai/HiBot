@@ -188,7 +188,7 @@
 
 /* 用户消息：品牌实色气泡，白字。这是整屏唯一的实色面，视线一眼能找到自己说的话 */
 .msg--user .msg__body {
-  max-width: min(620px, 78%);
+  max-width: min(680px, 86%);
   padding: 10px 15px;
   /* 右下角收窄：视觉上指向"这句是我发的" */
   border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xs) var(--radius-xl);
@@ -218,6 +218,22 @@
     inset 0 1px 0 rgb(255 255 255 / 7%),
     0 6px 18px -10px rgb(0 0 0 / 60%);
 }
+
+/* 扁平布局：用户消息不再右对齐套气泡，改回 100% 宽度文档流 */
+[data-message-layout="flat"] .msg--user .msg__content { align-items: flex-start; }
+[data-message-layout="flat"] .msg--user .msg__head { flex-direction: row; }
+[data-message-layout="flat"] .msg--user .msg__body {
+  max-width: 100%;
+  padding: 6px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text-primary);
+  box-shadow: none;
+}
+[data-message-layout="flat"] .msg--user .msg__text { color: var(--color-text-primary); }
+[data-message-layout="flat"] .msg--user .msg__text a { color: var(--color-brand-solid); }
+[data-message-layout="flat"] .msg--user .msg__fold { align-self: flex-start; color: var(--color-brand-solid); }
 
 .msg__text:not(:has(> *)) { white-space: pre-wrap; }
 
