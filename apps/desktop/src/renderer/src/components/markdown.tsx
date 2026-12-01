@@ -12,7 +12,7 @@
  * - className 挂在根元素上，调用方用它继承气泡的排版（如 .msg__text）。
  */
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyText } from "../lib/clipboard.js";
 import { parseBlocks, type Block, type Inline, type ListBlock } from "../lib/markdown.js";
 
@@ -118,23 +118,57 @@ function renderInline(nodes: Inline[]): ReactNode[] {
 
 function CodeBlock({ block }: { block: Extract<Block, { type: "code" }> }): React.JSX.Element {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const [visible, setVisible] = useState(false);
+  const [highlighter, setHighlighter] = useState<
+    ((props: { block: Extract<Block, { type: "code" }> }) => React.JSX.Element) | null
+  >(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const loadSettledRef = useRef(false);
+
+  useEffect(() => {
+    const node = rootRef.current;
+    if (node === null || visible) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "160px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible || loadSettledRef.current) return;
+    loadSettledRef.current = true;
+    let cancelled = false;
+    void import("../features/chat/components/highlighted-code-block.js").then(({ HighlightedCodeBlock }) => {
+      if (!cancelled) setHighlighter(() => HighlightedCodeBlock);
+    }).catch(() => {
+      // 保持纯文本代码块：加载失败、离线都不影响复制。
+    });
+    return () => { cancelled = true; };
+  }, [visible]);
+
   const copy = (): void => {
     void copyText(block.code).then((ok) => setCopyState(ok ? "copied" : "failed"));
   };
+  if (highlighter !== null) return highlighter({ block });
+
   return (
-    <div className="md-code">
-      {/* 标题行一直存在（哪怕只有语言名）：流式中围栏闭合那一刻只是多出「复制」，
-          不会凭空长出一行，代码块高度不跳 */}
+    <div className="md-code" ref={rootRef} data-highlighted="false">
       <div className="md-code__bar">
         <span className="md-code__lang">{block.lang ?? "代码"}</span>
-        {/* 没定稿的代码块不给复制：复制半截代码没有用，用户还以为自己拿到了全文 */}
         {block.settled ? (
           <button type="button" className="md-code__copy" onClick={copy}>
             {copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : "复制"}
           </button>
         ) : null}
       </div>
-      {/* pre 里不能有换行和缩进：white-space: pre 会把它原样显示成空行 */}
       <pre><code>{block.code}</code></pre>
     </div>
   );

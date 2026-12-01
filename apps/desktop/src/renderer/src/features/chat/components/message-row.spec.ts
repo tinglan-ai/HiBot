@@ -49,6 +49,29 @@ function render(parts: PartView[]): string {
   );
 }
 
+describe("流式光标", () => {
+  it("流式中存在稳定标记，settled 后消失", () => {
+    const streaming = renderToStaticMarkup(createElement(MessageRow, {
+      message: message([textPart("回复中")]),
+      streaming: true,
+      botName: "HiBot",
+      author: null,
+      posInSet: 1,
+      setSize: 1,
+    }));
+    const settled = renderToStaticMarkup(createElement(MessageRow, {
+      message: message([textPart("回复完成")]),
+      streaming: false,
+      botName: "HiBot",
+      author: null,
+      posInSet: 1,
+      setSize: 1,
+    }));
+    expect(streaming).toContain('data-testid="streaming-caret"');
+    expect(settled).not.toContain('data-testid="streaming-caret"');
+  });
+});
+
 describe("消息里的图片附件", () => {
   it("合法片段渲染成 img：src = 宿主 origin + 相对路径，alt 用宿主给的提示词", () => {
     const content = JSON.stringify({ kind: "image", url: BLOB, alt: "一只在窗台上晒太阳的橘猫" });

@@ -219,6 +219,16 @@
   font-size: inherit;
 }
 
+/* 按需语法色；失败/离线时没有这些节点，代码原样显示且复制不受影响 */
+.md-code .syntax-part--keyword { color: #6e56cf; font-weight: 600; }
+.md-code .syntax-part--string { color: #1d7a45; }
+.md-code .syntax-part--number { color: #a04b12; }
+.md-code .syntax-part--comment { color: #706762; font-style: italic; }
+[data-theme="dark"] .md-code .syntax-part--keyword { color: #b6a6ff; }
+[data-theme="dark"] .md-code .syntax-part--string { color: #73d99d; }
+[data-theme="dark"] .md-code .syntax-part--number { color: #ffad72; }
+[data-theme="dark"] .md-code .syntax-part--comment { color: #c4bab3; }
+
 /* ---------- 表格 ---------- */
 .msg__text .md-table {
   margin: 0 0 12px;

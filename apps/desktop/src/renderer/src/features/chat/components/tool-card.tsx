@@ -100,6 +100,8 @@ export function ToolCardView({
   const Icon = TOOL_ICON[kind];
   const action = toolActionLabel(card.toolName);
   const target = card.argsPreview === "" ? "" : humanArgs(card.argsPreview);
+  const state: "running" | "success" | "failure" | "pending" =
+    card.status === "running" ? "running" : card.status === "ok" ? "success" : card.status === "error" ? "failure" : "pending";
 
   const copy = (): void => {
     if (card.summary === undefined) return;
@@ -117,6 +119,7 @@ export function ToolCardView({
     <div
       className={`tool tool--${card.status} tool--${kind}`}
       data-testid="tool-card"
+      data-state={state}
       data-tool-kind={kind}
       title={card.toolName}
     >

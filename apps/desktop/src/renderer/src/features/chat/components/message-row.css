@@ -334,19 +334,25 @@
   line-height: 1.6;
 }
 
-/* 流式光标 */
+/* 流式光标：固定尺寸，只改变透明度，虚拟列表测量不会随动画跳动 */
 .caret {
-  width: 6px;
-  height: 6px;
-  margin: 9px 0 0 2px;
-  border-radius: var(--radius-full);
+  display: inline-block;
+  flex: 0 0 2px;
+  width: 2px;
+  height: 1em;
+  margin: 0 0 0 3px;
+  vertical-align: -0.15em;
   background: var(--color-brand-solid);
-  animation: breathe 1.4s var(--ease-out-quint) infinite;
+  animation: caret-breathe 1s ease-in-out infinite;
 }
 
-@keyframes breathe {
-  0%, 100% { opacity: 0.35; transform: scale(0.75); }
-  50% { opacity: 1; transform: scale(1); }
+@keyframes caret-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caret { animation: none; opacity: 1; }
 }
 
 /* 用户气泡悬停时复制按钮也要在白底之外可见：它在 head 行，不受影响 */

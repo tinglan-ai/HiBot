@@ -481,8 +481,8 @@ export function MessageRow({
           </p>
         ) : null}
 
-        {/* 流式光标：回合结束就消失，E2E 靠 .caret 归零判断"回完了" */}
-        {streaming ? <span className="caret" aria-hidden="true" /> : null}
+        {/* 流式光标：回合结束就消失，E2E 靠稳定 testid 判断"回完了" */}
+        {streaming ? <span className="caret" data-testid="streaming-caret" aria-hidden="true" /> : null}
       </div>
     </li>
   );

@@ -215,9 +215,11 @@ describe("Markdown 组件", () => {
     '危险输入：<img src=x onerror="alert(1)">',
   ].join("\n");
 
-  it("代码块渲染成 pre > code，里面没有字面围栏", () => {
+  it("代码块首屏默认纯文本，里面没有字面围栏", () => {
     const html = renderToStaticMarkup(createElement(Markdown, { text: sample }));
+    expect(html).toContain('data-highlighted="false"');
     expect(html).toContain("<pre><code>const a = 1;</code></pre>");
+    expect(html).not.toContain("syntax-part");
     expect(html).not.toContain("\u0060");
   });
 
