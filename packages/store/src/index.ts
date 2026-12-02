@@ -82,6 +82,7 @@ export { createSessionsRepo, type SessionRow } from "./sessions.js";
 export { createTurnPlansRepo, type TurnPlanRow, type TurnPlanStatus } from "./turn-plans.js";
 export {
   createMessagesRepo,
+  type ActiveCompaction,
   type MessagePage,
   type MessageRow,
   type PartRow,

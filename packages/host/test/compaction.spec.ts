@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { LlmEvent, LlmProvider } from "@hibot/llm";
+import type { ChatRequest, LlmEvent, LlmProvider } from "@hibot/llm";
 import type { ModelRuntime } from "../src/model-runtime.js";
-import { buildOriginalPayload, compactionPrompt, estimatePromptTokens, planCompaction } from "../src/compaction.js";
+import { buildOriginalPayload, compactContext, compactionPrompt, estimatePromptTokens, planCompaction } from "../src/compaction.js";
 import { auth, createSession, makeHost } from "./helpers.js";
 
 const message = (seq: number, role: "user" | "assistant", text: string) => ({
@@ -35,6 +35,40 @@ describe("上下文压缩", () => {
     const prompt = compactionPrompt([message(1, "user", "第一轮说过：项目代号是青松，不能泄露密钥"), message(2, "assistant", "记住了")]);
     expect(prompt).toContain("项目代号是青松");
     expect(prompt).toContain("不能泄露密钥");
+  });
+
+  const previous = { summary: "已编辑的第一层", foldedCount: 2, level: 1, coversFromSeq: 1, coversToSeq: 2 };
+  const layeredInput = {
+    messages: [message(1, "user", "旧原文一"), message(2, "assistant", "旧原文二"), message(3, "user", "新增原文"), message(4, "user", "最近输入"), message(5, "assistant", "最近回复")],
+    recentInputTokens: [60_000, 60_000, 60_000], contextWindowTokens: 100_000, recentTurns: 1,
+  };
+
+  it("首次压缩生成第 1 层并覆盖全部折叠原文", async () => {
+    const result = await compactContext({ ...layeredInput, summarize: async (prompt) => {
+      expect(prompt).toMatch(/旧原文一[\s\S]*旧原文二[\s\S]*新增原文/);
+      return "第一层";
+    } });
+    expect(result.payload).toEqual({ summary: "第一层", level: 1, foldedCount: 3, coversFromSeq: 1, coversToSeq: 3 });
+  });
+
+  it("再次压缩合并旧摘要与新增原文，覆盖范围延伸到第 2 层", async () => {
+    const result = await compactContext({ ...layeredInput, previous, summarize: async (prompt) => {
+      expect(prompt).toContain(previous.summary);
+      expect(prompt).toContain("新增原文");
+      expect(prompt).not.toContain("旧原文");
+      return "第二层";
+    } });
+    expect(result.payload).toEqual({ ...previous, summary: "第二层", level: 2, foldedCount: 3, coversToSeq: 3 });
+  });
+
+  it("跳过与既有覆盖范围重叠的 seq，包括覆盖上限本身", () => {
+    const result = planCompaction({ ...layeredInput, coversToSeq: 2 });
+    expect(result.folded.map((entry) => entry.seq)).toEqual([3]);
+    expect(result.recent.map((entry) => entry.seq)).toEqual([4, 5]);
+  });
+
+  it("有旧摘要时明确要求在已有摘要基础上补充", () => {
+    expect(compactionPrompt([], previous.summary)).toContain("这是已有摘要，请在其基础上补充");
   });
 });
 
@@ -134,5 +168,121 @@ describe("压缩摘要模型选择", () => {
     const added = host.usage.list().slice(before);
     expect(added.find((row) => row.providerId === "cheap-provider")?.model).toBe("deepseek-chat");
     host.db.close();
+  });
+});
+
+describe("会话摘要的编辑与投喂", () => {
+  const originalPayload = {
+    summary: "此前生成的摘要", foldedCount: 2, level: 1, coversFromSeq: 1, coversToSeq: 2,
+    original: [{ id: "old", text: "已覆盖的原文" }], originalTruncated: false,
+  };
+
+  async function fixture(provider?: LlmProvider) {
+    const host = makeHost(provider === undefined ? {} : { provider });
+    const sessionId = await createSession(host.app);
+    const { messages } = host;
+    const user = messages.append({ sessionId, role: "user" }).message;
+    const text = messages.appendPart({ messageId: user.id, kind: "text", content: "已覆盖的原文" });
+    messages.append({ sessionId, role: "assistant" });
+    const carrier = messages.append({ sessionId, role: "assistant" }).message;
+    const part = messages.appendPart({ messageId: carrier.id, kind: "compaction", content: JSON.stringify(originalPayload) });
+    messages.markCompleted(carrier.id);
+    const edit = (summary: string, target = part.id, session = sessionId) => host.app.request(
+      `/v1/sessions/${session}/parts/${target}/compaction`,
+      { method: "PUT", headers: auth, body: JSON.stringify({ summary }) },
+    );
+    const send = (clientMessageId: string) => host.app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST", headers: auth, body: JSON.stringify({ text: "继续", clientMessageId }),
+    });
+    return { ...host, sessionId, text, part, edit, send };
+  }
+
+  it.each(["", " \n\t "])("拒绝空白摘要 %j", async (summary) => {
+    const host = await fixture();
+    try { expect((await host.edit(summary)).status).toBe(400); } finally { host.db.close(); }
+  });
+
+  it("按 UTF-8 字节拒绝超 8 KiB 的摘要，恰好 8 KiB 可保存", async () => {
+    const host = await fixture();
+    try {
+      expect((await host.edit("字".repeat(2_731))).status).toBe(400);
+      expect((await host.edit(`${"字".repeat(2_730)}ab`)).status).toBe(200);
+    } finally { host.db.close(); }
+  });
+
+  it("拒绝编辑同会话的非摘要片段", async () => {
+    const host = await fixture();
+    try { expect((await host.edit("修改", host.text.id)).status).toBe(400); } finally { host.db.close(); }
+  });
+
+  it("找不到片段或片段属于另一会话时返回同样的 404", async () => {
+    const host = await fixture();
+    try {
+      const other = await createSession(host.app);
+      const missing = await host.edit("修改", "missing");
+      const foreign = await host.edit("修改", host.part.id, other);
+      expect([missing.status, foreign.status]).toEqual([404, 404]);
+      expect(await missing.json()).toEqual(await foreign.json());
+    } finally { host.db.close(); }
+  });
+
+  it("保存摘要和编辑时间并原样保留其余字段", async () => {
+    const host = await fixture();
+    try {
+      const response = await host.edit("  修正内容  ");
+      expect(response.status).toBe(200);
+      const payload: unknown = await response.json();
+      expect(payload).toEqual({ ...originalPayload, summary: "  修正内容  ", edited: true, editedAt: expect.any(Number) });
+      expect(host.messages.latestActiveCompaction(host.sessionId)?.payload).toEqual(payload);
+    } finally { host.db.close(); }
+  });
+
+  it("未触发压缩也向模型投喂用户编辑的摘要，跳过覆盖原文", async () => {
+    const requests: ChatRequest[] = [];
+    const host = await fixture({ id: "record", async *chat(request) {
+      requests.push(request);
+      yield { type: "done", finishReason: "stop" };
+    } });
+    try {
+      expect((await host.edit("更正后的历史事实")).status).toBe(200);
+      expect((await host.send("edited-context")).status).toBe(200);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.messages).toContainEqual({ role: "system", content: expect.stringMatching(/用户编辑的更早对话摘要[\s\S]*更正后的历史事实/) });
+      expect(JSON.stringify(requests[0]?.messages)).not.toMatch(/此前生成的摘要|已覆盖的原文/);
+    } finally { host.db.close(); }
+  });
+
+  it("再次压缩只发布新摘要，旧摘要保留并标为已合并", async () => {
+    const requests: ChatRequest[] = [];
+    const provider: LlmProvider = { id: "record", async *chat(request) {
+      requests.push(request);
+      yield { type: "text_delta", text: requests.length === 1 ? "合并后的历史事实" : "回复" };
+      yield { type: "done", finishReason: "stop" };
+    } };
+    const host = await fixture(provider);
+    const { sessionId, messages } = host;
+    try {
+      for (let index = 0; index < 26; index += 1) {
+        const row = messages.append({ sessionId, role: index % 2 === 0 ? "user" : "assistant" }).message;
+        messages.appendPart({ messageId: row.id, kind: "text", content: `后续消息 ${index}` });
+        if (row.role === "assistant") messages.markCompleted(row.id);
+      }
+      for (let index = 0; index < 3; index += 1) {
+        host.usage.record({ sessionId, agentId: "default", providerId: provider.id, model: "mock-model", promptTokens: 60_000, completionTokens: 5 });
+      }
+      const events: string[] = [];
+      host.bus.subscribe({ write: (event) => events.push(event), close: () => {} });
+      expect((await host.send("merge-context")).status).toBe(200);
+      expect(requests).toHaveLength(2);
+      const merged = messages.latestActiveCompaction(sessionId);
+      expect(merged?.payload).toMatchObject({ summary: "合并后的历史事实", level: 2, coversFromSeq: 1 });
+      expect(merged?.payload.superseded).toBeUndefined();
+      expect(messages.getPartBySession(sessionId, host.part.id)?.content).toContain('"superseded":true');
+      const deltas = events.filter((event) => event.includes("event: message.part.delta") && event.includes('"kind":"compaction"'));
+      expect(deltas).toHaveLength(1);
+      expect(deltas[0]).toContain(merged?.id);
+      expect(JSON.stringify(requests[0]?.messages)).not.toContain("已覆盖的原文");
+      expect(JSON.stringify(requests[1]?.messages)).not.toContain(originalPayload.summary);
+    } finally { host.db.close(); }
   });
 });

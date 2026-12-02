@@ -17,5 +17,6 @@ export * from "./memory.js";
 export * from "./policy.js";
 export * from "./update.js";
 export * from "./rules.js";
+export * from "./compaction.js";
 export * from "./runs.js";
 export * from "./skills.js";

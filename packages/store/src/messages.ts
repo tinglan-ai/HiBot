@@ -1,3 +1,4 @@
+import { parseCompactionPayload, type CompactionPayload } from "@hibot/protocol";
 import { allRows, getRow, runStatement, type Db } from "./db.js";
 import { newId } from "./ids.js";
 import { collectHits, createSearchIndex, makeSnippet, planMatch } from "./search.js";
@@ -38,6 +39,13 @@ export interface PartRow {
   ordinal: number;
   content: string;
   createdAt: number;
+}
+
+export interface ActiveCompaction {
+  id: string;
+  content: string;
+  payload: CompactionPayload;
+  seq: number;
 }
 
 /** 一页消息：按 seq 升序，hasMore 表示这一页之前还有更早的。 */
@@ -194,7 +202,78 @@ export function createMessagesRepo(db: Db) {
     return raw.map((m) => ({ ...toMessage(m), parts: byMessage.get(m.id) ?? [] }));
   }
 
+  function latestActiveCompaction(sessionId: string, beforeSeq?: number): ActiveCompaction | null {
+    const rows = allRows<{ id: string; content: string; seq: number }>(
+      db,
+      `SELECT p.id, p.content, m.seq FROM message_parts p
+         JOIN messages m ON m.id = p.message_id
+        WHERE m.session_id = ? AND p.kind = 'compaction' ${beforeSeq === undefined ? "" : "AND m.seq <= ?"}
+          AND CASE WHEN json_valid(p.content) THEN json_type(p.content, '$.superseded') IS NOT 'true' ELSE 0 END
+        ORDER BY m.seq DESC, p.ordinal DESC`,
+      ...(beforeSeq === undefined ? [sessionId] : [sessionId, beforeSeq]),
+    );
+    for (const row of rows) {
+      const payload = parseCompactionPayload(row.content);
+      if (payload !== null) return { ...row, payload };
+    }
+    return null;
+  }
+
   return {
+    latestActiveCompaction,
+
+    getPartBySession(sessionId: string, partId: string): PartRow | null {
+      const row = getRow<RawPart>(
+        db,
+        `SELECT p.* FROM message_parts p JOIN messages m ON m.id = p.message_id
+          WHERE m.session_id = ? AND p.id = ?`,
+        sessionId,
+        partId,
+      );
+      return row ? toPart(row) : null;
+    },
+
+    setCompactionContent(partId: string, expectedContent: string, content: string): boolean {
+      return db.prepare("UPDATE message_parts SET content = ? WHERE id = ? AND kind = 'compaction' AND content = ?")
+        .run(content, partId, expectedContent).changes === 1;
+    },
+
+    replaceCompaction(input: {
+      sessionId: string;
+      messageId: string;
+      payload: CompactionPayload;
+      expected: { id: string; content: string } | null;
+    }): PartRow | null {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const current = latestActiveCompaction(input.sessionId);
+        const target = getRow<{ seq: number }>(db, "SELECT seq FROM messages WHERE session_id = ? AND id = ?", input.sessionId, input.messageId);
+        if (
+          target === undefined ||
+          (current !== null && current.seq > target.seq) ||
+          current?.id !== input.expected?.id ||
+          current?.content !== input.expected?.content
+        ) {
+          db.exec("ROLLBACK");
+          return null;
+        }
+        runStatement(
+          db,
+          `UPDATE message_parts SET content = json_set(content, '$.superseded', json('true'))
+            WHERE kind = 'compaction' AND message_id IN (SELECT id FROM messages WHERE session_id = ?)
+              AND CASE WHEN json_valid(content) THEN
+                json_type(content) = 'object' AND json_type(content, '$.superseded') IS NOT 'true'
+              ELSE 0 END`,
+          input.sessionId,
+        );
+        const part = this.appendPart({ messageId: input.messageId, kind: "compaction", content: JSON.stringify(input.payload) });
+        db.exec("COMMIT");
+        return part;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
     /**
      * 全文搜索现在走哪条路（fts5 / like）。
      *

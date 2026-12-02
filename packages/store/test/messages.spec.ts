@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { UpdateCompactionRequest, parseCompactionPayload } from "@hibot/protocol";
 import { openDb } from "../src/db.js";
 import { defaultMigrationsDir } from "../src/index.js";
 import { createMessagesRepo } from "../src/messages.js";
@@ -78,6 +79,77 @@ describe("listStuckToolParts", () => {
     expect(card.argsPreview).toBe('{"path":"a.md"}');
     expect(messages.listStuckToolParts()).toEqual([]);
     db.close();
+  });
+});
+
+function compactions() {
+    const db = openDb(":memory:");
+    migrate(db, defaultMigrationsDir());
+    const sessionId = createSessionsRepo(db).create({ agentId: "agent-1" }).id;
+    const messages = createMessagesRepo(db);
+    const append = (content: string) => {
+      const { message } = messages.append({ sessionId, role: "assistant" });
+      return messages.appendPart({ messageId: message.id, kind: "compaction", content });
+    };
+    return { db, sessionId, messages, append };
+}
+
+describe("生效中的压缩摘要", () => {
+  it("按会话和历史截止取最新生效摘要，忽略已并入及无效片段", () => {
+    const { db, sessionId, messages, append } = compactions();
+    const first = append(JSON.stringify({ summary: "旧摘要", foldedCount: 2 }));
+    const latest = append(JSON.stringify({ summary: "新摘要", foldedCount: 4 }));
+    append(JSON.stringify({ summary: "已并入摘要", foldedCount: 3, superseded: true }));
+    append("{");
+    expect(messages.latestActiveCompaction(sessionId)?.id).toBe(latest.id);
+    expect(messages.latestActiveCompaction(sessionId, 1)?.id).toBe(first.id);
+    expect(messages.latestActiveCompaction("other-session")).toBeNull();
+    expect(messages.getPartBySession("other-session", first.id)).toBeNull();
+    db.close();
+  });
+
+  it("读出生效摘要的覆盖区间，并兼容旧摘要的未知区间", () => {
+    const { db, sessionId, messages, append } = compactions();
+    append(JSON.stringify({ summary: "旧摘要", foldedCount: 2 }));
+    expect(messages.latestActiveCompaction(sessionId)?.payload).toMatchObject({
+      level: 1, coversFromSeq: 0, coversToSeq: 0,
+    });
+    append(JSON.stringify({ summary: "新摘要", foldedCount: 2, level: 2, coversFromSeq: 1, coversToSeq: 2 }));
+    expect(messages.latestActiveCompaction(sessionId)?.payload).toMatchObject({
+      level: 2, coversFromSeq: 1, coversToSeq: 2,
+    });
+    db.close();
+  });
+
+  it("拒绝用过期摘要替换，成功时标记所有旧摘要并保留片段", () => {
+    const { db, sessionId, messages, append } = compactions();
+    const old = append(JSON.stringify({ summary: "旧摘要", foldedCount: 2 }));
+    const latest = append(JSON.stringify({ summary: "原摘要", foldedCount: 4 }));
+    const { message } = messages.append({ sessionId, role: "assistant" });
+    const expected = messages.latestActiveCompaction(sessionId);
+    const payload = { summary: "合并摘要", foldedCount: 6, level: 2, coversFromSeq: 1, coversToSeq: 2 };
+    const edit = JSON.stringify({ summary: "手改摘要", foldedCount: 4, edited: true });
+    expect(messages.setCompactionContent(latest.id, latest.content, edit)).toBe(true);
+    expect(messages.replaceCompaction({ sessionId, messageId: message.id, payload, expected })).toBeNull();
+    expect(messages.get(message.id)?.parts).toEqual([]);
+    const replacement = messages.replaceCompaction({
+      sessionId, messageId: message.id, payload, expected: messages.latestActiveCompaction(sessionId),
+    });
+    expect(replacement).not.toBeNull();
+    expect(messages.latestActiveCompaction(sessionId)?.id).toBe(replacement?.id);
+    for (const part of [old, latest]) {
+      const stored = messages.getPartBySession(sessionId, part.id);
+      expect(stored?.id).toBe(part.id);
+      expect(parseCompactionPayload(stored?.content ?? "")).toMatchObject({ superseded: true });
+    }
+    db.close();
+  });
+
+  it("按 UTF-8 字节检查编辑上限并保留正文空白", () => {
+    expect(UpdateCompactionRequest.safeParse({ summary: " \n " }).success).toBe(false);
+    const summary = ` ${"字".repeat(2730)} `;
+    expect(UpdateCompactionRequest.parse({ summary }).summary).toBe(summary);
+    expect(UpdateCompactionRequest.safeParse({ summary: `${summary}a` }).success).toBe(false);
   });
 });
 

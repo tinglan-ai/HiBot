@@ -33,8 +33,10 @@ import {
   TaskOutput,
   TaskSummary,
   UpdateAgentInput,
+  UpdateCompactionRequest,
   UsageResponse,
   makeProblem,
+  parseCompactionPayload,
 } from "@hibot/protocol";
 import type { LlmProvider } from "@hibot/llm";
 import type {
@@ -2324,6 +2326,30 @@ export function buildApp(options: BuildAppOptions): Hono {
    * 为什么不在这里流式返回：事件统一走 /v1/events 那一条 SSE（ADR-0005），
    * 渲染器只需要折叠一条流。命令返回时消息已落库，UI 可以立即重拉兜底。
    */
+  app.put(`${API_PREFIX}/sessions/:sessionId/parts/:partId/compaction`, async (c) => {
+    const parsed = UpdateCompactionRequest.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "摘要不能为空，且最多 8 KiB（UTF-8）。" }), 400);
+    }
+    const { sessionId, partId } = c.req.param();
+    const part = findLiveSession(sessionId) === null ? null : messages.getPartBySession(sessionId, partId);
+    if (part === null) {
+      return c.json(makeProblem("NOT_FOUND", { detail: "这个会话里找不到该片段。" }), 404);
+    }
+    if (liveResponders(sessionId).length === 0) {
+      return c.json(makeProblem("AGENT_ARCHIVED", { detail: "这个会话里的同事都已归档。" }), 403);
+    }
+    const payload = part.kind === "compaction" ? parseCompactionPayload(part.content) : null;
+    if (payload === null) {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "该片段没有可编辑的摘要。" }), 400);
+    }
+    const updated = { ...payload, summary: parsed.data.summary, edited: true, editedAt: Date.now() };
+    if (!messages.setCompactionContent(part.id, part.content, JSON.stringify(updated))) {
+      return c.json(makeProblem("CONFLICT", { detail: "摘要已更新，请刷新后重试。" }), 409);
+    }
+    return c.json(updated);
+  });
+
   app.post(`${API_PREFIX}/sessions/:id/messages`, async (c) => {
     const sessionId = c.req.param("id");
     if (!findLiveSession(sessionId)) {
