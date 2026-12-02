@@ -99,11 +99,16 @@
 .msg--cont { padding-top: var(--msg-gap-cont); }
 .msg:has(> .msg__day) { padding-top: var(--msg-gap-day); }
 
-/* 空态：一块柔和的品牌光斑 + 更大的标题 */
+/* 空态：在输入框上方可用区居中，避免底部留大片空白 */
+.chat:has(> .empty) {
+  display: flex;
+  flex-direction: column;
+}
+
 .empty {
   max-width: 760px;
-  margin: 16vh auto 0;
-  padding: 0 24px;
+  margin: auto;
+  padding: 24px 24px 6vh;
   text-align: center;
 }
 

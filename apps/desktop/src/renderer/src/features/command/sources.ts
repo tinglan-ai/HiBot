@@ -92,7 +92,7 @@ export function buildCommandGroups(source: CommandSource): CommandGroup[] {
     },
     {
       id: "open-approvals",
-      title: "打开「需要你」",
+      title: "打开「待你处理」",
       keywords: ["审批", "待办", "允许", "授权", "approval"],
       ...keycap("open-approvals"),
       run: () => source.onOpenApprovals(),

@@ -80,7 +80,7 @@ export const KEY_COMMANDS: readonly KeyCommand[] = [
   },
   {
     id: "open-approvals",
-    label: "直接打开「需要你」",
+    label: "直接打开「待你处理」",
     group: "global",
     defaultShortcut: "Ctrl+3",
     customizable: true,

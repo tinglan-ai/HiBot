@@ -105,8 +105,13 @@
   .thread,
   .chat__earlier,
   .empty {
-    padding-right: var(--space-4);
-    padding-left: var(--space-4);
+    padding-right: var(--space-3);
+    padding-left: var(--space-3);
+  }
+
+  .msg {
+    padding-right: 8px;
+    padding-left: 8px;
   }
 
   .composer {
@@ -145,9 +150,18 @@
     --topbar-padding: var(--space-3);
   }
 
-  .brand {
-    /* 空间不够时它会被压成"Hi"/"Bot"两行，44px 的顶栏里很扎眼 */
-    white-space: nowrap;
+  .topbar__left {
+    gap: 4px;
+  }
+
+  .brand,
+  .topbar__sessions:has(.topbar__sessions-title) .topbar__sessions-label {
+    display: none;
+  }
+
+  .topbar__actions > .btn {
+    padding: 0 8px;
+    gap: 4px;
   }
 }
 

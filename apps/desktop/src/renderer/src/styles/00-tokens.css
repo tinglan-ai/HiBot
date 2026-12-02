@@ -41,8 +41,8 @@
   --color-raised: var(--n-200);
   --color-hover: #f1ebe6;
   --color-active: #e9e1db;
-  --color-user-bubble: #2b2430;
-  --color-user-bubble-text: #ffffff;
+  --color-user-bubble: color-mix(in srgb, var(--brand-600) 11%, var(--color-surface));
+  --color-user-bubble-text: var(--color-text-primary);
   --code-bg: #f4f0ed;
   --color-ok-bg: #e6f5ec;
   --color-ok-fg: #1d7a45;

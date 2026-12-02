@@ -74,13 +74,14 @@ const SETTINGS_GROUPS = [
   },
   {
     id: "system",
-    label: "系统",
+    label: "高级",
     items: [
       ["system", "系统"],
       ["usage", "用量"],
       ["update", "更新"],
     ],
   },
+  // as: 保持分组与子项字面量联合类型，供 SettingsSectionKey 推导
 ] as const;
 
 type SettingsSectionKey = (typeof SETTINGS_GROUPS)[number]["items"][number][0];

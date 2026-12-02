@@ -465,10 +465,9 @@ export function MessageRow({
            * 一行摘要也顺便说明"这里有多少字"，用户知道点开值不值。
            */
           <details className="msg__reasoning" data-testid="msg-reasoning">
-            <summary className="msg__reasoning-summary">
+            <summary className="msg__reasoning-summary" title={`思考过程（${reasoning.length} 字）`}>
               <span className="msg__reasoning-icon" aria-hidden="true" />
               思考过程
-              <span className="msg__reasoning-size">{reasoning.length} 字</span>
             </summary>
             <div className="msg__reasoning-body">{reasoning}</div>
           </details>

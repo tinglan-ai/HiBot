@@ -57,8 +57,10 @@ export function useDialogFocus<T extends HTMLElement>(onClose: () => void): Reac
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
-    // 优先聚焦第一个可聚焦元素（输入框或按钮）；没有就聚焦面板本身（面板带 tabIndex={-1}）
-    (dialog === null ? null : (focusablesInside(dialog)[0] ?? dialog))?.focus();
+    // 优先聚焦第一个内容/输入控件，避开右上角关闭按钮；没有再退回关闭按钮或面板本身
+    const focusables = dialog === null ? [] : focusablesInside(dialog);
+    const initial = focusables.find((element) => !element.classList.contains("dialog-close")) ?? focusables[0] ?? dialog;
+    initial?.focus();
 
     function onKey(event: KeyboardEvent): void {
       // 中文/日文输入法组词时按 Esc 是"取消候选"，不是关掉整个弹层。

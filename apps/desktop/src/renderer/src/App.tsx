@@ -688,13 +688,14 @@ export function App(): React.JSX.Element {
     });
   }, [currentSession, agentById]);
 
-  // 光标前那一段 @xxx；没有就返回 null（不联想）。mentionHidden 由 Esc 置位
-  const mentionRange = mentionHidden ? null : mentionQueryAt(draft, caret);
+  const isGroupSession = currentSession !== null && currentSession.participants.length >= 2;
+  // 光标前那一段 @xxx；单聊没有群成员，不进入 @ 联想。mentionHidden 由 Esc 置位
+  const mentionRange = mentionHidden || !isGroupSession ? null : mentionQueryAt(draft, caret);
   const mentionMatches = useMemo(
     () => (mentionRange === null ? [] : matchMentionTargets(mentionTargets, mentionRange.query)),
     [mentionRange, mentionTargets],
   );
-  const mentionOpen = mentionRange !== null;
+  const mentionOpen = isGroupSession && mentionRange !== null;
   // 列表变短时（继续打字）索引要收回来，否则回车选中一个不存在的项
   const activeMention = mentionMatches[Math.min(mentionIndex, mentionMatches.length - 1)] ?? null;
   const skillRange = skillPickerHidden ? null : skillInvocationQueryAt(draft, caret);
@@ -2642,11 +2643,14 @@ export function App(): React.JSX.Element {
             className="btn btn--ghost btn--sm topbar__sessions"
             onClick={() => openSessions(false)}
             disabled={currentAgent === null}
-            title="切换对话（Ctrl+K 打开并搜索）"
+            title="当前对话 · 点击切换或新建（Ctrl+K 搜索）"
+            aria-label={`当前对话：${sessionTitle(currentSession)}`}
             data-testid="open-sessions"
           >
             <span className="topbar__sessions-label">对话</span>
-            <span className="topbar__sessions-title">{sessionTitle(currentSession)}</span>
+            {sessionTitle(currentSession) === "新对话" ? null : (
+              <span className="topbar__sessions-title">{sessionTitle(currentSession)}</span>
+            )}
             {/* 群聊与单聊在顶栏就要能分清：同一个标题下，一个是私聊，一个是几个人在听 */}
             {currentSession !== null && currentSession.participants.length > 1 ? (
               <span
@@ -2693,9 +2697,11 @@ export function App(): React.JSX.Element {
               void refreshApprovals();
               openPanel("approvals", () => setApprovalsOpen(true));
             }}
+            title="查看待你处理的审批（Ctrl+3）"
+            aria-label="待你处理"
             data-testid="open-approvals"
           >
-            需要你
+            待你处理
             {/*
               与任务徽标同一条规矩：读失败就隐藏（首次失败本来也是隐藏），
               不拿上一次的旧数字冒充"现在还有这些"。刷新途中 approvalsError 不变，不会闪。
@@ -2741,7 +2747,7 @@ export function App(): React.JSX.Element {
         >
           <div className="sidebar__title">
             <span>Bot</span>
-            {agents.length === 0 ? null : <span className="sidebar__count">{agents.length}</span>}
+            {agents.length === 0 ? null : <span className="sidebar__count">{agents.length} 个</span>}
           </div>
           {agents.length === 0 ? null : (
             <label className="sidebar__search">
@@ -2863,6 +2869,10 @@ export function App(): React.JSX.Element {
             ) : visibleAgents.length === 0 ? (
               <li>
                 <p className="sidebar__no-match">没有匹配的同事</p>
+              </li>
+            ) : agents.length === 1 && botQuery === "" ? (
+              <li className="sidebar__solo-hint">
+                需要不同分工时，点下方「+ 新建 Bot」再添几位同事
               </li>
             ) : null}
           </ul>

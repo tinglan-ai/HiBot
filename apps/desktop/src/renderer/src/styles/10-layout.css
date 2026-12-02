@@ -125,6 +125,13 @@
   text-align: center;
 }
 
+.sidebar__solo-hint {
+  margin: 10px 10px 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
 .bot-list {
   display: flex;
   flex: 1 1 auto;
