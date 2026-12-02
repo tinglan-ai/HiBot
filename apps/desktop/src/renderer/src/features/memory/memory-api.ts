@@ -1,4 +1,6 @@
-import type { AgentMemory, MemoryVersion, MemoryVersions } from "@hibot/protocol";
+import type { AgentMemory, MemoryEntry, MemoryVersion, MemoryVersions } from "@hibot/protocol";
+
+export type MemorySearchEntry = MemoryEntry & { score: number };
 
 /**
  * 记忆的四条接口（读 / 存 / 历史 / 回滚）。
@@ -88,6 +90,18 @@ export function deleteMemoryEntry(
     `${memoryPath(agentId)}/entry?content=${encodeURIComponent(content)}`,
     { method: "DELETE" },
   );
+}
+
+export async function searchMemory(
+  origin: string,
+  token: string,
+  agentId: string,
+  query: string,
+  limit = 20,
+): Promise<MemorySearchEntry[]> {
+  const params = new URLSearchParams({ q: query, limit: String(limit) });
+  const body = await request<{ entries: MemorySearchEntry[] }>(origin, token, `${memoryPath(agentId)}/search?${params.toString()}`);
+  return body.entries;
 }
 
 /** 回滚本身也留快照，所以滚错了还能滚回来 */

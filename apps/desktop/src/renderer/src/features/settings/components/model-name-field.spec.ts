@@ -103,6 +103,7 @@ const CAPABILITIES: ModelCapabilities = {
   streamReason: "网关收下了 stream 参数，回的是整块 JSON（悄悄降级了）",
   reasoning: false,
   reasoningReason: "网关照常答了话，但回包里没有思考字段（这个模型不产思考内容）",
+  embeddings: "unknown",
   probedAt: Date.UTC(2026, 10, 20, 4, 0, 0),
 };
 
@@ -150,6 +151,7 @@ describe("能力徽标三态", () => {
     tools: true,
     stream: true,
     reasoning: true,
+    embeddings: true,
     reason: "工具调用正常",
     streamReason: "流式输出正常",
     reasoningReason: "思考内容正常",
@@ -180,5 +182,14 @@ describe("能力徽标三态", () => {
     expect(badgeText(html, "model-capability")).toBe("未检测");
     expect(badgeText(html, "model-capability-stream")).toBe("流式：未检测");
     expect(badgeText(html, "model-capability-reasoning")).toBe("思考：未检测");
+    expect(badgeText(html, "embeddings-capability")).toBe("未探测");
+    expect(html).toContain('data-testid="probe-embeddings"');
+    expect(html).toContain("重新探测");
+  });
+
+  it("Embedding / 语义召回三态文案与状态严格对应", () => {
+    expect(badgeText(renderBadges({ ...SUPPORTED, embeddings: true }), "embeddings-capability")).toBe("已支持（下一轮启用）");
+    expect(badgeText(renderBadges({ ...SUPPORTED, embeddings: false }), "embeddings-capability")).toBe("不支持");
+    expect(badgeText(renderBadges({ ...SUPPORTED, embeddings: "unknown" }), "embeddings-capability")).toBe("未探测");
   });
 });

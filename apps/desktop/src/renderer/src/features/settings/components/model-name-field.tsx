@@ -139,13 +139,13 @@ export function ModelNameField({
    * 第二次点带上 refresh：按钮在已经测过时文案是「重新检测」，用户点它就是想
    * "现在再试一次"（换了模型、充了额度），而不是再看一遍 24 小时前的旧结论。
    */
-  async function probe(): Promise<void> {
+  async function probe(forceRefresh = capabilities !== null): Promise<void> {
     if (providerId === null) return;
     const requestedFor = providerId;
     setProbeBusy(true);
     setProbeError(null);
     try {
-      const result = await probeProviderCapabilities(requestedFor, capabilities !== null);
+      const result = await probeProviderCapabilities(requestedFor, forceRefresh);
       // 等的时候换了网关：这份结论属于上一个网关，丢掉
       if (activeProvider.current !== requestedFor) return;
       setCapabilities(result);
@@ -191,6 +191,14 @@ export function ModelNameField({
       : reasoning
         ? { label: "思考：支持", tone: "ok" as const }
         : { label: "思考：不支持", tone: "unknown" as const };
+  const embeddings = capabilities?.embeddings ?? catalog?.embeddings ?? "unknown";
+  const embeddingsReason = capabilities?.embeddingsReason ?? catalog?.embeddingsReason;
+  const embeddingsBadge: { label: string; tone: "ok" | "bad" | "unknown" } =
+    embeddings === true
+      ? { label: "已支持（下一轮启用）", tone: "ok" }
+      : embeddings === false
+        ? { label: "不支持", tone: "bad" }
+        : { label: "未探测", tone: "unknown" };
   const capabilityHint =
     capabilities === null
       ? "会发三次极小的真实请求：前两次各约 1 token，问思考的那次最多 64 token（思考模型在小上限下常常还没开始就被截断），确认这个模型支不支持工具调用、流式输出与思考内容。"
@@ -297,6 +305,26 @@ export function ModelNameField({
               data-testid="model-probe"
             >
               {probeBusy ? "检测中…" : capabilities === null ? "检测能力" : "重新检测"}
+            </button>
+          </div>
+          <div className="model-capability" data-testid="embeddings-capability-row">
+            <span className="settings__hint">Embedding / 语义召回：</span>
+            <span
+              className={`model-capability__badge model-capability__badge--${embeddingsBadge.tone}`}
+              data-testid="embeddings-capability"
+              title={embeddingsReason}
+            >
+              {embeddingsBadge.label}
+            </span>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() => void probe(true)}
+              disabled={disabled || probeBusy || providerId === null}
+              title={providerId === null ? disabledHint : "向网关重新探测 /embeddings 接口"}
+              data-testid="probe-embeddings"
+            >
+              {probeBusy ? "探测中…" : "重新探测"}
             </button>
           </div>
           <span

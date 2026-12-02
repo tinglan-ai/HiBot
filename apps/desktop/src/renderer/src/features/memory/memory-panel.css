@@ -33,6 +33,10 @@
   white-space: nowrap;
 }
 
+.memory-search {
+  margin-bottom: var(--space-3);
+}
+
 /* ---------- 一条记忆 ---------- */
 /* 正文吃掉剩余宽度，右边的分类/星标/时间都不换行：一行读一件事 */
 .memory-entry {

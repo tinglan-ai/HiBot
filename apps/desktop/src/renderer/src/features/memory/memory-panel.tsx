@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentMemory, MemoryEntry, MemoryVersion } from "@hibot/protocol";
 import { MEMORY_CATEGORY_LABEL } from "@hibot/protocol/pure";
 import { copyText } from "../../lib/clipboard.js";
@@ -12,6 +12,8 @@ import {
   readMemoryVersions,
   restoreMemory,
   saveMemory,
+  searchMemory,
+  type MemorySearchEntry,
 } from "./memory-api.js";
 import "./memory-panel.css";
 
@@ -28,6 +30,12 @@ export type MemoryLoad =
   | { kind: "loading" }
   | { kind: "error"; detail: string }
   | { kind: "ready"; memory: AgentMemory };
+
+export type MemorySearchState =
+  | { kind: "idle" }
+  | { kind: "searching" }
+  | { kind: "ready"; entries: MemorySearchEntry[] }
+  | { kind: "error"; detail: string };
 
 /** 保存那一行的状态。saved 也要占位：成功之后得有句话告诉用户快照留了 */
 type SaveState =
@@ -71,6 +79,9 @@ export function MemoryPanel({
   const [versions, setVersions] = useState<MemoryVersion[] | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchState, setSearchState] = useState<MemorySearchState>({ kind: "idle" });
+  const searchSeq = useRef(0);
 
   const loadEntries = useCallback(async (): Promise<void> => {
     setLoad({ kind: "loading" });
@@ -98,6 +109,27 @@ export function MemoryPanel({
     void loadEntries();
     void loadVersions();
   }, [loadEntries, loadVersions]);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed === "") {
+      searchSeq.current += 1;
+      setSearchState({ kind: "idle" });
+      return;
+    }
+    const seq = ++searchSeq.current;
+    setSearchState({ kind: "searching" });
+    const timer = setTimeout(() => {
+      void searchMemory(origin, token, agentId, trimmed.slice(0, 200))
+        .then((entries) => {
+          if (searchSeq.current === seq) setSearchState({ kind: "ready", entries });
+        })
+        .catch((error: unknown) => {
+          if (searchSeq.current === seq) setSearchState({ kind: "error", detail: errorText(error) });
+        });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [agentId, origin, searchQuery, token]);
 
   // 重试期间禁用按钮：连点会让两次 GET 抢着 setLoad，画出来的可能是先发那一次的结果
   const retryEntries = async (): Promise<void> => {
@@ -138,6 +170,9 @@ export function MemoryPanel({
       onSave={handleSave}
       onRestore={handleRestore}
       onDeleteEntry={handleDelete}
+      searchQuery={searchQuery}
+      searchState={searchState}
+      onSearchChange={setSearchQuery}
       onClose={onClose}
     />
   );
@@ -157,6 +192,9 @@ export function MemoryPanelView({
   onSave,
   onRestore,
   onDeleteEntry,
+  searchQuery = "",
+  searchState = { kind: "idle" },
+  onSearchChange,
   onClose,
 }: {
   agentName: string;
@@ -170,6 +208,9 @@ export function MemoryPanelView({
   onRestore: (stamp: string) => Promise<void>;
   /** 删掉一条命中密钥判据的记忆：宿主只标不删，这一步必须由用户点 */
   onDeleteEntry: (content: string) => Promise<void>;
+  searchQuery?: string;
+  searchState?: MemorySearchState;
+  onSearchChange?: (query: string) => void;
   onClose: () => void;
 }): React.JSX.Element {
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
@@ -298,7 +339,46 @@ export function MemoryPanelView({
                   没删掉：{deleteError}
                 </p>
               )}
-              {memory.entries.length === 0 ? (
+              <div className="memory-search">
+                <input
+                  type="search"
+                  className="settings__input"
+                  data-testid="memory-search"
+                  aria-label="搜索记忆"
+                  placeholder="搜索记忆…"
+                  value={searchQuery}
+                  onChange={(event) => onSearchChange?.(event.target.value)}
+                />
+              </div>
+              {searchQuery.trim() !== "" ? (
+                searchState.kind === "error" ? (
+                  <p className="settings__status settings__status--bad" role="alert" data-testid="memory-search-error">
+                    搜索失败：{searchState.detail}
+                  </p>
+                ) : searchState.kind === "ready" ? (
+                  searchState.entries.length === 0 ? (
+                    <EmptyState
+                      title="没找到"
+                      hint="换个关键词试试，或清空搜索框查看全部记忆。"
+                      testId="memory-search-empty"
+                    />
+                  ) : (
+                    <ul className="panel__list">
+                      {searchState.entries.map((entry, index) => (
+                        <MemoryEntryRow
+                          entry={entry}
+                          now={now}
+                          deleting={deleting === entry.content}
+                          onDelete={() => void remove(entry.content)}
+                          key={`search:${entry.createdAt}:${index}`}
+                        />
+                      ))}
+                    </ul>
+                  )
+                ) : (
+                  <p className="settings__hint" data-testid="memory-searching">正在搜索…</p>
+                )
+              ) : memory.entries.length === 0 ? (
                 <EmptyState
                   title="还没有记忆"
                   hint="让 Bot 记住点什么，比如「记住我用 Windows」；下次聊到相关的事它会自己带上。"

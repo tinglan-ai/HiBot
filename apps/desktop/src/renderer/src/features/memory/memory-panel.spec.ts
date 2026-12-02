@@ -211,3 +211,60 @@ describe("saveText", () => {
     expect(saveText({ kind: "idle" }, false)).toBe("");
   });
 });
+
+describe("MemoryPanelView 记忆搜索", () => {
+  const readyLoad: MemoryLoad = {
+    kind: "ready",
+    memory: memoryOf([entry("我用 Windows"), entry("喜欢深色模式")]),
+  };
+
+  it("有命中时只显示搜索命中的条目，清空后恢复完整列表", () => {
+    const hitHtml = renderToStaticMarkup(
+      createElement(MemoryPanelView, {
+        agentName: "小七",
+        load: readyLoad,
+        versions: null,
+        versionsError: null,
+        retrying: false,
+        onRetryEntries: noop,
+        onRetryVersions: noop,
+        onSave: async () => undefined,
+        onRestore: async () => undefined,
+        onDeleteEntry: async () => undefined,
+        searchQuery: "Windows",
+        searchState: { kind: "ready", entries: [{ ...entry("我用 Windows"), score: 0.9 }] },
+        onClose: noop,
+      }),
+    );
+    expect(hitHtml).toContain('data-testid="memory-search"');
+    expect(count(hitHtml, "memory-entry")).toBe(1);
+    expect(hitHtml).toContain("我用 Windows");
+    expect(hitHtml).not.toContain("喜欢深色模式");
+
+    const clearedHtml = render(readyLoad);
+    expect(count(clearedHtml, "memory-entry")).toBe(2);
+  });
+
+  it("无命中时显示「没找到」，不画成空白面板", () => {
+    const emptyHitHtml = renderToStaticMarkup(
+      createElement(MemoryPanelView, {
+        agentName: "小七",
+        load: readyLoad,
+        versions: null,
+        versionsError: null,
+        retrying: false,
+        onRetryEntries: noop,
+        onRetryVersions: noop,
+        onSave: async () => undefined,
+        onRestore: async () => undefined,
+        onDeleteEntry: async () => undefined,
+        searchQuery: "不存在的词",
+        searchState: { kind: "ready", entries: [] },
+        onClose: noop,
+      }),
+    );
+    expect(count(emptyHitHtml, "memory-search-empty")).toBe(1);
+    expect(emptyHitHtml).toContain("没找到");
+    expect(count(emptyHitHtml, "memory-entry")).toBe(0);
+  });
+});

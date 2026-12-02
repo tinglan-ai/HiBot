@@ -18,6 +18,7 @@ import type {
   ImageSettings,
   ImageStorage,
   ImportResult,
+  MemoryEntry,
   MessageDelegation,
   ModelSettings,
   ModelTestResult,
@@ -71,6 +72,13 @@ import { classifyProbe, PROBE_INTERVAL_MS, PROBE_TIMEOUT_MS, shouldProbe } from 
  * 宿主客户端。唯一职责：把 HTTP 命令与 SSE 流包成类型安全的方法。
  * 渲染器里没有其它 transport（RPC 契约 §1）。
  */
+export type MemorySearchEntry = MemoryEntry & { score: number };
+
+export interface SearchResponseWithTitles {
+  hits: SearchHit[];
+  sessions?: Array<{ sessionId: string; title: string; score: number }>;
+}
+
 export interface HibotClient {
   health(): Promise<HealthResponse>;
   /** 左栏的 Bot 列表。带 sessionId / lastActiveAt，切换时不用再问一次会话 */
@@ -118,6 +126,12 @@ export interface HibotClient {
   deleteSession(sessionId: string): Promise<boolean>;
   /** 在这个 Bot 的消息里搜一句话。跨会话，返回片段与所属会话 */
   searchMessages(query: string, agentId: string, limit?: number): Promise<SearchHit[]>;
+  searchWithScope(
+    query: string,
+    agentId: string,
+    options?: { limit?: number; scope?: "messages" | "titles" | "all" },
+  ): Promise<SearchResponseWithTitles>;
+  searchAgentMemory(agentId: string, query: string, limit?: number): Promise<MemorySearchEntry[]>;
   /** 导出为 Markdown 文本。不直接落盘：落哪由外壳弹保存框决定 */
   exportSession(sessionId: string): Promise<string>;
   /**
@@ -798,6 +812,20 @@ export function createClient(origin: string, token: string): HibotClient {
       const params = new URLSearchParams({ q: query, agentId, limit: String(limit) });
       const body = await json<{ hits: SearchHit[] }>(`/v1/search?${params.toString()}`);
       return body.hits;
+    },
+
+    async searchWithScope(query, agentId, options = {}) {
+      const params = new URLSearchParams({ q: query, agentId, limit: String(options.limit ?? 20) });
+      if (options.scope !== undefined) params.set("scope", options.scope);
+      return await json<SearchResponseWithTitles>(`/v1/search?${params.toString()}`);
+    },
+
+    async searchAgentMemory(agentId, query, limit = 20) {
+      const params = new URLSearchParams({ q: query, limit: String(limit) });
+      const body = await json<{ entries: MemorySearchEntry[] }>(
+        `/v1/agents/${encodeURIComponent(agentId)}/memory/search?${params.toString()}`,
+      );
+      return body.entries;
     },
 
     async exportSession(sessionId) {
