@@ -87,9 +87,9 @@ test("审批卡：理由是人话（不出现 delete_path），并写明由哪�
     const card = win.locator("[data-testid=approval-card]");
     await expect(card).toBeVisible({ timeout: 20_000 });
 
-    // 理由：指出要删哪一个 + 后果。模板化的人话，不是「delete_path 会删掉东西」这种黑话
+    // 理由：标题已写出「删除 · keep.txt」，正文只留后果与影响面，不重复同一句话
     const reason = card.locator(".approval__reason");
-    await expect(reason).toHaveText("要删除 keep.txt，无法撤销");
+    await expect(reason).toHaveText("会连内容一起删除，不可撤销");
     await expect(reason).not.toContainText("delete_path");
     // 同一张卡上的标题仍然用人话动词（这条由 protocol 的共享词表产出）
     await expect(card.locator(".approval__desc")).toHaveText("删除 · keep.txt");

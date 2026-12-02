@@ -361,6 +361,7 @@ export function SettingsPanel({
                 data-testid="settings-nav-search"
               />
             </div>
+            <div className="preferences__nav-list">
             {(() => {
               const q = navQuery.trim().toLowerCase();
               const filteredGroups = SETTINGS_GROUPS.map((group) => ({
@@ -398,6 +399,7 @@ export function SettingsPanel({
                 </div>
               ));
             })()}
+            </div>
           </nav>
           <div className="preferences__content" key={section}>
           {section === "providers" ? <section aria-labelledby="settings-provider-title">

@@ -97,8 +97,8 @@ test("delete_path 必然弹审批：拒绝后文件确实还在", async () => {
     await session.say("把 keep.txt 删掉");
     const card = session.win.locator("[data-testid=approval-card]");
     await expect(card).toBeVisible({ timeout: 20_000 });
-    // 理由说的是"删哪一个"，不是把 delete_path 这个内部名字丢给用户
-    await expect(card.locator(".approval__reason")).toContainText("要删除 keep.txt");
+    // 理由只留后果与影响面，不把 delete_path 这个内部名字丢给用户
+    await expect(card.locator(".approval__reason")).toContainText("不可撤销");
     await expect(card.locator(".approval__reason")).not.toContainText("delete_path");
 
     await card.locator("[data-testid=approval-deny]").click();

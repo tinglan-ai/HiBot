@@ -300,7 +300,7 @@
   padding: var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  background: var(--color-surface-2);
+  background: var(--color-surface);
   font-size: var(--text-xs);
   line-height: 18px;
   color: var(--color-text-tertiary);

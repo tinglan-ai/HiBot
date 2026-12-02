@@ -40,18 +40,29 @@
   width: 184px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 10px 8px 18px 10px;
-  overflow: auto;
-  scrollbar-width: thin;
-  scrollbar-gutter: stable;
+  padding: 0;
+  overflow: hidden;
   background: var(--color-surface-2);
   border-inline-end: 1px solid var(--color-border);
 }
 
+.preferences__nav-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 10px;
+  padding: 2px 6px 8px 10px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+}
+
 .preferences__nav button {
+  position: relative;
   flex: none;
-  padding: 6px 10px;
+  padding: 6px 10px 6px 14px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -78,11 +89,22 @@
   background: var(--color-raised);
   color: var(--color-text-primary);
   font-weight: 650;
-  box-shadow: inset 3px 0 var(--color-brand-solid);
+}
+
+.preferences__nav button[aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 4px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--color-brand-solid);
 }
 
 .preferences__search-wrap {
-  padding-bottom: 4px;
+  flex: 0 0 auto;
+  padding: 10px 10px 6px;
 }
 
 .preferences__search {
@@ -135,7 +157,8 @@
   min-width: 0;
   overflow: auto;
   align-content: start;
-  padding: 20px 24px 28px;
+  margin: 10px 10px 14px 0;
+  padding: 10px 18px 16px 24px;
   scroll-padding-bottom: 72px;
   scrollbar-width: thin;
   scrollbar-gutter: stable;

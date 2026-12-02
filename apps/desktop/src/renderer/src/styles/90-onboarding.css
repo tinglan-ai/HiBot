@@ -198,7 +198,9 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-gutter: stable;
-  padding: 20px 28px 24px;
+  padding: 20px 28px 28px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%);
 }
 
 /* 品牌行：渐变方块 + 字标。和顶栏 .brand 同源，用户一眼认出是同一个产品 */

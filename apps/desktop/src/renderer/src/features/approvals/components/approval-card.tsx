@@ -46,6 +46,15 @@ export function ApprovalGlyph(): React.JSX.Element {
  * 卡片和审批中心的待办行共用这个组件（testIdPrefix 只影响测试选择器，不影响逻辑）：
  * 待办里再复制一份按钮和文案，迟早会出现"会话里显示影响面、面板里不显示"的漂移。
  */
+/** 标题已写出「动作 · 对象」时，正文只保留后果与影响面，避免同一件事说两遍 */
+function conciseApprovalReason(reason: string, highRisk: boolean): string {
+  const match = /^要[^，,]+[，,]\s*(.+)$/.exec(reason.trim());
+  if (!match) return reason;
+  const tail = match[1] ?? "";
+  if (highRisk && tail === "无法撤销") return "会连内容一起删除，不可撤销";
+  return tail || reason;
+}
+
 export function ApprovalCard({
   approval,
   onDecide,
@@ -105,7 +114,7 @@ export function ApprovalCard({
         </div>
       ) : null}
       <div className="approval__desc">{approval.description}</div>
-      <div className="approval__reason">{approval.reason}</div>
+      <div className="approval__reason">{conciseApprovalReason(approval.reason, approval.highRisk)}</div>
       {expiringSoon ? (
         <div className="approval__expiring" role="status" data-testid={`${testIdPrefix}-expiring`}>
           今晚不处理它会失效（{formatGrantExpiry(approval.expiresAt, Date.now())}）

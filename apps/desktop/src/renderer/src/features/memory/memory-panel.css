@@ -34,7 +34,27 @@
 }
 
 .memory-search {
+  display: block;
+  width: 100%;
   margin-bottom: var(--space-3);
+}
+
+.memory-search .settings__input {
+  width: 100%;
+}
+
+.settings__panel--memory .dialog-shell__body,
+.settings__panel--memory section[aria-label="记忆条目"] {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings__panel--memory section[aria-label="记忆条目"] {
+  flex: 1 1 auto;
+}
+
+.settings__panel--memory .feedback--empty {
+  margin: auto 0;
 }
 
 /* ---------- 一条记忆 ---------- */
