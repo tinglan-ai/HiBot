@@ -97,7 +97,7 @@ export type AddParticipantInput = z.infer<typeof AddParticipantInput>;
 
 /** 审批决定。决定后宿主恢复挂起的工具调用（《10-架构/04》§4.4）。 */
 export const DecideApprovalInput = z.object({
-  /** once = 只批这一次；always = 批准并记住（按 grantScope）；deny = 拒绝 */
-  decision: z.enum(["once", "always", "deny"]),
+  /** once = 只批这一次；task = 仅当前 run；always = 按 grantScope 记住；deny = 拒绝 */
+  decision: z.enum(["once", "task", "always", "deny"]),
 });
 export type DecideApprovalInput = z.infer<typeof DecideApprovalInput>;

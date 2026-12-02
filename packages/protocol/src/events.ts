@@ -215,7 +215,7 @@ export const ApprovalResolved = z.object({
    * 它不是用户做出的一个决定，所以事件里必须带上原因：卡片会在收到这一帧后消失，
    * 而「复核未通过」这四个字本身说明不了是哪条规则变了。
    */
-  decision: z.enum(["once", "always", "deny", "revoked"]),
+  decision: z.enum(["once", "task", "always", "deny", "revoked"]),
   /** 复核没过的原因（只有 revoked 带），与库里 revoked_reason 同一句话 */
   reason: z.string().max(200).optional(),
 });

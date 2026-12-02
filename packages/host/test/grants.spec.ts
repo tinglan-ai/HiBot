@@ -99,7 +99,7 @@ describe("已记住的授权", () => {
       method: "DELETE",
       headers: auth,
     });
-    expect(((await revoked.json()) as { revoked: boolean }).revoked).toBe(true);
+    expect(((await revoked.json()) as { revoked: number }).revoked).toBe(1);
 
     const afterRevoke = await app.request("/v1/grants", { headers: auth });
     expect(((await afterRevoke.json()) as { grants: unknown[] }).grants).toHaveLength(0);
@@ -123,7 +123,7 @@ describe("已记住的授权", () => {
     const { app, db } = makeHost();
     const res = await app.request("/v1/grants/no-such-fingerprint", { method: "DELETE", headers: auth });
     expect(res.status).toBe(200);
-    expect(((await res.json()) as { revoked: boolean }).revoked).toBe(false);
+    expect(((await res.json()) as { revoked: number }).revoked).toBe(0);
     db.close();
   });
 });

@@ -42,6 +42,7 @@ export const ApprovalSummary = z.object({
     "suspended",
     "approved_once",
     "approved_always",
+    "approved_task",
     "denied",
     "expired",
     "revoked",

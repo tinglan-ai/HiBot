@@ -403,7 +403,7 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
       return false;
     }
     // pending/suspended 等用户决定；denied/expired 确定不执行，断点作废
-    if (approval.status !== "approved_once" && approval.status !== "approved_always") {
+    if (approval.status !== "approved_once" && approval.status !== "approved_task" && approval.status !== "approved_always") {
       if (approval.status !== "pending" && approval.status !== "suspended") journal.delete(row.id);
       return false;
     }

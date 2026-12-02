@@ -16,6 +16,7 @@ export type ApprovalStatus =
   | "suspended"
   | "approved_once"
   | "approved_always"
+  | "approved_task"
   | "denied"
   | "expired"
   | "revoked";
@@ -102,6 +103,8 @@ export interface GrantRow {
   fingerprint: string;
   toolName: string;
   grantScope: GrantScope;
+  scopeKind: "fingerprint" | "run";
+  scopeId: string;
   createdAt: number;
   expiresAt: number;
 }
@@ -110,6 +113,8 @@ interface RawGrant {
   fingerprint: string;
   tool_name: string;
   grant_scope: GrantScope;
+  scope_kind: "fingerprint" | "run";
+  scope_id: string;
   created_at: number;
   expires_at: number;
 }
@@ -118,6 +123,8 @@ const toGrant = (r: RawGrant): GrantRow => ({
   fingerprint: r.fingerprint,
   toolName: r.tool_name,
   grantScope: r.grant_scope,
+  scopeKind: r.scope_kind,
+  scopeId: r.scope_id,
   createdAt: r.created_at,
   expiresAt: r.expires_at,
 });
@@ -177,13 +184,13 @@ export function createApprovalsRepo(db: Db) {
      * revoked 不在这个集合里，这正是要的：复核改判之后这条审批不会再执行，
      * 再点一次批准只能是 409（路由层按终态判），不可能把「复核未通过」改回「已批准」。
      */
-    decide(id: string, decision: "once" | "always" | "deny"): ApprovalRow | undefined {
+    decide(id: string, decision: "once" | "always" | "task" | "deny"): ApprovalRow | undefined {
       const current = this.get(id);
       if (!current) return undefined;
       if (current.status !== "pending" && current.status !== "suspended") return current;
 
       const status: ApprovalStatus =
-        decision === "once" ? "approved_once" : decision === "always" ? "approved_always" : "denied";
+        decision === "once" ? "approved_once" : decision === "always" ? "approved_always" : decision === "task" ? "approved_task" : "denied";
       runStatement(
         db,
         "UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status IN ('pending', 'suspended')",
@@ -212,7 +219,7 @@ export function createApprovalsRepo(db: Db) {
         .prepare(
           `UPDATE approvals
               SET status = 'revoked', decided_at = COALESCE(decided_at, ?), revoked_at = ?, revoked_reason = ?
-            WHERE id = ? AND status IN ('pending', 'suspended', 'approved_once', 'approved_always')`,
+              WHERE id = ? AND status IN ('pending', 'suspended', 'approved_once', 'approved_task', 'approved_always')`,
         )
         .run(now, now, reason, id);
       return Number(result.changes ?? 0) > 0;
@@ -252,7 +259,7 @@ export function createApprovalsRepo(db: Db) {
       const expired = this.expireStale(now);
       runStatement(
         db,
-        "DELETE FROM turn_journal WHERE approval_id NOT IN (SELECT id FROM approvals WHERE status IN ('pending', 'suspended', 'approved_once', 'approved_always'))",
+        "DELETE FROM turn_journal WHERE approval_id NOT IN (SELECT id FROM approvals WHERE status IN ('pending', 'suspended', 'approved_once', 'approved_task', 'approved_always'))",
       );
       const suspended = Number(
         db
@@ -312,7 +319,7 @@ export function createApprovalsRepo(db: Db) {
     listStuckResumes(): ApprovalRow[] {
       return allRows<RawApproval>(
         db,
-        "SELECT * FROM approvals WHERE status IN ('approved_once', 'approved_always') AND resume_error IS NOT NULL ORDER BY created_at ASC",
+        "SELECT * FROM approvals WHERE status IN ('approved_once', 'approved_task', 'approved_always') AND resume_error IS NOT NULL ORDER BY created_at ASC",
       ).map(toRow);
     },
 
@@ -377,18 +384,18 @@ export function createApprovalsRepo(db: Db) {
 
 export function createGrantsRepo(db: Db) {
   return {
-    add(input: { fingerprint: string; toolName: string; grantScope: GrantScope; ttlMs: number }): void {
+    add(input: { fingerprint: string; toolName: string; grantScope: GrantScope; ttlMs: number; scopeKind?: "fingerprint" | "run"; scopeId?: string }): void {
       const now = Date.now();
       db.prepare(
-        `INSERT INTO grants (fingerprint, tool_name, grant_scope, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(fingerprint) DO UPDATE SET expires_at = excluded.expires_at, created_at = excluded.created_at`,
-      ).run(input.fingerprint, input.toolName, input.grantScope, now, now + input.ttlMs);
+        `INSERT INTO grants (fingerprint, tool_name, grant_scope, scope_kind, scope_id, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(fingerprint, scope_kind, scope_id) DO UPDATE SET expires_at = excluded.expires_at, created_at = excluded.created_at`,
+      ).run(input.fingerprint, input.toolName, input.grantScope, input.scopeKind ?? "fingerprint", input.scopeId ?? "", now, now + input.ttlMs);
     },
 
     /** 返回当前有效的指纹集合，供 decide() 直接判定。 */
-    activeFingerprints(now = Date.now()): string[] {
-      return allRows<{ fingerprint: string }>(db, "SELECT fingerprint FROM grants WHERE expires_at > ?", now).map(
+    activeFingerprints(runId?: string, now = Date.now()): string[] {
+      return allRows<{ fingerprint: string }>(db, "SELECT fingerprint FROM grants WHERE expires_at > ? AND (scope_kind = 'fingerprint' OR (scope_kind = 'run' AND scope_id = ?))", now, runId ?? "").map(
         (r) => r.fingerprint,
       );
     },
@@ -397,15 +404,19 @@ export function createGrantsRepo(db: Db) {
     list(now = Date.now()): GrantRow[] {
       return allRows<RawGrant>(
         db,
-        "SELECT * FROM grants WHERE expires_at > ? ORDER BY created_at DESC, rowid DESC",
+        "SELECT * FROM grants WHERE expires_at > ? AND scope_kind = 'fingerprint' ORDER BY created_at DESC, rowid DESC",
         now,
       ).map(toGrant);
     },
 
     /** 撤销。返回 false 表示本来就没有这条。 */
-    remove(fingerprint: string): boolean {
+    remove(fingerprint: string): number {
       const result = db.prepare("DELETE FROM grants WHERE fingerprint = ?").run(fingerprint);
-      return Number(result.changes ?? 0) > 0;
+      return Number(result.changes ?? 0);
+    },
+
+    removeRun(runId: string): number {
+      return Number(db.prepare("DELETE FROM grants WHERE scope_kind = 'run' AND scope_id = ?").run(runId).changes ?? 0);
     },
 
     purgeExpired(now = Date.now()): void {

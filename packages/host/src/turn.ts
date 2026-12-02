@@ -193,7 +193,7 @@ export interface RunTurnDeps {
 }
 
 /** 用户对一条审批能做的三种决定。 */
-export type ApprovalDecision = "once" | "always" | "deny";
+export type ApprovalDecision = "once" | "task" | "always" | "deny";
 
 /**
  * 同一 clientMessageId 重复提交。
@@ -606,11 +606,16 @@ export async function runAssistantTurn(
     })),
   ].filter((m) => m.content.length > 0);
 
-  const outcome = await driveTurn(deps, state);
+  let outcome: Awaited<ReturnType<typeof driveTurn>> | undefined;
+  try {
+    outcome = await driveTurn(deps, state);
+  } finally {
+    if (outcome?.suspended !== true) deps.grants.removeRun(runId);
+  }
   // 网关报错的回合"没说出口"：调用方（群聊编排、内联重试）要知道这件事，
   // 才能把 HTTP 报成失败、才能让用户点得动「重新生成」。错误本身已经通过
   // error 事件与红字告知用户，这里只是把结论传上去。
-  return { assistantMessageId: assistant.id, failed: outcome.failed };
+  return { assistantMessageId: assistant.id, failed: outcome?.failed ?? true };
 }
 
 export interface ResumeTurnInput {
@@ -760,7 +765,11 @@ export async function resumeTurn(
   }
 
   // 这一轮的调用都回灌完了，接着跑外层的模型循环（remaining_rounds 继续递减）
-  await driveTurn(deps, state);
+  try {
+    await driveTurn(deps, state);
+  } finally {
+    deps.grants.removeRun(runId);
+  }
   return { assistantMessageId: state.messageId };
 }
 
@@ -808,7 +817,7 @@ async function streamRoundWithRetry(deps: RunTurnDeps, state: TurnState): Promis
   return round;
 }
 
-async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed: boolean }> {
+async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed: boolean; suspended: boolean }> {
   while (state.remainingRounds > 0) {
     if (state.signal.aborted) break;
 
@@ -853,7 +862,7 @@ async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed:
           retryable: round.error.retryable,
         });
       }
-      return { failed: true };
+      return { failed: true, suspended: false };
     }
     if (round.calls.length === 0 || state.signal.aborted) break;
 
@@ -897,11 +906,11 @@ async function driveTurn(deps: RunTurnDeps, state: TurnState): Promise<{ failed:
         content: toolResultContent(call, outcome.content, deps.tier, state.requested),
       });
     }
-    if (suspended) return { failed: false };
+    if (suspended) return { failed: false, suspended: true };
   }
 
   finishTurn(deps, state);
-  return { failed: false };
+  return { failed: false, suspended: false };
 }
 
 /** 发一次模型请求，把流式事件写库并发出去；返回这一轮的正文与工具调用。 */
@@ -1235,6 +1244,7 @@ function writeCheckpoint(
 /** 库里的状态 → 这次调用该怎么走。pending/suspended/expired 都没有可执行的决定。 */
 export function readDecision(status: ApprovalStatus): ApprovalDecision | null {
   if (status === "approved_once") return "once";
+  if (status === "approved_task") return "task";
   if (status === "approved_always") return "always";
   if (status === "denied") return "deny";
   return null;
@@ -1469,7 +1479,7 @@ async function runOneTool(
       tier: deps.tier,
       workspaceRoot: deps.workspaceRoot,
       fingerprint: fp,
-      grants: grants.activeFingerprints(),
+    grants: grants.activeFingerprints(ctx.runId),
     });
   const decision = decideNow();
   auditFingerprint = fp;
@@ -1620,12 +1630,13 @@ async function runOneTool(
 
     // 复核通过才落授权，并且仍然在 approval.resolved 之前：
     // 界面收到事件会立刻重拉授权列表，晚一步就会显示"点了总是允许却没有"。
-    if (granted.decision === "always" && approval.grantScope) {
+    if ((granted.decision === "always" || granted.decision === "task") && approval.grantScope) {
       grants.add({
         fingerprint: fp,
         toolName: tool.name,
         grantScope: approval.grantScope,
         ttlMs: grantTtl(approval.grantScope),
+        ...(granted.decision === "task" ? { scopeKind: "run" as const, scopeId: ctx.runId } : {}),
       });
     }
     bus.emit({

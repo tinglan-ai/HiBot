@@ -3275,7 +3275,7 @@ export function buildApp(options: BuildAppOptions): Hono {
     const id = c.req.param("id");
     const parsed = DecideApprovalInput.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json(makeProblem("VALIDATION_FAILED", { detail: "决定只能是 once / always / deny。" }), 400);
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "决定只能是 once / task / always / deny。" }), 400);
     }
 
     const approval = approvals.get(id);

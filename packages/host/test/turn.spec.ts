@@ -89,6 +89,47 @@ describe("一次完整回合", () => {
     db.close();
   });
 
+  it("关闭上下文压缩后不折叠，并沿用网关上下文超限报错", async () => {
+    const provider: LlmProvider = {
+      id: "context-limit",
+      async *chat(): AsyncGenerator<LlmEvent, void, void> {
+        yield { type: "error", code: "400", message: "模型服务返回 400：maximum context length exceeded", retryable: false };
+        yield { type: "done", finishReason: "error" };
+      },
+    };
+    const { app, messages, usage, db, dataDir } = makeHost({ provider });
+    const sessionId = await createSession(app);
+    const disabled = await app.request("/v1/settings/context", {
+      method: "PUT",
+      headers: auth,
+      body: JSON.stringify({ compactionEnabled: false }),
+    });
+    expect(disabled.status).toBe(200);
+    for (let index = 0; index < 26; index += 1) {
+      const role = index % 2 === 0 ? "user" : "assistant";
+      const row = messages.append({ sessionId, role });
+      messages.appendPart({ messageId: row.message.id, kind: "text", content: `历史消息 ${index}` });
+      if (role === "assistant") messages.markCompleted(row.message.id);
+    }
+    for (let index = 0; index < 3; index += 1) {
+      usage.record({ sessionId, agentId: "default", providerId: provider.id, model: "mock-model", promptTokens: 60_000, completionTokens: 5 });
+    }
+    const before = messages.listBySession(sessionId).length;
+    const response = await app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "继续", clientMessageId: "compaction-disabled" }),
+    });
+    expect(response.status).toBe(500);
+    const problem = (await response.json()) as { detail: string };
+    expect(problem.detail).toContain("网关报错");
+    const after = messages.listBySession(sessionId);
+    expect(after.length).toBe(before + 2);
+    expect(after.flatMap((message) => message.parts).some((part) => part.kind === "compaction")).toBe(false);
+    void dataDir;
+    db.close();
+  });
+
   it("同一 clientMessageId 重发返回 409，不会悄悄再跑一轮", async () => {
     const { app, messages, db } = makeHost();
     const sessionId = await createSession(app);
