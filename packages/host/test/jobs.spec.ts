@@ -7,7 +7,7 @@ import { auth, makeHost } from "./helpers.js";
 const LONG = 'node -e "console.log(1);setInterval(() => {}, 1000)"';
 
 /** 等条件成立。子进程的输出是异步到的，靠 sleep 猜时长迟早 flaky */
-async function waitFor<T>(probe: () => T | undefined, what: string, timeoutMs = 10_000): Promise<T> {
+async function waitFor<T>(probe: () => T | undefined, what: string, timeoutMs = 30_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const value = probe();

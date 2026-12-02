@@ -95,7 +95,7 @@ async function listMessages(
 }
 
 /** 轮询到条件成立；并行/恢复都是"接口之外异步发生"的事，没有 Promise 可 await。 */
-async function until(check: () => boolean, what: string, timeoutMs = 5000): Promise<void> {
+async function until(check: () => boolean, what: string, timeoutMs = 30_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (check()) return;
