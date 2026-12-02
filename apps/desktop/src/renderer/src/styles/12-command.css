@@ -196,6 +196,15 @@
   font-size: var(--text-2xs);
 }
 
+.command__hint:last-child {
+  padding: 2px 7px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  line-height: 16px;
+}
+
 /* 键帽：和速查浮层同款，只是小一号：这里它是配角，动作名才是主信息 */
 .command__key {
   flex: 0 0 auto;

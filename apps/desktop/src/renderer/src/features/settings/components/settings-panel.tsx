@@ -74,9 +74,9 @@ const SETTINGS_GROUPS = [
   },
   {
     id: "system",
-    label: "高级",
+    label: "系统",
     items: [
-      ["system", "系统"],
+      ["system", "窗口与数据"],
       ["usage", "用量"],
       ["update", "更新"],
     ],

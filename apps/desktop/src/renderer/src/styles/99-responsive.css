@@ -114,6 +114,10 @@
     padding-left: 8px;
   }
 
+  :root:not([data-message-layout="flat"]) .msg--user .msg__body {
+    max-width: min(440px, 72%);
+  }
+
   .composer {
     width: calc(100% - 24px);
     margin-bottom: 12px;
