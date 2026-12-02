@@ -86,6 +86,7 @@ export type ChatAction =
    * 历史接口只返回已落库的消息，不返回"这条还在写"；切走再切回时只能由界面凭事件记录补这一笔。
    */
   | { type: "streaming"; messageId: string }
+  | { type: "part_updated"; partId: string; content: string }
   | { type: "error"; message: string }
   /** 连接恢复时清掉"连接已断开"这类已过时的报错；不碰消息与水位 */
   | { type: "clear_error" }
@@ -152,6 +153,16 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 
     case "approvals":
       return { ...state, approvals: action.approvals };
+
+    case "part_updated":
+      return {
+        ...state,
+        messages: state.messages.map((m) =>
+          m.parts.some((p) => p.id === action.partId)
+            ? { ...m, parts: m.parts.map((p) => (p.id === action.partId ? { ...p, content: action.content } : p)) }
+            : m,
+        ),
+      };
 
     case "event": {
       const e = action.event;

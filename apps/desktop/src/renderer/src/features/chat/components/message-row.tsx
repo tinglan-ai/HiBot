@@ -230,6 +230,7 @@ export function MessageRow({
   setSize,
   prev = null,
   client,
+  onCompactionUpdated,
 }: {
   message: MessageView;
   streaming: boolean;
@@ -238,6 +239,7 @@ export function MessageRow({
    * 静态渲染的用例与"没有宿主的壳"都走这条路。
    */
   client?: HibotClient;
+  onCompactionUpdated?: (partId: string, updatedContent: string) => void;
   /** 兜底名字：消息没记作者（旧数据/单聊）时用它 */
   botName: string;
   /** 群聊里这条消息的作者；单聊为 null */
@@ -355,7 +357,14 @@ export function MessageRow({
     if (part.kind === "compaction") {
       body.push(
         <Suspense key={part.id} fallback={<p className="msg__compaction-fallback">{part.content}</p>}>
-          <LazyCompactionPart content={part.content} />
+          <LazyCompactionPart
+            content={part.content}
+            sessionId={message.sessionId}
+            partId={part.id}
+            streaming={streaming}
+            {...(client === undefined ? {} : { client })}
+            {...(onCompactionUpdated === undefined ? {} : { onUpdated: onCompactionUpdated })}
+          />
         </Suspense>,
       );
       continue;

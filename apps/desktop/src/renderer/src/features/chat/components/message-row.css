@@ -351,6 +351,14 @@
 .msg__compaction-copy { padding: 2px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font: inherit; font-size: var(--text-2xs); cursor: pointer; }
 .msg__compaction-copy:hover { background: var(--color-hover); color: var(--color-text-primary); }
 .msg__compaction-copy:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
+.msg__compaction--superseded { opacity: 0.72; }
+.msg__compaction-badge { flex: 0 0 auto; padding: 1px 6px; border-radius: var(--radius-sm); background: var(--color-surface); border: 1px solid var(--color-border); color: var(--color-text-secondary); font-size: var(--text-2xs); line-height: 1.4; }
+.msg__compaction-badge--edited { color: var(--color-brand-solid); border-color: color-mix(in srgb, var(--color-brand-solid) 35%, var(--color-border)); }
+.msg__compaction-actions { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.msg__compaction-edit-box { display: grid; gap: 6px; margin-top: 8px; }
+.msg__compaction-editor { width: 100%; min-height: 96px; padding: 8px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text-primary); font: var(--text-xs)/1.6 var(--font-mono); resize: vertical; }
+.msg__compaction-editor:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
+.msg__compaction-error { margin: 0; color: var(--color-bad-fg); font-size: var(--text-2xs); }
 .msg__compaction-fallback { margin: 4px 0; color: var(--color-text-tertiary); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* 长回复折叠 */

@@ -8,6 +8,7 @@ import type {
   AvatarUploadInput,
   BudgetSettings,
   BudgetStatus,
+  CompactionPayload,
   CreateAgentInput,
   DomainEvent,
   GrantSummary,
@@ -303,6 +304,8 @@ export interface HibotClient {
   /** 上下文压缩开关；默认开启，关闭后回到模型上下文上限报错路径。 */
   getContextSettings(): Promise<ContextSettings>;
   setContextSettings(compactionEnabled: boolean): Promise<ContextSettings>;
+  /** 更新压缩摘要正文；仅替换 summary 并标记 edited=true，返回更新后的完整 CompactionPayload。 */
+  updateCompactionSummary(sessionId: string, partId: string, summary: string): Promise<CompactionPayload>;
   /** 保存后返回最新配置；apiKey 省略 = 沿用已存的密钥 */
   saveModelSettings(input: SaveModelSettingsInput): Promise<ModelSettings>;
   /** 用宿主里"已保存"的配置真打一次请求，结果拿人话回来 */
@@ -946,6 +949,12 @@ export function createClient(origin: string, token: string): HibotClient {
         body: JSON.stringify({ files }),
       });
     },
+
+    updateCompactionSummary: (sessionId, partId, summary) =>
+      json<CompactionPayload>(
+        `/v1/sessions/${encodeURIComponent(sessionId)}/parts/${encodeURIComponent(partId)}/compaction`,
+        { method: "PUT", body: JSON.stringify({ summary }) },
+      ),
 
   // ── 多网关 ────────────────────────────────────────────────
   // 列表里只有尾号，没有明文；密钥只在宿主进程里出现（《05》§3）

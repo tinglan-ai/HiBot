@@ -3096,6 +3096,7 @@ export function App(): React.JSX.Element {
                         prev={state.messages[virtual.range.start + index - 1] ?? null}
                         // 工具卡上的「撤销这一轮」要用它（B0 文件历史）
                         client={client}
+                        onCompactionUpdated={(partId, content) => dispatch({ type: "part_updated", partId, content })}
                       />
                     ))}
                     <li
