@@ -653,7 +653,7 @@ export function TasksPanel({
       <div
         ref={dialogRef}
         tabIndex={-1}
-        className="settings__panel settings__panel--jobs"
+        className="settings__panel settings__panel--jobs dialog-shell"
         role="dialog"
         aria-modal="true"
         aria-labelledby="tasks-title"
@@ -661,12 +661,16 @@ export function TasksPanel({
         onClick={(event) => event.stopPropagation()}
         onKeyDown={keepFocusInside}
       >
-        <h2 className="settings__title" id="tasks-title">
-          任务
-        </h2>
-        <p className="settings__intro">
-          超过 5 秒的命令会转到这里继续跑。进行中的可以看输出、随时停止；完成的会留在列表里，重启也还在。
-        </p>
+        <div className="dialog-shell__head">
+          <h2 className="settings__title" id="tasks-title">
+            任务
+          </h2>
+          <p className="settings__intro">
+            超过 5 秒的命令会转到这里继续跑。进行中的可以看输出、随时停止；完成的会留在列表里，重启也还在。
+          </p>
+          <button type="button" className="dialog-close" aria-label="关闭" onClick={onClose}>×</button>
+        </div>
+        <div className="dialog-shell__body">
 
         {/*
           四种状态分开（HIB-153）：拉取中 / 拉取失败 / 真的没有 / 有内容。
@@ -733,8 +737,7 @@ export function TasksPanel({
             </section>
           </>
         )}
-
-        <button type="button" className="dialog-close" aria-label="关闭" onClick={onClose}>×</button>
+        </div>
       </div>
     </div>
   );

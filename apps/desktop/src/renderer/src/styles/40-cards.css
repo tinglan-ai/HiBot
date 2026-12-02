@@ -397,12 +397,12 @@
 .approval--high {
   border-left-width: 3px;
   border-left-style: solid;
-  border-left-color: var(--color-bad-fg);
+  border-left-color: var(--color-border-strong);
 }
 
 .approval--high .approval__dot {
-  background: var(--color-bad-bg);
-  color: var(--color-bad-fg);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
 }
 
 /*
@@ -672,16 +672,29 @@
   box-shadow: var(--shadow-card);
 }
 
-/* 禁用态不是"消失"：保留可读文字，只换成无行动力的浅底。
-   opacity: .45 会把文字压到 2:1，用户会以为界面坏了（群聊「创建群聊」最常见）。 */
-.btn:disabled,
+/* 禁用态分档：主按钮保留品牌色痕迹（降饱和），次按钮保持中性描边，30% 缩略也能一眼分出主次 */
 .btn--ghost:disabled {
   background: var(--color-surface-2);
   border-color: var(--color-border);
   color: var(--color-text-tertiary);
   box-shadow: none;
-  opacity: 1;
-  cursor: default;
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.btn:not(.btn--ghost):not(.btn--text):not(.btn--danger-solid):disabled {
+  background: color-mix(in srgb, var(--color-brand-solid) 28%, var(--color-surface-2));
+  border-color: color-mix(in srgb, var(--color-brand-solid) 24%, transparent);
+  color: color-mix(in srgb, var(--color-brand-solid) 86%, var(--color-text-primary));
+  box-shadow: none;
+  opacity: 0.85;
+  cursor: not-allowed;
+}
+
+[data-theme="dark"] .btn:not(.btn--ghost):not(.btn--text):not(.btn--danger-solid):disabled {
+  background: color-mix(in srgb, var(--brand-500) 24%, var(--color-surface-2));
+  border-color: color-mix(in srgb, var(--brand-400) 28%, transparent);
+  color: color-mix(in srgb, var(--brand-400) 85%, #fff);
 }
 
 /*

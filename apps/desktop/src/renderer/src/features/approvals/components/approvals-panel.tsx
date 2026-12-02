@@ -218,7 +218,7 @@ export function ApprovalsPanel({
       <div
         ref={dialogRef}
         tabIndex={-1}
-        className="settings__panel settings__panel--approvals"
+        className="settings__panel settings__panel--approvals dialog-shell"
         role="dialog"
         aria-modal="true"
         aria-labelledby="approvals-title"
@@ -226,44 +226,42 @@ export function ApprovalsPanel({
         onClick={(event) => event.stopPropagation()}
         onKeyDown={keepFocusInside}
       >
-        <h2 className="settings__title" id="approvals-title">
-          待你处理
-        </h2>
-
-        {/*
-          用 aria-pressed 的切换按钮，不用 role="tab"：真 tab 模式要配方向键与 roving tabindex，
-          半套 ARIA 比不用更难用。两个按钮本来就是一次"看哪一份列表"的选择，读屏念成"按下/未按下"够了。
-        */}
+        <div className="dialog-shell__head">
+          <h2 className="settings__title" id="approvals-title">
+            待你处理
+          </h2>
+          <button type="button" className="dialog-close" aria-label="关闭" onClick={onClose}>×</button>
+          <div className="approvals-tabs" role="group" aria-label="审批列表">
+            <button
+              type="button"
+              aria-pressed={tab === "pending"}
+              className={`approvals-tab${tab === "pending" ? " approvals-tab--active" : ""}`}
+              onClick={() => setTab("pending")}
+              data-testid="approvals-tab-pending"
+            >
+              待处理
+              {/* 读失败时不画计数：0 与旧值都在说"这里的事比实际少" */}
+              {pendingCount === null ? null : <span className="approvals-tab__count">{pendingCount}</span>}
+            </button>
+            <button
+              type="button"
+              aria-pressed={tab === "history"}
+              className={`approvals-tab${tab === "history" ? " approvals-tab--active" : ""}`}
+              onClick={() => setTab("history")}
+              data-testid="approvals-tab-history"
+            >
+              已处理
+              {/* 还没拉到写省略号（写 0 会让人以为真的没有历史）；读失败整块不画 */}
+              {historyCount === null ? null : <span className="approvals-tab__count">{historyCount}</span>}
+            </button>
+          </div>
+        </div>
+        <div className="dialog-shell__body">
         {actionError ? (
           <div className="settings__status settings__status--bad" role="alert" data-testid="approvals-action-error">
             {actionError}
           </div>
         ) : null}
-
-        <div className="approvals-tabs" role="group" aria-label="审批列表">
-          <button
-            type="button"
-            aria-pressed={tab === "pending"}
-            className={`approvals-tab${tab === "pending" ? " approvals-tab--active" : ""}`}
-            onClick={() => setTab("pending")}
-            data-testid="approvals-tab-pending"
-          >
-            待处理
-            {/* 读失败时不画计数：0 与旧值都在说"这里的事比实际少" */}
-            {pendingCount === null ? null : <span className="approvals-tab__count">{pendingCount}</span>}
-          </button>
-          <button
-            type="button"
-            aria-pressed={tab === "history"}
-            className={`approvals-tab${tab === "history" ? " approvals-tab--active" : ""}`}
-            onClick={() => setTab("history")}
-            data-testid="approvals-tab-history"
-          >
-            已处理
-            {/* 还没拉到写省略号（写 0 会让人以为真的没有历史）；读失败整块不画 */}
-            {historyCount === null ? null : <span className="approvals-tab__count">{historyCount}</span>}
-          </button>
-        </div>
 
         {/*
           断线时"点了不会有反应"必须先说。
@@ -485,8 +483,7 @@ export function ApprovalsPanel({
             </ul>
           )}
         </section>
-
-        <button type="button" className="dialog-close" aria-label="关闭" onClick={onClose}>×</button>
+        </div>
       </div>
     </div>
   );

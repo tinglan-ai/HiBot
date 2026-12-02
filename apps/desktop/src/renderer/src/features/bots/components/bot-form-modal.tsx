@@ -370,7 +370,7 @@ export function BotFormModal({
       <form
         ref={dialogRef}
         tabIndex={-1}
-        className="settings__panel settings__panel--wide"
+        className="settings__panel settings__panel--wide dialog-shell"
         role="dialog"
         aria-modal="true"
         aria-labelledby="bot-title"
@@ -382,14 +382,17 @@ export function BotFormModal({
           void save();
         }}
       >
-        <h2 className="settings__title" id="bot-title">
-          {editing === null ? "新建 Bot" : "Bot 设置"}
-        </h2>
-        <p className="settings__intro">
-          {editing === null
-            ? "给它一个名字和一句人格。人格会拼进系统提示，决定它怎么说话、负责什么。"
-            : "改名、换头像、调档位，改完点保存。人格历史里能找回之前的设定。"}
-        </p>
+        <div className="dialog-shell__head">
+          <h2 className="settings__title" id="bot-title">
+            {editing === null ? "新建 Bot" : "Bot 设置"}
+          </h2>
+          <p className="settings__intro">
+            {editing === null
+              ? "给它一个名字和一句人格。人格会拼进系统提示，决定它怎么说话、负责什么。"
+              : "改名、换头像、调档位，改完点保存。人格历史里能找回之前的设定。"}
+          </p>
+        </div>
+        <div className="dialog-shell__body">
 
         {/*
           只有新建时给「从模板开始」：编辑时换人设等于把这位同事的经验清零，
@@ -708,19 +711,22 @@ export function BotFormModal({
           </div>
         ) : null}
 
-        <div className="settings__actions">
-          <button
-            type="button"
-            className="btn btn--ghost"
-            onClick={requestClose}
-            disabled={busy}
-            data-testid="bot-cancel"
-          >
-            取消
-          </button>
-          <button type="submit" className="btn" disabled={!check.ok || busy} data-testid="bot-save">
-            {busy ? `${submitLabel}中…` : submitLabel}
-          </button>
+        </div>
+        <div className="dialog-shell__foot">
+          <div className="settings__actions">
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={requestClose}
+              disabled={busy}
+              data-testid="bot-cancel"
+            >
+              取消
+            </button>
+            <button type="submit" className="btn" disabled={!check.ok || busy} data-testid="bot-save">
+              {busy ? `${submitLabel}中…` : submitLabel}
+            </button>
+          </div>
         </div>
       </form>
     </div>

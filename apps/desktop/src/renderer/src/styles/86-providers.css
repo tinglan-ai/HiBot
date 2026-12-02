@@ -41,9 +41,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 10px 10px var(--preferences-safe-bottom);
+  padding: 10px 8px 18px 10px;
   overflow: auto;
   scrollbar-width: thin;
+  scrollbar-gutter: stable;
   background: var(--color-surface-2);
   border-inline-end: 1px solid var(--color-border);
 }
@@ -134,8 +135,9 @@
   min-width: 0;
   overflow: auto;
   align-content: start;
-  padding: 20px 24px calc(var(--preferences-safe-bottom) + 12px);
+  padding: 20px 24px 28px;
   scroll-padding-bottom: 72px;
+  scrollbar-width: thin;
   scrollbar-gutter: stable;
 }
 

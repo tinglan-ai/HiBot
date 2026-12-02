@@ -143,6 +143,7 @@
 .accent-swatch {
   /* 28px：比视觉稿的 26 大一档，正好是"能点得准"和"不占两行"之间的那个数；
      flex: 0 0 auto 让它不被容器压缩（窄窗下 8 个色块宁可换行） */
+  position: relative;
   flex: 0 0 auto;
   width: 28px;
   height: 28px;
@@ -179,7 +180,20 @@
   box-shadow:
     0 0 0 2px var(--color-surface),
     0 0 0 4px var(--color-focus-ring),
+    0 0 12px color-mix(in srgb, var(--brand-500) 45%, transparent),
     inset 0 0 0 1px color-mix(in srgb, var(--n-1000) 14%, transparent);
+}
+
+.accent-swatch[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 12px;
+  height: 12px;
+  background: #fff;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5 6.5 11.5 12.5 4.5'/%3E%3C/svg%3E") center / 12px 12px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5 6.5 11.5 12.5 4.5'/%3E%3C/svg%3E") center / 12px 12px no-repeat;
 }
 
 .accent-swatch:focus-visible {

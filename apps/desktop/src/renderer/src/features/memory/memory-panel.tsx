@@ -60,6 +60,14 @@ const TABS: readonly { key: MemoryTab; label: string; testId: string }[] = [
  * 因为单测是 renderToStaticMarkup（没有 DOM，effect 不跑）——
  * 把取数挪进视图的 effect，就再也验不出"读失败不会画成空态"这条了。
  */
+/** 路径过长时做中间省略，保留头尾可读锚点（完整路径放 title 并用于复制） */
+function middleTruncatePath(fullPath: string, maxLen = 40): string {
+  if (fullPath.length <= maxLen) return fullPath;
+  const keepHead = 10;
+  const keepTail = maxLen - keepHead - 1;
+  return `${fullPath.slice(0, keepHead)}…${fullPath.slice(-keepTail)}`;
+}
+
 export function MemoryPanel({
   agentId,
   agentName,
@@ -282,7 +290,7 @@ export function MemoryPanelView({
       <div
         ref={dialogRef}
         tabIndex={-1}
-        className="settings__panel settings__panel--memory"
+        className="settings__panel settings__panel--memory dialog-shell"
         role="dialog"
         aria-modal="true"
         aria-labelledby="memory-title"
@@ -290,31 +298,37 @@ export function MemoryPanelView({
         onClick={(event) => event.stopPropagation()}
         onKeyDown={keepFocusInside}
       >
-        <h2 className="settings__title" id="memory-title">
-          记忆 · {agentName}
-        </h2>
-        <p className="settings__intro">
-          它长期记住的东西就是这份 Markdown 文件：你能直接读、直接改，改坏了还能回滚到上一版。
-        </p>
+        <div className="dialog-shell__head">
+          <h2 className="settings__title" id="memory-title">
+            记忆 · {agentName}
+          </h2>
+          <p className="settings__intro">
+            它长期记住的东西就是这份 Markdown 文件：你能直接读、直接改，改坏了还能回滚到上一版。
+          </p>
 
-        {/*
-          用 aria-pressed 的切换按钮，不用 role="tab"：真 tab 模式要配方向键与 roving tabindex，
-          半套 ARIA 比不用更难用（与审批中心同一套写法）。
-        */}
-        <div className="approvals-tabs" role="group" aria-label="记忆视图">
-          {TABS.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              aria-pressed={tab === item.key}
-              className={`approvals-tab${tab === item.key ? " approvals-tab--active" : ""}`}
-              onClick={() => setTab(item.key)}
-              data-testid={item.testId}
-            >
-              {item.label}
-            </button>
-          ))}
+          {/*
+            用 aria-pressed 的切换按钮，不用 role="tab"：真 tab 模式要配方向键与 roving tabindex，
+            半套 ARIA 比不用更难用（与审批中心同一套写法）。
+          */}
+          <div className="approvals-tabs" role="group" aria-label="记忆视图">
+            {TABS.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                aria-pressed={tab === item.key}
+                className={`approvals-tab${tab === item.key ? " approvals-tab--active" : ""}`}
+                onClick={() => setTab(item.key)}
+                data-testid={item.testId}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="dialog-close" aria-label="关闭" data-testid="memory-close" onClick={onClose}>
+            ×
+          </button>
         </div>
+        <div className="dialog-shell__body">
 
         {tab === "entries" ? (
           memory === null ? (
@@ -323,7 +337,7 @@ export function MemoryPanelView({
             <section aria-label="记忆条目">
               <div className="memory-path">
                 <code className="memory-path__value" data-testid="memory-path" title={memory.path}>
-                  {memory.path}
+                  {middleTruncatePath(memory.path)}
                 </code>
                 <button
                   type="button"
@@ -506,10 +520,7 @@ export function MemoryPanelView({
             )}
           </section>
         ) : null}
-
-        <button type="button" className="dialog-close" aria-label="关闭" data-testid="memory-close" onClick={onClose}>
-          ×
-        </button>
+        </div>
       </div>
     </div>
   );

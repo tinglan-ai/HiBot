@@ -325,6 +325,7 @@ export function OnboardingWizard({
         </header>
 
         {step === 1 ? (
+          <>
           <section className="onboarding__body" aria-labelledby="onboarding-title-1">
             <h1 className="onboarding__title" id="onboarding-title-1">
               接上你的模型
@@ -412,7 +413,8 @@ export function OnboardingWizard({
                 {status.text}
               </div>
             )}
-
+          </section>
+          <div className="onboarding__foot">
             <div className="onboarding__actions">
               <button type="button" className="btn btn--ghost" onClick={onSkip} data-testid="onboarding-skip">
                 跳过
@@ -420,8 +422,8 @@ export function OnboardingWizard({
               <button
                 type="button"
                 className="btn btn--ghost"
+                disabled={!canTest || busy}
                 onClick={() => void saveAndTest()}
-                disabled={busy || !canTest}
                 data-testid="onboarding-test"
               >
                 {busy ? "正在测试…" : "测试连接"}
@@ -440,26 +442,21 @@ export function OnboardingWizard({
                 下一步
               </button>
             </div>
-            {/*
-              "没配"与"没测通"的分界线（M2 四态）。
-
-              以前两种处境都只表现为「下一步」灰着：用户分不清是自己还没填，
-              还是填了但连不上——前者要去填，后者要改一处再测，动作完全不同。
-              所以这一行按处境换话，且明确说出"也可以先跳过"。
-            */}
             <p className="onboarding__hint onboarding__hint--foot" data-testid="onboarding-test-hint">
               {tested
                 ? "测通了。下一步去认识你的第一位同事。"
                 : status?.tone === "bad"
-                  ? "没测通：照上面那句提示改一下地址、模型名或密钥，再点一次测试。也可以先跳过，进主界面后在「设置」里接着配。"
+                  ? "没测通：照上面那句提示改一下地址、模型名或密钥，再点一次测试。也可先「跳过」，稍后在设置里配。"
                   : canTest
-                    ? "测通之后才能继续——省得你进去之后才发现聊不了。"
-                    : "还没配：网关地址、模型名、API Key 三样填齐之后，「测试连接」才会亮。"}
+                    ? "点「测试连接」验证通过后即可点「下一步」；也可先「跳过」，稍后在设置里配。"
+                    : "填齐网关地址、模型名和 API Key 后点「测试连接」，测通即可点「下一步」；也可先「跳过」。"}
             </p>
-          </section>
+          </div>
+          </>
         ) : null}
 
         {step === 2 ? (
+          <>
           <section className="onboarding__body" aria-labelledby="onboarding-title-2">
             <h1 className="onboarding__title" id="onboarding-title-2">
               认识你的第一位同事
@@ -605,7 +602,8 @@ export function OnboardingWizard({
                 {status.text}
               </div>
             )}
-
+          </section>
+          <div className="onboarding__foot">
             <div className="onboarding__actions">
               <button
                 type="button"
@@ -630,10 +628,12 @@ export function OnboardingWizard({
                 {busy ? "创建中…" : "下一步"}
               </button>
             </div>
-          </section>
+          </div>
+          </>
         ) : null}
 
         {step === 3 ? (
+          <>
           <section className="onboarding__body" aria-labelledby="onboarding-title-3">
             <h1 className="onboarding__title" id="onboarding-title-3">
               试一句话
@@ -661,7 +661,8 @@ export function OnboardingWizard({
                 retryTestId="onboarding-send-retry"
               />
             )}
-
+          </section>
+          <div className="onboarding__foot">
             <div className="onboarding__actions">
               <button
                 type="button"
@@ -681,7 +682,8 @@ export function OnboardingWizard({
                 进主界面
               </button>
             </div>
-          </section>
+          </div>
+          </>
         ) : null}
       </div>
     </div>
