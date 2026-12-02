@@ -1,5 +1,7 @@
 import { Hono } from "hono";
 import { API_PREFIX, TaskSteps, makeProblem } from "@hibot/protocol";
+import { planArtifactPrune } from "@hibot/store";
+import type { Logger } from "../logger.js";
 import type { TasksRepo } from "../ports.js";
 
 /**
@@ -16,11 +18,46 @@ const TASK_NOT_FOUND_DETAIL = "找不到这个任务。它可能已经被删除�
 
 export interface TaskStepsRouteDeps {
   tasks: TasksRepo;
+  logger: Pick<Logger, "warn" | "info">;
+}
+
+export function pruneTaskArtifacts({ tasks, logger }: TaskStepsRouteDeps, now = Date.now()) {
+  const counts = { scanned: 0, marked: 0, skipped: 0 };
+  try {
+    const rows = tasks.listExpiredArtifacts(now);
+    counts.scanned = rows.length;
+    const { markIds } = planArtifactPrune(rows, { now, taskStatus: (id) => tasks.get(id)?.status });
+    for (const id of markIds) {
+      try {
+        if (tasks.markArtifactDeleted(id, now)) counts.marked += 1;
+      } catch (error) {
+        logger.warn("标记过期产物失败", { id, detail: String(error) });
+      }
+    }
+  } catch (error) {
+    logger.warn("扫描过期产物失败", { detail: String(error) });
+  }
+  counts.skipped = counts.scanned - counts.marked;
+  logger.info("任务产物过期扫描", counts);
+  return counts;
 }
 
 export function createTaskStepsRoutes(deps: TaskStepsRouteDeps): Hono {
   const { tasks } = deps;
   const routes = new Hono();
+
+  routes.post(`${API_PREFIX}/tasks/artifacts/prune`, (c) => c.json(pruneTaskArtifacts(deps)));
+
+  routes.put(`${API_PREFIX}/tasks/:id/artifacts/:artifactId/retain`, (c) => {
+    const taskId = c.req.param("id");
+    const artifactId = c.req.param("artifactId");
+    const artifact = tasks.listSteps(taskId).artifacts.find((row) => row.id === artifactId);
+    if (!artifact) return c.json(makeProblem("NOT_FOUND", { detail: "找不到这个任务产物。" }), 404);
+    if (!tasks.retainArtifact(taskId, artifactId)) {
+      return c.json(makeProblem("CONFLICT", { detail: "该产物已过期，请刷新任务详情。" }), 409);
+    }
+    return c.json({ retained: true });
+  });
 
   routes.get(`${API_PREFIX}/tasks/:id/steps`, (c) => {
     const id = c.req.param("id");

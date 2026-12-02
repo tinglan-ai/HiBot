@@ -39,6 +39,7 @@ import { planStuckToolRepairs, type StuckToolPart } from "./crash-safety.js";
 import { createEventBus } from "./events.js";
 import { createSummaryMockProvider } from "./group-summary.js";
 import { createLogger, type Logger } from "./logger.js";
+import { pruneTaskArtifacts } from "./routes/task-steps.js";
 import { createModelCatalog } from "./model-catalog.js";
 import { createImageProvider } from "./image-provider.js";
 import { createModelRuntime } from "./model-runtime.js";
@@ -435,6 +436,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
    * 关库时如果它还在跑，sync 会抛、被吞掉，logger 已关则 warn 是空操作。
    */
   void warmUpSearchIndex({ messages, logger });
+  const artifactPrune = setImmediate(() => pruneTaskArtifacts({ tasks, logger }));
 
   return {
     origin: `http://127.0.0.1:${port}`,
@@ -443,6 +445,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
     dbPath,
     logger,
     async close() {
+      clearImmediate(artifactPrune);
       logger.info("宿主正在关闭");
       // 先停定时器：库马上要关，到点触发的规则只会在日志里刷一串写入失败
       ruleScheduler?.stop();

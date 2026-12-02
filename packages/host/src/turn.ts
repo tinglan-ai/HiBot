@@ -525,18 +525,29 @@ export async function runAssistantTurn(
             ...result.payload,
             ...buildOriginalPayload(result.folded, { isSecret: (text) => scanText(text) !== null }),
           };
-          const summaryPart = messages.replaceCompaction({
+          const replacement = messages.replaceCompaction({
             sessionId: input.sessionId,
             messageId: assistant.id,
             payload,
             expected: activeCompaction,
           });
-          if (summaryPart === null) {
+          if (replacement === null) {
             compactionNotice = messages.latestActiveCompaction(input.sessionId, input.historyUpToSeq)?.payload;
             history = rawHistory.filter((message) => message.seq > (compactionNotice?.coversToSeq ?? 0));
           } else {
+            const { part: summaryPart, superseded } = replacement;
             compactionNotice = payload;
             history = result.recent;
+            for (const oldPart of superseded) {
+              bus.emit({
+                type: "message.part.updated",
+                sessionId: input.sessionId,
+                messageId: oldPart.messageId,
+                partId: oldPart.id,
+                kind: oldPart.kind,
+                content: oldPart.content,
+              });
+            }
             bus.emit({
               type: "message.part.delta",
               sessionId: input.sessionId,

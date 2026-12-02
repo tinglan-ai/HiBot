@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 
 export { openDb, schemaVersion, type Db } from "./db.js";
 export { migrate, type MigrationResult } from "./migrate.js";
+export { planArtifactPrune } from "./artifact-prune.js";
 export {
   createApprovalsRepo,
   createGrantsRepo,

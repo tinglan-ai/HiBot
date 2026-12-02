@@ -38,7 +38,8 @@ describe("授权作用域", () => {
           ('fp-expired', 'write_file', 'path', 100, 200)`);
 
         const migration = "0033_grant_scope.sql";
-        expect(migrate(db, migrations)).toEqual({ from: 32, to: 33, applied: [migration] });
+        copyFileSync(join(migrations, migration), join(dir, migration));
+        expect(migrate(db, dir)).toEqual({ from: 32, to: 33, applied: [migration] });
         expect(db.prepare("SELECT name FROM pragma_index_list('grants') WHERE name = 'idx_grants_expiry'").get())
           .toEqual({ name: "idx_grants_expiry" });
 

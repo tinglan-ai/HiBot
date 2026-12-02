@@ -132,6 +132,9 @@ export const TaskArtifact = z.object({
   bytes: z.number().int(),
   createdAt: z.number().int(),
   messageId: z.string().nullable(),
+  expiresAt: z.number().int().nullable(),
+  retained: z.boolean(),
+  deletedAt: z.number().int().nullable(),
 });
 export type TaskArtifact = z.infer<typeof TaskArtifact>;
 

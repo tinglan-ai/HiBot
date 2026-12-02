@@ -243,7 +243,7 @@ export function createMessagesRepo(db: Db) {
       messageId: string;
       payload: CompactionPayload;
       expected: { id: string; content: string } | null;
-    }): PartRow | null {
+    }): { part: PartRow; superseded: PartRow[] } | null {
       db.exec("BEGIN IMMEDIATE");
       try {
         const current = latestActiveCompaction(input.sessionId);
@@ -257,18 +257,19 @@ export function createMessagesRepo(db: Db) {
           db.exec("ROLLBACK");
           return null;
         }
-        runStatement(
+        const superseded = allRows<RawPart>(
           db,
           `UPDATE message_parts SET content = json_set(content, '$.superseded', json('true'))
             WHERE kind = 'compaction' AND message_id IN (SELECT id FROM messages WHERE session_id = ?)
               AND CASE WHEN json_valid(content) THEN
                 json_type(content) = 'object' AND json_type(content, '$.superseded') IS NOT 'true'
-              ELSE 0 END`,
+              ELSE 0 END
+            RETURNING *`,
           input.sessionId,
         );
         const part = this.appendPart({ messageId: input.messageId, kind: "compaction", content: JSON.stringify(input.payload) });
         db.exec("COMMIT");
-        return part;
+        return { part, superseded: superseded.map(toPart) };
       } catch (error) {
         db.exec("ROLLBACK");
         throw error;

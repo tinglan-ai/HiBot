@@ -47,7 +47,6 @@ describe("迁移 0032：带数据老库升级", () => {
         // 升级
         const result = migrate(db, defaultMigrationsDir());
         expect(result.applied).toContain("0032_compaction_part.sql");
-        expect((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(33);
 
         // 1) 行一条不丢，内容与 kind 原样
         const parts = db

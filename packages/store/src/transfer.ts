@@ -6,6 +6,7 @@ import type {
   ExportTaskRun,
   ExportTaskStep,
 } from "@hibot/protocol";
+import { DAY_MS, DEFAULT_ARTIFACT_RETENTION_DAYS } from "./artifact-prune.js";
 import { allRows, type Db } from "./db.js";
 import { newId } from "./ids.js";
 
@@ -473,8 +474,8 @@ export function createTransferRepo(db: Db) {
            VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
         );
         const insertTaskArtifact = db.prepare(
-          `INSERT INTO task_artifacts (id, task_id, path, bytes, created_at, message_id)
-           VALUES (?, ?, ?, ?, ?, NULL)`,
+          `INSERT INTO task_artifacts (id, task_id, path, bytes, created_at, message_id, expires_at)
+           VALUES (?, ?, ?, ?, ?, NULL, ?)`,
         );
         let skippedTaskRuns = 0;
         let skippedTaskSteps = 0;
@@ -521,7 +522,10 @@ export function createTransferRepo(db: Db) {
             imported.taskSteps += 1;
           }
           for (const artifact of task.artifacts ?? []) {
-            insertTaskArtifact.run(newId(), taskId, artifact.path, artifact.bytes, artifact.createdAt);
+            insertTaskArtifact.run(
+              newId(), taskId, artifact.path, artifact.bytes, artifact.createdAt,
+              artifact.createdAt + DEFAULT_ARTIFACT_RETENTION_DAYS * DAY_MS,
+            );
             imported.taskArtifacts += 1;
           }
         }

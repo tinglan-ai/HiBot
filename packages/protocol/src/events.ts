@@ -68,6 +68,17 @@ export const MessagePartCompleted = z.object({
   kind: partKind,
 });
 
+/** 已落库片段的全量替换，客户端无需重拉会话。 */
+export const MessagePartUpdated = z.object({
+  ...envelope,
+  type: z.literal("message.part.updated"),
+  sessionId: z.string(),
+  messageId: z.string(),
+  partId: z.string(),
+  kind: partKind,
+  content: z.string(),
+});
+
 export const MessageCompleted = z.object({
   ...envelope,
   type: z.literal("message.completed"),
@@ -224,6 +235,7 @@ export const DomainEvent = z.discriminatedUnion("type", [
   MessageCreated,
   MessagePartDelta,
   MessagePartCompleted,
+  MessagePartUpdated,
   MessageCompleted,
   ToolCallStarted,
   ToolCallFinished,

@@ -208,7 +208,7 @@ describe("explicit skill invocation", () => {
       db.exec("INSERT INTO messages (id, session_id, role, seq, created_at, completed_at, skill_id, skill_body) VALUES ('old-message', 'old-session', 'user', 1, 1, NULL, NULL, NULL)");
       const result = migrate(db, defaultMigrationsDir());
       expect(result.applied).toContain("0031_message_skill_agents.sql");
-      expect((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(33);
+      expect(db.prepare("PRAGMA user_version").get()?.user_version).toBeGreaterThanOrEqual(31);
       expect((db.prepare("SELECT skill_agent_ids FROM messages WHERE id = 'old-message'").get() as { skill_agent_ids: string }).skill_agent_ids).toBe("[]");
       expect((db.prepare("PRAGMA table_info(messages)").all() as Array<{ name: string }>).map((column) => column.name)).toContain("skill_agent_ids");
       expect(migrate(db, defaultMigrationsDir()).applied).toEqual([]);

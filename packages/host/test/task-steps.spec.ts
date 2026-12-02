@@ -1,11 +1,64 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { TaskSteps } from "@hibot/protocol";
+import { pruneTaskArtifacts } from "../src/routes/task-steps.js";
 import { auth, createSession, makeHost, scriptedProvider, textEvents, toolCallEvents } from "./helpers.js";
 
 const ProblemBody = z.object({ code: z.string() });
+
+it("保留接口持久化标记，手动清理只标记过期记录", async () => {
+  const { app, db, tasks, workspaceRoot } = makeHost();
+  try {
+    const sessionId = await createSession(app);
+    const task = tasks.insert({ sessionId, agentId: null, jobId: "artifact-http", command: "test" });
+    tasks.finishByJobId(task.jobId, "done", { exitCode: 0, outputBytes: 0 });
+    const path = join(workspaceRoot, "artifact.txt");
+    writeFileSync(path, "仍在磁盘");
+    tasks.addArtifact({ taskId: task.id, path, bytes: 1, createdAt: 0, messageId: null });
+    tasks.addArtifact({ taskId: task.id, path: join(workspaceRoot, "keep.txt"), bytes: 1, messageId: null });
+    const keep = tasks.listSteps(task.id).artifacts.find((row) => row.path.endsWith("keep.txt"))!;
+    const saved = await app.request(`/v1/tasks/${task.id}/artifacts/${keep.id}/retain`, { method: "PUT", headers: auth });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ retained: true });
+    const prune = () => app.request("/v1/tasks/artifacts/prune", { method: "POST", headers: auth });
+    expect(await (await prune()).json()).toEqual({ scanned: 1, marked: 1, skipped: 0 });
+    expect(await (await prune()).json()).toEqual({ scanned: 0, marked: 0, skipped: 0 });
+    const detail = TaskSteps.parse(await (await app.request(`/v1/tasks/${task.id}/steps`, { headers: auth })).json());
+    expect(detail.artifacts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path, expiresAt: expect.any(Number), deletedAt: expect.any(Number) }),
+      expect.objectContaining({ id: keep.id, retained: true, deletedAt: null }),
+    ]));
+    expect(readFileSync(path, "utf8")).toBe("仍在磁盘");
+  } finally {
+    db.close();
+  }
+});
+
+it("单行写入失败时继续标记其余产物，扫描失败时记警告", async () => {
+  const { app, db, tasks } = makeHost();
+  try {
+    const sessionId = await createSession(app);
+    const task = tasks.insert({ sessionId, agentId: null, jobId: "artifact-error", command: "test" });
+    tasks.finishByJobId(task.jobId, "done", { exitCode: 0, outputBytes: 0 });
+    for (const path of ["first.txt", "second.txt"]) {
+      tasks.addArtifact({ taskId: task.id, path, bytes: 1, createdAt: 0, messageId: null });
+    }
+    const warnings: string[] = [];
+    const logger = { info() {}, warn(message: string) { warnings.push(message); } };
+    let attempts = 0;
+    expect(pruneTaskArtifacts({ logger, tasks: { ...tasks, markArtifactDeleted(id, now) {
+      if (++attempts === 1) throw new Error("fixture");
+      return tasks.markArtifactDeleted(id, now);
+    } } })).toEqual({ scanned: 2, marked: 1, skipped: 1 });
+    expect(pruneTaskArtifacts({ logger, tasks: { ...tasks, listExpiredArtifacts() { throw new Error("fixture"); } } }))
+      .toEqual({ scanned: 0, marked: 0, skipped: 0 });
+    expect(warnings).toEqual(["标记过期产物失败", "扫描过期产物失败"]);
+  } finally {
+    db.close();
+  }
+});
 
 /**
  * 5 秒后才转后台的命令。

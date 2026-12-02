@@ -1,3 +1,4 @@
+import { DAY_MS, DEFAULT_ARTIFACT_RETENTION_DAYS } from "./artifact-prune.js";
 import { allRows, getRow, type Db } from "./db.js";
 import { newId } from "./ids.js";
 
@@ -58,6 +59,9 @@ export interface TaskArtifactRow {
   bytes: number;
   createdAt: number;
   messageId: string | null;
+  expiresAt: number | null;
+  retained: boolean;
+  deletedAt: number | null;
 }
 
 interface RawTaskStep {
@@ -81,6 +85,9 @@ interface RawTaskArtifact {
   bytes: number;
   created_at: number;
   message_id: string | null;
+  expires_at: number | null;
+  retained: number;
+  deleted_at: number | null;
 }
 
 const toStepRow = (r: RawTaskStep): TaskStepRow => ({
@@ -104,7 +111,16 @@ const toArtifactRow = (r: RawTaskArtifact): TaskArtifactRow => ({
   bytes: r.bytes,
   createdAt: r.created_at,
   messageId: r.message_id ?? null,
+  expiresAt: r.expires_at,
+  retained: r.retained === 1,
+  deletedAt: r.deleted_at,
 });
+
+// Share the eligibility check so a candidate retained after the scan is protected at write time.
+const expiredArtifact = `retained = 0 AND deleted_at IS NULL
+  AND COALESCE(expires_at, created_at + ?) <= ?
+  AND EXISTS (SELECT 1 FROM task_runs
+    WHERE id = task_artifacts.task_id AND status IN ('done', 'failed', 'killed'))`;
 
 export function createTaskStepsRepo(db: Db) {
   return {
@@ -171,18 +187,43 @@ export function createTaskStepsRepo(db: Db) {
      * 不是"写过几次文件"——后者在步骤里已经有两条记录了。
      */
     addArtifact(input: TaskArtifactInput): void {
+      const createdAt = input.createdAt ?? Date.now();
       db.prepare(
-        `INSERT INTO task_artifacts (id, task_id, path, bytes, created_at, message_id)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO task_artifacts (id, task_id, path, bytes, created_at, message_id, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (task_id, path) DO UPDATE SET bytes = excluded.bytes`,
       ).run(
         newId(),
         input.taskId,
         input.path,
         input.bytes,
-        input.createdAt ?? Date.now(),
+        createdAt,
         input.messageId,
+        createdAt + DEFAULT_ARTIFACT_RETENTION_DAYS * DAY_MS,
       );
+    },
+
+    listExpiredArtifacts(now: number, retentionDays = DEFAULT_ARTIFACT_RETENTION_DAYS): TaskArtifactRow[] {
+      return allRows<RawTaskArtifact>(
+        db,
+        `SELECT * FROM task_artifacts WHERE ${expiredArtifact} ORDER BY created_at, id`,
+        retentionDays * DAY_MS,
+        now,
+      ).map(toArtifactRow);
+    },
+
+    markArtifactDeleted(id: string, now: number, retentionDays = DEFAULT_ARTIFACT_RETENTION_DAYS): boolean {
+      const { changes } = db.prepare(
+        `UPDATE task_artifacts SET deleted_at = ? WHERE id = ? AND ${expiredArtifact}`,
+      ).run(now, id, retentionDays * DAY_MS, now);
+      return Number(changes) > 0;
+    },
+
+    retainArtifact(taskId: string, id: string): boolean {
+      const { changes } = db.prepare(
+        "UPDATE task_artifacts SET retained = 1 WHERE task_id = ? AND id = ? AND deleted_at IS NULL",
+      ).run(taskId, id);
+      return Number(changes) > 0;
     },
 
     /**

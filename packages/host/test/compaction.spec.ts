@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MessagePartUpdated } from "@hibot/protocol";
 import type { ChatRequest, LlmEvent, LlmProvider } from "@hibot/llm";
 import type { ModelRuntime } from "../src/model-runtime.js";
 import { buildOriginalPayload, compactContext, compactionPrompt, estimatePromptTokens, planCompaction } from "../src/compaction.js";
@@ -226,15 +227,22 @@ describe("会话摘要的编辑与投喂", () => {
     } finally { host.db.close(); }
   });
 
-  it("保存摘要和编辑时间并原样保留其余字段", async () => {
+  it("保存摘要后发送全量更新事件，并原样保留其余字段", async () => {
     const host = await fixture();
+    const events: string[] = [];
+    const unsubscribe = host.bus.subscribe({ write: (event) => events.push(event), close: () => {} });
     try {
       const response = await host.edit("  修正内容  ");
       expect(response.status).toBe(200);
       const payload: unknown = await response.json();
       expect(payload).toEqual({ ...originalPayload, summary: "  修正内容  ", edited: true, editedAt: expect.any(Number) });
       expect(host.messages.latestActiveCompaction(host.sessionId)?.payload).toEqual(payload);
-    } finally { host.db.close(); }
+      const updated = compactionUpdates(events);
+      expect(updated).toEqual([expect.objectContaining({
+        sessionId: host.sessionId, messageId: host.part.messageId, partId: host.part.id, kind: "compaction",
+      })]);
+      expect(JSON.parse(updated[0]?.content ?? "null")).toEqual(payload);
+    } finally { unsubscribe(); host.db.close(); }
   });
 
   it("未触发压缩也向模型投喂用户编辑的摘要，跳过覆盖原文", async () => {
@@ -252,7 +260,7 @@ describe("会话摘要的编辑与投喂", () => {
     } finally { host.db.close(); }
   });
 
-  it("再次压缩只发布新摘要，旧摘要保留并标为已合并", async () => {
+  it("再次压缩发布新摘要，并实时更新已并入的旧摘要", async () => {
     const requests: ChatRequest[] = [];
     const provider: LlmProvider = { id: "record", async *chat(request) {
       requests.push(request);
@@ -261,6 +269,8 @@ describe("会话摘要的编辑与投喂", () => {
     } };
     const host = await fixture(provider);
     const { sessionId, messages } = host;
+    const events: string[] = [];
+    const unsubscribe = host.bus.subscribe({ write: (event) => events.push(event), close: () => {} });
     try {
       for (let index = 0; index < 26; index += 1) {
         const row = messages.append({ sessionId, role: index % 2 === 0 ? "user" : "assistant" }).message;
@@ -270,19 +280,27 @@ describe("会话摘要的编辑与投喂", () => {
       for (let index = 0; index < 3; index += 1) {
         host.usage.record({ sessionId, agentId: "default", providerId: provider.id, model: "mock-model", promptTokens: 60_000, completionTokens: 5 });
       }
-      const events: string[] = [];
-      host.bus.subscribe({ write: (event) => events.push(event), close: () => {} });
       expect((await host.send("merge-context")).status).toBe(200);
       expect(requests).toHaveLength(2);
       const merged = messages.latestActiveCompaction(sessionId);
       expect(merged?.payload).toMatchObject({ summary: "合并后的历史事实", level: 2, coversFromSeq: 1 });
       expect(merged?.payload.superseded).toBeUndefined();
-      expect(messages.getPartBySession(sessionId, host.part.id)?.content).toContain('"superseded":true');
+      const stored = messages.getPartBySession(sessionId, host.part.id);
+      expect(JSON.parse(stored?.content ?? "null")).toEqual({ ...originalPayload, superseded: true });
+      expect(compactionUpdates(events)).toEqual([expect.objectContaining({
+        sessionId, messageId: host.part.messageId, partId: host.part.id, kind: "compaction", content: stored?.content,
+      })]);
       const deltas = events.filter((event) => event.includes("event: message.part.delta") && event.includes('"kind":"compaction"'));
       expect(deltas).toHaveLength(1);
       expect(deltas[0]).toContain(merged?.id);
       expect(JSON.stringify(requests[0]?.messages)).not.toContain("已覆盖的原文");
       expect(JSON.stringify(requests[1]?.messages)).not.toContain(originalPayload.summary);
-    } finally { host.db.close(); }
+    } finally { unsubscribe(); host.db.close(); }
   });
 });
+
+function compactionUpdates(events: string[]) {
+  return events
+    .filter((event) => event.includes("event: message.part.updated\n"))
+    .map((event) => MessagePartUpdated.parse(JSON.parse(/^data: (.*)$/mu.exec(event)?.[1] ?? "null")));
+}

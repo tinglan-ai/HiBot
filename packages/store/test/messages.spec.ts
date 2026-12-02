@@ -136,11 +136,13 @@ describe("生效中的压缩摘要", () => {
       sessionId, messageId: message.id, payload, expected: messages.latestActiveCompaction(sessionId),
     });
     expect(replacement).not.toBeNull();
-    expect(messages.latestActiveCompaction(sessionId)?.id).toBe(replacement?.id);
+    expect(messages.latestActiveCompaction(sessionId)?.id).toBe(replacement?.part.id);
+    expect(new Set(replacement?.superseded.map((part) => part.id))).toEqual(new Set([old.id, latest.id]));
     for (const part of [old, latest]) {
       const stored = messages.getPartBySession(sessionId, part.id);
       expect(stored?.id).toBe(part.id);
       expect(parseCompactionPayload(stored?.content ?? "")).toMatchObject({ superseded: true });
+      expect(replacement?.superseded.find((updated) => updated.id === part.id)).toEqual(stored);
     }
     db.close();
   });

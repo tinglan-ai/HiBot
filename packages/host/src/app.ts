@@ -839,7 +839,7 @@ export function buildApp(options: BuildAppOptions): Hono {
    */
   app.get(`${API_PREFIX}/policy`, (c) => c.json(currentPolicy()));
   // 任务的步骤与产物（HIB-068）：只读，数据由回合在工具调用结束时登记
-  app.route("/", createTaskStepsRoutes({ tasks: options.tasks }));
+  app.route("/", createTaskStepsRoutes({ tasks: options.tasks, logger }));
   app.route("/", createBudgetRoutes({ dataDir: options.dataDir, todayUsage: () => todayUsageTotals() }));
   // 自动更新的检查（M3 收尾）：只读配置 + 比版本，不下载也不安装
   app.route(
@@ -2344,9 +2344,11 @@ export function buildApp(options: BuildAppOptions): Hono {
       return c.json(makeProblem("VALIDATION_FAILED", { detail: "该片段没有可编辑的摘要。" }), 400);
     }
     const updated = { ...payload, summary: parsed.data.summary, edited: true, editedAt: Date.now() };
-    if (!messages.setCompactionContent(part.id, part.content, JSON.stringify(updated))) {
+    const content = JSON.stringify(updated);
+    if (!messages.setCompactionContent(part.id, part.content, content)) {
       return c.json(makeProblem("CONFLICT", { detail: "摘要已更新，请刷新后重试。" }), 409);
     }
+    bus.emit({ type: "message.part.updated", sessionId, messageId: part.messageId, partId, kind: "compaction", content });
     return c.json(updated);
   });
 
