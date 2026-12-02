@@ -63,18 +63,18 @@ function humanSize(bytes) {
 
 const wantsPack = process.argv.includes("--pack");
 if (wantsPack) {
-  // 走 shell：Windows 上 corepack 是 .cmd，execFileSync 直接找 exe 会 ENOENT
+  // Use the shell so Windows resolves pnpm.cmd.
   console.log("→ electron-vite build");
-  execSync("corepack pnpm exec electron-vite build", { cwd: DESKTOP, stdio: "inherit", shell: true });
+  execSync("pnpm exec electron-vite build", { cwd: DESKTOP, stdio: "inherit", shell: true });
   console.log("→ electron-builder --win --dir");
-  execSync("corepack pnpm exec electron-builder --win --dir", {
+  execSync("pnpm exec electron-builder --win --dir", {
     cwd: DESKTOP,
     stdio: "inherit",
     shell: true,
   });
 }
 
-if (!existsSync(UNPACKED)) fail(`找不到 ${UNPACKED}，先跑 pnpm --filter @hibot/desktop package:dir 或加 --pack`);
+if (!existsSync(UNPACKED)) fail("win-unpacked not found. Run pnpm package:win or pass --pack.");
 if (!existsSync(SFX)) fail(`缺 7zSD.sfx（${SFX}）。见 scripts/vendor/README.md`);
 if (!existsSync(SEVEN_ZIP)) fail(`缺 7za.exe（${SEVEN_ZIP}）。见 scripts/vendor/README.md`);
 

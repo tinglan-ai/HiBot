@@ -20,6 +20,7 @@
     "soak:smoke": "node scripts/soak.mjs --duration-ms=20000 --cycles=10 --interval-ms=100 --json",
     "package:win": "pnpm -r build && pnpm --filter @hibot/desktop package:win",
     "package:setup": "pnpm -r --filter \"./packages/**\" build && node scripts/pack-setup.mjs --pack",
+    "package:portable": "node scripts/pack-portable.mjs --build",
     "release:check": "node scripts/release.mjs --check",
     "verify:package": "node scripts/verify-package.mjs",
     "test:e2e": "playwright test",

@@ -159,7 +159,7 @@ console.log(`版本 ${previous} → ${next}`);
 console.log("");
 console.log("下一步（这些要你自己跑，脚本不替你提交）：");
 console.log("  1. 补一下 CHANGELOG.md 里的条目（现在是 git log 的草稿）");
-console.log("  2. corepack pnpm -r test && corepack pnpm lint");
+console.log("  2. pnpm test && pnpm lint");
 console.log("  3. git add -A && git commit -m \"chore(release): v" + next + "\"");
 console.log(`  4. git tag v${next}`);
 console.log("  5. node scripts/pack-setup.mjs --pack   # 出安装包");
