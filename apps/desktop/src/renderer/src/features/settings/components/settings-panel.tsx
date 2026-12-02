@@ -585,6 +585,7 @@ export function SettingsPanel({
               disabledHint="先保存这个网关，再获取模型列表"
               fieldError={dirty ? (errors.model ?? null) : null}
               testId="settings-model"
+              showCapability
             />
 
             <label className="settings__field settings__field--key">

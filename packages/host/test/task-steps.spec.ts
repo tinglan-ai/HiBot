@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { TaskSteps } from "@hibot/protocol";
@@ -31,6 +32,30 @@ it("保留接口持久化标记，手动清理只标记过期记录", async () =
       expect.objectContaining({ id: keep.id, retained: true, deletedAt: null }),
     ]));
     expect(readFileSync(path, "utf8")).toBe("仍在磁盘");
+  } finally {
+    db.close();
+  }
+});
+
+it("七天保留期只标记八天前的记录，三天前的记录保留", async () => {
+  const dataDir = join(tmpdir(), `hibot-retention-seven-day-${process.pid}-${Date.now()}`);
+  const { app, db, tasks } = makeHost({ dataDir, workspaceRoot: dataDir });
+  try {
+    const sessionId = await createSession(app);
+    const task = tasks.insert({ sessionId, agentId: null, jobId: "artifact-seven-day", command: "test" });
+    tasks.finishByJobId(task.jobId, "done", { exitCode: 0, outputBytes: 0 });
+    await app.request("/v1/settings/context", {
+      method: "PUT", headers: auth,
+      body: JSON.stringify({ compactionEnabled: true, artifactRetentionDays: 7 }),
+    });
+    expect(await (await app.request("/v1/settings/context", { headers: auth })).json()).toMatchObject({ artifactRetentionDays: 7 });
+    const now = Date.now();
+    tasks.addArtifact({ taskId: task.id, path: "old", bytes: 1, createdAt: now - 8 * 86_400_000, messageId: null });
+    tasks.addArtifact({ taskId: task.id, path: "fresh", bytes: 1, createdAt: now - 3 * 86_400_000, messageId: null });
+    expect(await (await app.request("/v1/tasks/artifacts/prune", { method: "POST", headers: auth })).json())
+      .toEqual({ scanned: 1, marked: 1, skipped: 0 });
+    expect(tasks.listSteps(task.id).artifacts.map((artifact) => [artifact.path, artifact.deletedAt !== null]))
+      .toEqual([["old", true], ["fresh", false]]);
   } finally {
     db.close();
   }

@@ -840,7 +840,7 @@ export function buildApp(options: BuildAppOptions): Hono {
    */
   app.get(`${API_PREFIX}/policy`, (c) => c.json(currentPolicy()));
   // 任务的步骤与产物（HIB-068）：只读，数据由回合在工具调用结束时登记
-  app.route("/", createTaskStepsRoutes({ tasks: options.tasks, logger }));
+  app.route("/", createTaskStepsRoutes({ tasks: options.tasks, logger, dataDir: options.dataDir }));
   app.route("/", createBudgetRoutes({ dataDir: options.dataDir, todayUsage: () => todayUsageTotals() }));
   // 自动更新的检查（M3 收尾）：只读配置 + 比版本，不下载也不安装
   app.route(
@@ -2930,11 +2930,20 @@ export function buildApp(options: BuildAppOptions): Hono {
 
   app.put(`${API_PREFIX}/settings/context`, async (c) => {
     const body: unknown = await c.req.json().catch(() => null);
-    if (typeof body !== "object" || body === null || typeof (body as Record<string, unknown>)["compactionEnabled"] !== "boolean") {
-      return c.json(makeProblem("VALIDATION_FAILED", { detail: "compactionEnabled 必须是布尔值。" }), 400);
+    const record: { compactionEnabled?: unknown; artifactRetentionDays?: unknown } | null =
+      typeof body === "object" && body !== null && !Array.isArray(body) ? body : null;
+    const days = record?.["artifactRetentionDays"];
+    if (
+      record === null || typeof record["compactionEnabled"] !== "boolean" ||
+      (days !== undefined && (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 3650))
+    ) {
+      return c.json(makeProblem("VALIDATION_FAILED", { detail: "compactionEnabled 或 artifactRetentionDays 格式不合法。" }), 400);
     }
     try {
-      return c.json(writeContextSettings(options.dataDir, { compactionEnabled: (body as { compactionEnabled: boolean }).compactionEnabled }));
+      return c.json(writeContextSettings(options.dataDir, {
+        compactionEnabled: record["compactionEnabled"],
+        artifactRetentionDays: typeof days === "number" ? days : readContextSettings(options.dataDir).artifactRetentionDays,
+      }));
     } catch (error) {
       logger.warn("上下文压缩设置未能保存", { detail: error instanceof Error ? error.message : String(error) });
       return c.json(makeProblem("INTERNAL", { detail: "设置未能保存。" }), 500);

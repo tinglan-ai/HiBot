@@ -436,7 +436,7 @@ export async function startHost(options: StartHostOptions = {}): Promise<HostHan
    * 关库时如果它还在跑，sync 会抛、被吞掉，logger 已关则 warn 是空操作。
    */
   void warmUpSearchIndex({ messages, logger });
-  const artifactPrune = setImmediate(() => pruneTaskArtifacts({ tasks, logger }));
+  const artifactPrune = setImmediate(() => pruneTaskArtifacts({ tasks, logger, dataDir }));
 
   return {
     origin: `http://127.0.0.1:${port}`,

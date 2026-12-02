@@ -50,6 +50,7 @@ import type {
 
 export interface ContextSettings {
   compactionEnabled: boolean;
+  artifactRetentionDays: number;
 }
 
 /**
@@ -321,7 +322,7 @@ export interface HibotClient {
   importSkill(files: Array<{ path: string; content: string }>): Promise<SkillSummary>;
   /** 上下文压缩开关；默认开启，关闭后回到模型上下文上限报错路径。 */
   getContextSettings(): Promise<ContextSettings>;
-  setContextSettings(compactionEnabled: boolean): Promise<ContextSettings>;
+  setContextSettings(settings: Partial<ContextSettings> | boolean): Promise<ContextSettings>;
   /** 更新压缩摘要正文；仅替换 summary 并标记 edited=true，返回更新后的完整 CompactionPayload。 */
   updateCompactionSummary(sessionId: string, partId: string, summary: string): Promise<CompactionPayload>;
   /** 保存后返回最新配置；apiKey 省略 = 沿用已存的密钥 */
@@ -954,10 +955,10 @@ export function createClient(origin: string, token: string): HibotClient {
 
     getContextSettings: () => json<ContextSettings>("/v1/settings/context"),
 
-    setContextSettings: (compactionEnabled) =>
+    setContextSettings: (settings) =>
       json<ContextSettings>("/v1/settings/context", {
         method: "PUT",
-        body: JSON.stringify({ compactionEnabled }),
+        body: JSON.stringify(typeof settings === "boolean" ? { compactionEnabled: settings } : settings),
       }),
 
     async listSkills(agentId) {

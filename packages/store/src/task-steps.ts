@@ -118,7 +118,7 @@ const toArtifactRow = (r: RawTaskArtifact): TaskArtifactRow => ({
 
 // Share the eligibility check so a candidate retained after the scan is protected at write time.
 const expiredArtifact = `retained = 0 AND deleted_at IS NULL
-  AND COALESCE(expires_at, created_at + ?) <= ?
+  AND created_at + (? * ${DAY_MS}) <= ?
   AND EXISTS (SELECT 1 FROM task_runs
     WHERE id = task_artifacts.task_id AND status IN ('done', 'failed', 'killed'))`;
 
@@ -207,7 +207,7 @@ export function createTaskStepsRepo(db: Db) {
       return allRows<RawTaskArtifact>(
         db,
         `SELECT * FROM task_artifacts WHERE ${expiredArtifact} ORDER BY created_at, id`,
-        retentionDays * DAY_MS,
+        retentionDays,
         now,
       ).map(toArtifactRow);
     },
@@ -215,7 +215,7 @@ export function createTaskStepsRepo(db: Db) {
     markArtifactDeleted(id: string, now: number, retentionDays = DEFAULT_ARTIFACT_RETENTION_DAYS): boolean {
       const { changes } = db.prepare(
         `UPDATE task_artifacts SET deleted_at = ? WHERE id = ? AND ${expiredArtifact}`,
-      ).run(now, id, retentionDays * DAY_MS, now);
+      ).run(now, id, retentionDays, now);
       return Number(changes) > 0;
     },
 

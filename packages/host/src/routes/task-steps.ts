@@ -3,6 +3,7 @@ import { API_PREFIX, TaskSteps, makeProblem } from "@hibot/protocol";
 import { planArtifactPrune } from "@hibot/store";
 import type { Logger } from "../logger.js";
 import type { TasksRepo } from "../ports.js";
+import { readContextSettings } from "../context-settings.js";
 
 /**
  * 任务的步骤与产物（HIB-068 后半截）。
@@ -19,17 +20,22 @@ const TASK_NOT_FOUND_DETAIL = "找不到这个任务。它可能已经被删除�
 export interface TaskStepsRouteDeps {
   tasks: TasksRepo;
   logger: Pick<Logger, "warn" | "info">;
+  dataDir?: string;
 }
 
-export function pruneTaskArtifacts({ tasks, logger }: TaskStepsRouteDeps, now = Date.now()) {
+export function pruneTaskArtifacts({ tasks, logger, dataDir }: TaskStepsRouteDeps, now = Date.now()) {
   const counts = { scanned: 0, marked: 0, skipped: 0 };
+  const retentionDays = dataDir === undefined ? 30 : readContextSettings(dataDir).artifactRetentionDays;
   try {
-    const rows = tasks.listExpiredArtifacts(now);
+    const rows = tasks.listExpiredArtifacts(now, retentionDays);
     counts.scanned = rows.length;
-    const { markIds } = planArtifactPrune(rows, { now, taskStatus: (id) => tasks.get(id)?.status });
+    const candidates = dataDir === undefined ? rows : rows.map((row) => ({ ...row, expiresAt: null }));
+    const markIds = dataDir === undefined
+      ? planArtifactPrune(candidates, { now, taskStatus: (id) => tasks.get(id)?.status }).markIds
+      : candidates.map((row) => row.id);
     for (const id of markIds) {
       try {
-        if (tasks.markArtifactDeleted(id, now)) counts.marked += 1;
+        if (tasks.markArtifactDeleted(id, now, retentionDays)) counts.marked += 1;
       } catch (error) {
         logger.warn("标记过期产物失败", { id, detail: String(error) });
       }
