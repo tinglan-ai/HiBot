@@ -87,15 +87,27 @@
 
 [data-theme="dark"] {
   --color-bg: var(--n-1000);
-  --color-surface: #1e1815;
+  /*
+   * 暗色下的表面分层必须有意拉开，否则「卡片」和「面板」只差 1.05:1，肉眼看不见。
+   * 实测原值 #1e1815 / #181310 的对比度只有 1.05:1（WCAG 对相邻表面没有硬指标，
+   * 但低于约 1.15 就分辨不出），截图里卡片和底直接糊成一片。
+   * 现在 #2c2522 / #181310 = 1.22:1，三级文字在白底上仍分别是 13.2 / 7.9 / 4.9:1，
+   * 弱文字刚好守住 AA 的 4.5。改这几个值要连同下面的 hover/active/raised/code-bg 一起看，
+   * 它们是「比表面亮一档」的相对关系，不是孤立颜色。
+   */
+  --color-surface: #2c2522;
   --color-surface-2: #181310;
   --color-sidebar: #171210;
-  --color-topbar: color-mix(in srgb, #1e1815 82%, transparent);
+  --color-topbar: color-mix(in srgb, #2c2522 82%, transparent);
   --color-border: #372f2a;
   --color-border-strong: var(--n-700);
   --color-text-primary: #f4efeb;
   --color-text-secondary: #c4bab3;
-  --color-text-tertiary: #9c928a;
+  /*
+   * 弱文字比原来（#9c928a）提亮一档：surface 与 raised 拉开后，raised 更亮，
+   * 原来的弱文字压在上面只剩 4.29:1，跌破 AA 的 4.5。现在 4.98:1。
+   */
+  --color-text-tertiary: #a89e96;
   /*
    * 品牌实色不再在这里写死。
    * 深色下沿用 :root 的 --color-brand-solid: var(--brand-600)：它随 [data-accent] 联动，
@@ -103,12 +115,15 @@
    * [data-accent]（深色下换主题色时按钮仍是紫），又只有 4.14:1，两者一起修掉。
    */
   --color-focus-ring: var(--brand-400);
-  --color-raised: #2a2320;
-  --color-hover: #2b241f;
-  --color-active: #352c26;
+  /* 三档抬升：raised(浮起) > hover > active，都必须在 surface #2c2522 之上才看得见 */
+  --color-raised: #382f29;
+  /* hover 停在 #332b26：再亮一档，弱文字(#9c928a)的对比度就掉到 4.41，跌破 AA 的 4.5 */
+  --color-hover: #332b26;
+  --color-active: #3f352f;
   --color-user-bubble: #3b3442;
   --color-user-bubble-text: #ffffff;
-  --code-bg: #2a2320;
+  /* 代码块是卡片内部的下沉块，要比 surface 暗，不能同色 */
+  --code-bg: #241e1b;
   --color-ok-bg: #16301f;
   --color-ok-fg: #5fce8d;
   --color-bad-bg: #341919;
@@ -184,14 +199,27 @@ body {
   font-feature-settings: "kern" 1, "liga" 1;
 }
 
-/* 细滚动条：现代桌面应用的默认观感。滑块在 hover 时才明显，静止时几乎不可见 */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--color-text-tertiary) 32%, transparent) transparent;
+/* 细滚动条：现代桌面应用的默认观感，隐藏 Windows 原生上下箭头三角 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
 }
 
-*:hover {
-  scrollbar-color: color-mix(in srgb, var(--color-text-tertiary) 55%, transparent) transparent;
+::-webkit-scrollbar-button {
+  display: none;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--color-text-tertiary) 32%, transparent);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--color-text-tertiary) 55%, transparent);
 }
 
 /* 选中文字用品牌色浅染，而不是系统蓝 */

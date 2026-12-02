@@ -107,7 +107,6 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   padding: 6px 8px 8px;
   background: var(--color-surface-2);
 }

@@ -63,9 +63,16 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  scrollbar-width: thin;
   scrollbar-gutter: stable;
-  padding: 18px 24px 24px;
+  padding: 18px 24px 28px;
+}
+
+/* 共用底部渐隐：弹层滚动体与设置左导航共用一套提示“下面还有” */
+.dialog-shell__body,
+.onboarding__body,
+.preferences__nav-list {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%);
 }
 
 .dialog-shell__foot {

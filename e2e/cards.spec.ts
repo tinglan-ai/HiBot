@@ -117,22 +117,26 @@ test("工具卡：四态颜色互不相同，运行中是微光，输出能复�
         cardEl.className = base + " tool--" + state;
         colors[state] = getComputedStyle(pill).color;
       }
-      // 运行中走的是骨架微光（::after 上跑动画），不是 spinner。
-      // 读之前必须把类名切回 running——伪元素的动画名跟着当前类名走
+      // 运行中走的是「图标轻脉冲」，不是胶囊上的微光。
+      // 第一轮视觉精修把原来的 shimmer 删了（它让整个胶囊持续闪，比脉冲吵），
+      // 这条断言随之改到图标上——它验的仍是同一件事：只有运行态在动，别的状态静止。
+      const icon = cardEl.querySelector<HTMLElement>(".tool__icon");
+      if (!icon) throw new Error("工具图标没渲染出来");
       cardEl.className = base + " tool--running";
-      colors.runningShimmer = getComputedStyle(pill, "::after").animationName;
-      colors.runningOverlay = getComputedStyle(pill, "::after").content;
+      colors.runningShimmer = getComputedStyle(icon).animationName;
+      colors.runningOverlay = getComputedStyle(pill).animationName;
       cardEl.className = base + " tool--ok";
-      colors.okShimmer = getComputedStyle(pill, "::after").animationName;
-      colors.okOverlay = getComputedStyle(pill, "::after").content;
+      colors.okShimmer = getComputedStyle(icon).animationName;
+      colors.okOverlay = getComputedStyle(pill).animationName;
       cardEl.className = original;
       return colors;
     });
     expect(new Set([tones.running, tones.ok, tones.error, tones.denied]).size).toBe(4);
     expect(tones.runningShimmer).not.toBe("none");
     expect(tones.okShimmer).toBe("none");
-    // 微光是一层覆盖在胶囊上的伪元素，别的状态没有这层（也就没有 spinner）
-    expect(tones.runningOverlay).not.toBe("none");
+    // 动效只挂在图标上：胶囊自身任何状态都不做动画
+    // （旧设计是胶囊 ::after 上的 shimmer，它让整条状态条持续闪，已删）
+    expect(tones.runningOverlay).toBe("none");
     expect(tones.okOverlay).toBe("none");
 
     // 输出块右上角的复制：点完必须给出"已复制"

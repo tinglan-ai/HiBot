@@ -19,11 +19,11 @@ import { describe, expect, it } from "vitest";
 import { contrastRatio } from "../../../lib/contrast.js";
 
 const LIGHT_RAISED = "#f2eeeb";
-const DARK_RAISED = "#2a2320";
+const DARK_RAISED = "#382f29";
 const LIGHT_PRIMARY = "#241f1c";
 const DARK_PRIMARY = "#f4efeb";
 const LIGHT_TERTIARY = "#706762";
-const DARK_TERTIARY = "#9c928a";
+const DARK_TERTIARY = "#a89e96";
 
 const GROUP_CSS = fileURLToPath(new URL("../../../styles/84-group.css", import.meta.url));
 const TOKENS_CSS = fileURLToPath(new URL("../../../styles/00-tokens.css", import.meta.url));
@@ -88,10 +88,23 @@ describe("群聊摘要块配色", () => {
     expect(tokensCss).toContain("--n-700: #706762;");
     expect(tokensCss).toContain("--n-800: #4e4642;");
     expect(tokensCss).toContain("--color-raised: var(--n-200);");
-    expect(tokensCss).toContain("--color-raised: #2a2320;");
+    // 暗色的 raised 不再锁死某个十六进制：它必须随 surface 一起调，
+    // 真正要守的是「比 surface 亮一档」这个关系。写死色值只会在每次调色板时红一次，
+    // 却挡不住「raised 和 surface 调成同一个值」这种真错误。
+    const darkBlock = tokensCss.slice(tokensCss.indexOf('[data-theme="dark"]'));
+    const value = (name: string): string => {
+      const found = new RegExp(name.replace(/-/g, "\\-") + ": (#[0-9a-fA-F]{6});").exec(darkBlock);
+      const hex = found?.[1];
+      if (hex === undefined) throw new Error(`暗色里没有 ${name}`);
+      return hex;
+    };
+    const raised = value("--color-raised");
+    const surface = value("--color-surface");
+    expect(contrastRatio(raised, surface)).toBeGreaterThanOrEqual(1.15);
+    expect(contrastRatio(DARK_PRIMARY, raised)).toBeGreaterThanOrEqual(4.5);
     expect(tokensCss).toContain("--color-text-primary: #241f1c;");
     expect(tokensCss).toContain("--color-text-primary: #f4efeb;");
     expect(tokensCss).toContain("--color-text-tertiary: #706762;");
-    expect(tokensCss).toContain("--color-text-tertiary: #9c928a;");
+    expect(tokensCss).toContain("--color-text-tertiary: #a89e96;");
   });
 });

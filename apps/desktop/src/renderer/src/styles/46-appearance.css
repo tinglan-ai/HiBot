@@ -201,15 +201,18 @@
   outline-offset: 3px;
 }
 
-/* 动效开关是外观区的最后一行：和白底复选行同一套材质 */
+/* 动效开关收进卡片两层结构：去掉第三层白底，只留分隔线 */
 .appearance .settings__field--check {
-  margin: 2px 0 0;
-  border-color: color-mix(in srgb, var(--color-border) 82%, transparent);
-  background: var(--color-surface);
+  margin: 4px 0 0;
+  padding: 12px 2px 2px;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+  border-radius: 0;
+  background: transparent;
 }
 
 .appearance .settings__field--check:hover {
-  border-color: var(--color-border-strong);
+  border-color: color-mix(in srgb, var(--color-border) 75%, transparent);
 }
 
 /* 窄窗：标签换成上方一行，控件占满整行；不横向硬挤 */

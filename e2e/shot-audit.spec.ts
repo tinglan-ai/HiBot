@@ -138,6 +138,25 @@ test("审计截图 @audit", async () => {
     await expect(win.locator("[data-testid=settings-panel]")).toBeVisible({ timeout: 20_000 });
     await win.waitForTimeout(300);
     await win.screenshot({ path: join(outDir, "audit-settings-dark.png") });
+    await win.getByTestId("settings-nav-usage").click();
+    await expect(win.locator("[data-testid=usage-today-tokens]")).toBeVisible({ timeout: 20_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-usage-dark.png") });
+    await win.keyboard.press("Escape");
+    await expect(win.locator("[data-testid=settings-panel]")).toHaveCount(0, { timeout: 10_000 });
+
+    // 暗色：记忆面板 + Bot 表单
+    await win.locator("[data-testid=open-memory]").click();
+    await expect(win.locator("[data-testid=memory-panel]")).toBeVisible({ timeout: 20_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-memory-dark.png") });
+    await win.keyboard.press("Escape");
+    await win.waitForTimeout(300);
+
+    await win.locator("[data-testid=bot-new]").click();
+    await expect(win.locator("[data-testid=bot-name]")).toBeVisible({ timeout: 20_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-bot-form-dark.png") });
     await win.keyboard.press("Escape");
     await win.waitForTimeout(300);
 
@@ -166,6 +185,9 @@ test("审计截图 @audit", async () => {
     await expect(win.locator("[data-testid=pending-item]").first()).toBeVisible({ timeout: 10_000 });
     await win.waitForTimeout(300);
     await win.screenshot({ path: join(outDir, "audit-approvals.png") });
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-approvals-dark.png") });
   } finally {
     await shut(ap, approvalHome);
   }
@@ -187,6 +209,9 @@ test("审计截图 @audit", async () => {
     await expect(win.locator("[data-testid=task-group-active]")).toBeVisible({ timeout: 20_000 });
     await win.waitForTimeout(300);
     await win.screenshot({ path: join(outDir, "audit-tasks.png") });
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-tasks-dark.png") });
   } finally {
     await shut(tp, taskHome);
   }
@@ -211,6 +236,11 @@ test("审计截图 @audit", async () => {
     await expect(win.locator("[data-testid=onboarding]")).toBeVisible({ timeout: 20_000 });
     await win.waitForTimeout(300);
     await win.screenshot({ path: join(outDir, "audit-onboarding-1.png") });
+    await win.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-onboarding-1-dark.png") });
+    await win.evaluate(() => document.documentElement.removeAttribute("data-theme"));
+    await win.waitForTimeout(200);
 
     await win.locator("[data-testid=onboarding-baseurl]").fill(baseURL);
     await win.locator("[data-testid=onboarding-model]").fill("audit-model");
