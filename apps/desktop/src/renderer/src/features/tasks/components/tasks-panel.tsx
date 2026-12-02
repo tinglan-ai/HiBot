@@ -119,6 +119,8 @@ export function TasksPanel({
   const [retrying, setRetrying] = useState(false);
   /** 续跑中的任务 id：同样防连点（连点会起两个进程，那是真的重复副作用） */
   const [resumingId, setResumingId] = useState<string | null>(null);
+  /** 保留产物请求中的 artifactId：防连点 */
+  const [retainingId, setRetainingId] = useState<string | null>(null);
   /**
    * 刚续跑成功、列表还没轮询到的那几条。
    *
@@ -331,6 +333,21 @@ export function TasksPanel({
     }
   };
 
+  const retainArtifact = async (taskId: string, artifactId: string): Promise<void> => {
+    setActionError(null);
+    setRetainingId(artifactId);
+    try {
+      const result = await client.retainTaskArtifact(taskId, artifactId);
+      if (result.retained) {
+        setArtifacts((prev) => prev.map((item) => (item.id === artifactId ? { ...item, retained: true } : item)));
+      }
+    } catch (error) {
+      setActionError(errorText(error));
+    } finally {
+      setRetainingId(null);
+    }
+  };
+
   /** 输出是往下长的：想确认"最新一行"时不该让用户自己滚鼠标 */
   const jumpToEnd = (): void => {
     const el = outputRef.current;
@@ -526,53 +543,14 @@ export function TasksPanel({
               )}
             </div>
 
-            <div className="job__section-title">{countLabel("产物", artifacts.length, stepsState)}</div>
-            <div data-testid="task-artifacts">
-              {/*
-                与步骤同一个请求、同一个状态：产物为空也要等到"读到了"才敢说没有写文件。
-              */}
-              {stepsState === "error" ? (
-                <p className="job__note" role="status" data-testid="task-artifacts-error">
-                  产物没读到，稍后会自动重试。
-                </p>
-              ) : null}
-              {artifacts.length === 0 ? (
-                stepsState === "ok" ? (
-                  <p className="job__group-empty">这一轮没有写文件</p>
-                ) : null
-              ) : (
-                <ul className="job__artifacts">
-                  {artifacts.map((artifact) => {
-                    const key = `artifact:${artifact.path}`;
-                    return (
-                      <li className="job__artifact" key={artifact.id} data-testid="task-artifact">
-                        {/*
-                          点路径就把绝对路径复制走，**不打开文件**：这里没有"打开所在目录"，
-                          因为那要宿主起一个 shell 去调资源管理器，一条详情列表不值得一个进程。
-                        */}
-                        <button
-                          type="button"
-                          className="job__artifact-path"
-                          onClick={() => void copy(key, artifact.path)}
-                          aria-label={`复制路径 ${artifact.path}`}
-                          title={artifact.path}
-                        >
-                          {artifact.path}
-                        </button>
-                        <span className="job__artifact-size">{formatBytes(artifact.bytes)}</span>
-                        <button
-                          type="button"
-                          className="btn btn--ghost btn--sm"
-                          onClick={() => void copy(key, artifact.path)}
-                        >
-                          {copied === key ? "已复制" : "复制"}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
+            <TaskArtifactsList
+              artifacts={artifacts}
+              stepsState={stepsState}
+              copied={copied}
+              retainingId={retainingId}
+              onCopy={(key, text) => void copy(key, text)}
+              onRetain={(artifactId) => void retainArtifact(task.id, artifactId)}
+            />
 
             {/*
               撤销这个任务的所有改动：入口排在产物之后——用户先看清"它产出了什么"，
@@ -842,4 +820,97 @@ function formatBytes(bytes: number): string {
   if (bytes < 1_024) return `${bytes} B`;
   if (bytes < 1_024 * 1_024) return `${(bytes / 1_024).toFixed(1)} KB`;
   return `${(bytes / (1_024 * 1_024)).toFixed(1)} MB`;
+}
+
+export function TaskArtifactsList({
+  artifacts,
+  stepsState,
+  copied = null,
+  retainingId = null,
+  onCopy,
+  onRetain,
+}: {
+  artifacts: readonly TaskArtifact[];
+  stepsState: CountState;
+  copied?: string | null;
+  retainingId?: string | null;
+  onCopy: (key: string, text: string) => void;
+  onRetain: (artifactId: string) => void;
+}): React.JSX.Element {
+  const activeCount = artifacts.filter((artifact) => artifact.deletedAt === null).length;
+
+  return (
+    <>
+      <div className="job__section-title">{countLabel("产物", activeCount, stepsState)}</div>
+      <div data-testid="task-artifacts">
+        {stepsState === "error" ? (
+          <p className="job__note" role="status" data-testid="task-artifacts-error">
+            产物没读到，稍后会自动重试。
+          </p>
+        ) : null}
+        {artifacts.length === 0 ? (
+          stepsState === "ok" ? (
+            <p className="job__group-empty">这一轮没有写文件</p>
+          ) : null
+        ) : (
+          <ul className="job__artifacts">
+            {artifacts.map((artifact) => {
+              const key = `artifact:${artifact.path}`;
+              const expired = artifact.deletedAt !== null;
+              return (
+                <li
+                  className={`job__artifact${expired ? " job__artifact--expired" : ""}`}
+                  key={artifact.id}
+                  data-testid="task-artifact"
+                >
+                  {expired ? (
+                    <>
+                      <span className="job__artifact-path" title={artifact.path}>{artifact.path}</span>
+                      <span className="job__artifact-size">{formatBytes(artifact.bytes)}</span>
+                      <span className="job__artifact-expired" data-testid="artifact-expired">已过期</span>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="job__artifact-path"
+                        onClick={() => onCopy(key, artifact.path)}
+                        aria-label={`复制路径 ${artifact.path}`}
+                        title={artifact.path}
+                      >
+                        {artifact.path}
+                      </button>
+                      <span className="job__artifact-size">{formatBytes(artifact.bytes)}</span>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => onCopy(key, artifact.path)}
+                      >
+                        {copied === key ? "已复制" : "复制"}
+                      </button>
+                      {artifact.retained ? (
+                        <button type="button" className="btn btn--ghost btn--sm" data-testid="artifact-retained" disabled>
+                          已保留
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          data-testid="artifact-retain"
+                          disabled={retainingId === artifact.id}
+                          onClick={() => onRetain(artifact.id)}
+                        >
+                          {retainingId === artifact.id ? "保留中…" : "保留这个产物"}
+                        </button>
+                      )}
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </>
+  );
 }

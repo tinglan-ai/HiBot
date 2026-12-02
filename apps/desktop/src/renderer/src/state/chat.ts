@@ -234,6 +234,23 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         };
       }
 
+      if (e.type === "message.part.updated") {
+        const found = state.messages.some((m) => m.id === e.messageId && m.parts.some((p) => p.id === e.partId));
+        if (!found) return state;
+        return {
+          ...state,
+          lastSeq: e.seq,
+          messages: state.messages.map((m) =>
+            m.id === e.messageId
+              ? {
+                  ...m,
+                  parts: m.parts.map((p) => (p.id === e.partId ? { ...p, kind: e.kind, content: e.content } : p)),
+                }
+              : m,
+          ),
+        };
+      }
+
       // 工具卡：开始时插入一个"运行中"的片段，结束时把内容覆盖成终态
       if (e.type === "tool.call.started") {
         const payload = JSON.stringify({

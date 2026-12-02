@@ -636,4 +636,71 @@ describe("待发气泡的渲染", () => {
   });
 });
 
+describe("message.part.updated 实时替换", () => {
+  it("已知 partId 全量替换 content 并推进 lastSeq", () => {
+    const baseState = chatReducer(initialChatState, {
+      type: "reset",
+      messages: [
+        {
+          id: "m1",
+          sessionId: "s1",
+          role: "assistant",
+          authorAgentId: "a1",
+          delegation: null,
+          createdAt: 1000,
+          parts: [{ id: "p1", kind: "compaction", content: '{"summary":"旧摘要","foldedCount":3}' }],
+        },
+      ],
+    });
+    const next = chatReducer(baseState, {
+      type: "event",
+      event: {
+        type: "message.part.updated",
+        seq: 12,
+        at: 2000,
+        sessionId: "s1",
+        messageId: "m1",
+        partId: "p1",
+        kind: "compaction",
+        content: '{"summary":"旧摘要","foldedCount":3,"superseded":true}',
+      },
+    });
+    expect(next.lastSeq).toBe(12);
+    expect(next.messages[0]?.parts[0]?.content).toContain('"superseded":true');
+  });
+
+  it("未知 partId 忽略，不改消息且不推进 lastSeq", () => {
+    const baseState = chatReducer(initialChatState, {
+      type: "reset",
+      messages: [
+        {
+          id: "m1",
+          sessionId: "s1",
+          role: "assistant",
+          authorAgentId: "a1",
+          delegation: null,
+          createdAt: 1000,
+          parts: [{ id: "p1", kind: "text", content: "原文" }],
+        },
+      ],
+    });
+    const next = chatReducer(baseState, {
+      type: "event",
+      event: {
+        type: "message.part.updated",
+        seq: 15,
+        at: 2000,
+        sessionId: "s1",
+        messageId: "m1",
+        partId: "p-missing",
+        kind: "compaction",
+        content: '{"summary":"不存在"}',
+      },
+    });
+    expect(next).toBe(baseState);
+    expect(next.lastSeq).toBe(0);
+    expect(next.messages[0]?.parts[0]?.content).toBe("原文");
+  });
+});
+
 

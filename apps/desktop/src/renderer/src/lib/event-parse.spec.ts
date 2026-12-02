@@ -52,6 +52,16 @@ const SAMPLES: Readonly<Record<string, Frame>> = {
     partId: "p2",
     kind: "tool_call",
   },
+  "message.part.updated": {
+    type: "message.part.updated",
+    seq: 18,
+    at: 1_753_000_001_100,
+    sessionId: "s1",
+    messageId: "m1",
+    partId: "p1",
+    kind: "compaction",
+    content: '{"summary":"新摘要","foldedCount":2}',
+  },
   "message.completed": {
     type: "message.completed",
     seq: 10,

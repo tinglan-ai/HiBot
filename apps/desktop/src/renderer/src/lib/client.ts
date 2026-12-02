@@ -149,6 +149,10 @@ export interface HibotClient {
    * 进行中的任务也照常返回（此刻可能只有几步），面板跟着输出一起轮询它。
    */
   getTaskSteps(taskId: string): Promise<TaskSteps>;
+  /** 保留单个任务产物，使其不再被 30 天记录层清理标记为过期。 */
+  retainTaskArtifact(taskId: string, artifactId: string): Promise<{ retained: boolean }>;
+  /** 手动触发一次任务产物记录层清理。 */
+  pruneTaskArtifacts(): Promise<{ scanned: number; marked: number; skipped: number }>;
   /** 停止任务。幂等：已结束或找不到对应进程返回 false */
   stopTask(taskId: string): Promise<boolean>;
   /** 撤销前的清单（B0）：一次请求拿到"会动哪些文件" */
@@ -664,6 +668,19 @@ export function createClient(origin: string, token: string): HibotClient {
 
     async getTaskSteps(taskId) {
       return await json<TaskSteps>(`/v1/tasks/${encodeURIComponent(taskId)}/steps`);
+    },
+
+    async retainTaskArtifact(taskId, artifactId) {
+      return await json<{ retained: boolean }>(
+        `/v1/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/retain`,
+        { method: "PUT" },
+      );
+    },
+
+    async pruneTaskArtifacts() {
+      return await json<{ scanned: number; marked: number; skipped: number }>("/v1/tasks/artifacts/prune", {
+        method: "POST",
+      });
     },
 
     async stopTask(taskId) {

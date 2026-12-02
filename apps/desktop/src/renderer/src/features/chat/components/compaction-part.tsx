@@ -110,13 +110,14 @@ export function CompactionPart({
 }: CompactionPartProps): React.JSX.Element {
   const anchorRef = useRef<number | null>(null);
   const [copyLabel, setCopyLabel] = useState("复制");
-  const [override, setOverride] = useState<ParsedCompactionPayload | null>(null);
+  const [override, setOverride] = useState<{ forContent: string; payload: ParsedCompactionPayload } | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const payload = override ?? parseCompactionContent(content);
+  const activeOverride = override?.forContent === content ? override.payload : null;
+  const payload = activeOverride ?? parseCompactionContent(content);
   const originals = payload.original ?? [];
   const canEdit = !streaming && sessionId !== undefined && partId !== undefined && client !== undefined;
   const validation = validateCompactionSummary(draft);
@@ -145,7 +146,7 @@ export function CompactionPart({
     setSaveError(null);
     try {
       const updated = await client.updateCompactionSummary(sessionId, partId, draft);
-      setOverride(fromProtocolPayload(updated));
+      setOverride({ forContent: content, payload: fromProtocolPayload(updated) });
       setEditing(false);
       onUpdated?.(partId, JSON.stringify(updated));
     } catch (error) {

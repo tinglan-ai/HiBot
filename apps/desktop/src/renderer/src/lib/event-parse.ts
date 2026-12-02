@@ -108,6 +108,8 @@ const CHECKS: Readonly<Record<string, Check>> = {
     isText(e.sessionId) && isText(e.messageId) && isText(e.partId) && isPartKind(e.kind) && isText(e.delta),
   "message.part.completed": (e) =>
     isText(e.sessionId) && isText(e.messageId) && isText(e.partId) && isPartKind(e.kind),
+  "message.part.updated": (e) =>
+    isText(e.sessionId) && isText(e.messageId) && isText(e.partId) && isPartKind(e.kind) && isText(e.content),
   "message.completed": (e) => isText(e.sessionId) && isText(e.messageId) && isUsage(e.usage),
   "tool.call.started": (e) =>
     isText(e.sessionId) && isText(e.messageId) && isText(e.partId) && isText(e.toolName) && isText(e.argsPreview),
@@ -136,7 +138,11 @@ const CHECKS: Readonly<Record<string, Check>> = {
     isText(e.sessionId) &&
     isText(e.approvalId) &&
     // revoked：复核没过、操作没执行。少这一个值，那一帧会被整条丢掉——卡片永远留在界面上
-    (e.decision === "once" || e.decision === "always" || e.decision === "deny" || e.decision === "revoked"),
+    (e.decision === "once" ||
+      e.decision === "task" ||
+      e.decision === "always" ||
+      e.decision === "deny" ||
+      e.decision === "revoked"),
   "agent.typing": (e) => isText(e.sessionId) && isText(e.agentId) && isFlag(e.active),
   "health.warning": (e) => isText(e.code) && isText(e.message),
   error: (e) => isText(e.code) && isText(e.message) && isFlag(e.retryable),
