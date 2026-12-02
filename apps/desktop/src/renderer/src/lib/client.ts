@@ -253,8 +253,8 @@ export interface HibotClient {
   retryMessage(sessionId: string, messageId: string): Promise<void>;
   /** 中断当前回合；没有回合在跑时返回 false（幂等） */
   interrupt(sessionId: string): Promise<boolean>;
-  /** 审批决定。once = 只这一次，always = 批准并记住（需要 grantScope），deny = 拒绝 */
-  decideApproval(approvalId: string, decision: "once" | "always" | "deny"): Promise<void>;
+  /** 审批决定。once = 只这一次，task = 本任务内允许，always = 批准并记住（需要 grantScope），deny = 拒绝 */
+  decideApproval(approvalId: string, decision: "once" | "task" | "always" | "deny"): Promise<void>;
   /** 恢复待决审批（应用重连时用） */
   listApprovals(sessionId: string): Promise<ApprovalView[]>;
   /**
@@ -375,6 +375,7 @@ export interface ApprovalView {
     | "pending"
     | "suspended"
     | "approved_once"
+    | "approved_task"
     | "approved_always"
     | "denied"
     | "expired"

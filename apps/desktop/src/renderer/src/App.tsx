@@ -2346,7 +2346,7 @@ export function App(): React.JSX.Element {
    * 面板里这份是独立的跨会话列表，直接重拉更简单，也不会两边状态打架。
    */
   const decideFromPanel = useCallback(
-    async (approvalId: string, decision: "once" | "always" | "deny") => {
+    async (approvalId: string, decision: "once" | "task" | "always" | "deny") => {
       setApprovalsActionError(null);
       try {
         await client.decideApproval(approvalId, decision);
@@ -2516,7 +2516,7 @@ export function App(): React.JSX.Element {
   }, []);
 
   const decide = useCallback(
-    async (approvalId: string, decision: "once" | "always" | "deny") => {
+    async (approvalId: string, decision: "once" | "task" | "always" | "deny") => {
       // 先乐观移除卡片：连点两次会变成两个请求，第二个必然 409
       dispatch({ type: "approval_decided", approvalId });
       try {

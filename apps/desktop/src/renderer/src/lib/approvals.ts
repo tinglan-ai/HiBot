@@ -18,6 +18,7 @@ export type DecidedStatus = Exclude<ApprovalSummary["status"], "pending" | "susp
 const STATUS_LABEL: Record<DecidedStatus, string> = {
   // 用词跟着用户点过的按钮走：「允许这一次」→「已允许一次」，不要换成"通过"
   approved_once: "已允许一次",
+  approved_task: "本任务内已允许",
   approved_always: "已允许并记住",
   denied: "已拒绝",
   // 超时不是用户拒绝的，文案必须区分开，否则用户会以为自己拒过
@@ -35,6 +36,7 @@ export type StatusTone = "ok" | "bad" | "warn";
 
 const STATUS_TONE: Record<DecidedStatus, StatusTone> = {
   approved_once: "ok",
+  approved_task: "ok",
   approved_always: "ok",
   denied: "bad",
   expired: "warn",

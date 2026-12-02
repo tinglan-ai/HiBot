@@ -41,7 +41,7 @@ export function ApprovalGlyph(): React.JSX.Element {
 
 /**
  * 审批卡。这是产品的"闸门"：没有它，工具就等于把用户的电脑交出去。
- * 三类不显示"总是允许"：递归删除、系统目录、密钥读取（grantScope 为 null）。
+ * 三类不显示"总是允许"与"本任务内允许"：递归删除、系统目录、密钥读取（grantScope 为 null）。
  *
  * 卡片和审批中心的待办行共用这个组件（testIdPrefix 只影响测试选择器，不影响逻辑）：
  * 待办里再复制一份按钮和文案，迟早会出现"会话里显示影响面、面板里不显示"的漂移。
@@ -53,7 +53,7 @@ export function ApprovalCard({
   embedded = false,
 }: {
   approval: ApprovalWithAuthor;
-  onDecide: (id: string, decision: "once" | "always" | "deny") => void;
+  onDecide: (id: string, decision: "once" | "task" | "always" | "deny") => void;
   /** 审批中心用 pending：保留原有 data-testid= pending-deny 等选择器 */
   testIdPrefix?: string;
   /** 嵌在待办列表里：去掉卡片自己的边框与底色，避免双层框 */
@@ -125,8 +125,8 @@ export function ApprovalCard({
       ) : null}
       {decidable ? (
         <div className="approval__actions">
-          {/* 从左到右：拒绝（文字）→ 总是允许（描边）→ 允许这一次（实心主操作）。
-              主操作靠"实心品牌色"这一件事表态，其余两个只做退让，不抢视线。 */}
+          {/* 从左到右：拒绝（文字）→ 总是允许（描边）→ 本任务内允许（描边）→ 允许这一次（实心主操作）。
+              主操作靠"实心品牌色"这一件事表态，其余按钮只做退让，不抢视线。 */}
           <button
             className="btn btn--text btn--danger"
             data-testid={`${testIdPrefix}-deny`}
@@ -135,13 +135,24 @@ export function ApprovalCard({
             拒绝
           </button>
           {approval.grantScope ? (
-            <button
-              className="btn btn--ghost"
-              data-testid={`${testIdPrefix}-always`}
-              onClick={() => onDecide(approval.id, "always")}
-            >
-              总是允许
-            </button>
+            <>
+              <button
+                className="btn btn--ghost"
+                data-testid={`${testIdPrefix}-always`}
+                onClick={() => onDecide(approval.id, "always")}
+              >
+                总是允许
+              </button>
+              <button
+                className="btn btn--ghost"
+                data-testid={`${testIdPrefix}-task`}
+                title="任务结束后失效"
+                aria-label="本任务内允许（任务结束后失效）"
+                onClick={() => onDecide(approval.id, "task")}
+              >
+                本任务内允许
+              </button>
+            </>
           ) : null}
           <button
             className="btn"

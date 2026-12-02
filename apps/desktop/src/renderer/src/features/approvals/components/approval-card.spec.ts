@@ -32,14 +32,15 @@ describe("ApprovalCard", () => {
     expect(html).toContain('data-testid="approval-target"');
     expect(html).toContain("C:\\work\\build");
     expect(html).toContain('data-testid="approval-copy"');
-    // 递归删除不提供"总是允许"
+    // 递归删除不提供"总是允许"和"本任务内允许"
     expect(html).not.toContain('data-testid="approval-always"');
+    expect(html).not.toContain('data-testid="approval-task"');
   });
 
   it("审批中心待办用 embedded 前缀：选择器保持 pending-*", () => {
     const html = renderToStaticMarkup(
       createElement(ApprovalCard, {
-        approval: { ...base, status: "suspended" },
+        approval: { ...base, status: "suspended", grantScope: "exact_args" },
         onDecide: () => undefined,
         testIdPrefix: "pending",
         embedded: true,
@@ -48,6 +49,7 @@ describe("ApprovalCard", () => {
     expect(html).toContain('data-testid="pending-card"');
     expect(html).toContain('data-testid="pending-suspended"');
     expect(html).toContain('data-testid="pending-target"');
+    expect(html).toContain('data-testid="pending-task"');
     expect(html).toContain("approval--embedded");
   });
 
@@ -84,6 +86,7 @@ describe("ApprovalCard", () => {
     const html = render({ ...base, status: "revoked" });
     expect(html).not.toContain('data-testid="approval-once"');
     expect(html).not.toContain('data-testid="approval-deny"');
+    expect(html).not.toContain('data-testid="approval-task"');
     expect(html).not.toContain('data-testid="approval-always"');
   });
 
@@ -101,10 +104,19 @@ describe("ApprovalCard", () => {
     );
   });
 
-  it("按钮分三档：主操作实心、记住描边、拒绝是文字危险按钮", () => {
+  it("按钮分四档：主操作实心、记住与本任务内描边（在总是允许与允许这一次之间）、拒绝是文字危险按钮", () => {
     const html = render({ ...base, highRisk: false, grantScope: "exact_args" });
     expect(html).toContain('class="btn btn--text btn--danger" data-testid="approval-deny"');
     expect(html).toContain('class="btn btn--ghost" data-testid="approval-always"');
+    expect(html).toContain('class="btn btn--ghost" data-testid="approval-task"');
+    expect(html).toContain("本任务内允许");
+    expect(html).toContain("任务结束后失效");
     expect(html).toContain('class="btn" data-testid="approval-once"');
+    const alwaysIdx = html.indexOf('data-testid="approval-always"');
+    const taskIdx = html.indexOf('data-testid="approval-task"');
+    const onceIdx = html.indexOf('data-testid="approval-once"');
+    expect(alwaysIdx).toBeGreaterThan(-1);
+    expect(taskIdx).toBeGreaterThan(alwaysIdx);
+    expect(onceIdx).toBeGreaterThan(taskIdx);
   });
 });

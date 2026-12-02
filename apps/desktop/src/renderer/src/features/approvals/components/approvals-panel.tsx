@@ -98,7 +98,7 @@ export function ApprovalsPanel({
   /** 界面认为现在断线了：点批准不会生效，要在按之前就说清楚 */
   offline?: boolean;
   onClose: () => void;
-  onDecide: (id: string, decision: "once" | "always" | "deny") => void;
+  onDecide: (id: string, decision: "once" | "task" | "always" | "deny") => void;
   onRevoke: (fingerprint: string) => void;
 }): React.JSX.Element {
   const [tab, setTab] = useState<ApprovalTab>("pending");
@@ -562,7 +562,9 @@ function matchesDecision(status: ApprovalSummary["status"], filter: DecisionFilt
   if (filter === "all") return true;
   // 还没落定的不是历史结论（宿主不该返回，但接到了也别让它冒充"拒绝"）
   if (status === "pending" || status === "suspended") return false;
-  if (filter === "approved") return status === "approved_once" || status === "approved_always";
+  if (filter === "approved") {
+    return status === "approved_once" || status === "approved_task" || status === "approved_always";
+  }
   if (filter === "denied") return status === "denied";
   if (filter === "revoked") return status === "revoked";
   return status === "expired";

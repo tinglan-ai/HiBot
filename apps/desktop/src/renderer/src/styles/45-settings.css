@@ -460,7 +460,6 @@ input.settings__checkbox[type="radio"]:focus-visible {
   text-align: left;
 }
 
-/* 窄窗：32px 的外圈留白太贵，面板贴边会让可读宽度多出 32px */
 .skills-settings__header {
   display: flex;
   align-items: flex-start;
@@ -565,6 +564,7 @@ input.settings__checkbox[type="radio"]:focus-visible {
 .skill-mentions__main { display: grid; min-width: 220px; gap: 2px; }
 .skill-mentions__main small { overflow: hidden; color: var(--color-text-secondary); text-overflow: ellipsis; white-space: nowrap; }
 
+/* 窄窗：32px 的外圈留白太贵，面板贴边会让可读宽度多出 32px */
 @media (max-width: 700px) {
   .skills-settings__layout { grid-template-columns: 1fr; }
 }
