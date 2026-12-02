@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SearchResponseWithTitles } from "@hibot/protocol";
 import {
   auth,
   createSession,
@@ -251,6 +252,20 @@ describe("删除会话（软删）", () => {
 });
 
 describe("搜索消息", () => {
+  it("scope=titles 只返回标题，scope=all 同时返回标题和消息", async () => {
+    const { app, db } = makeHost();
+    const sessionId = await createSession(app);
+    await rename(app, sessionId, "预算复盘标题");
+    await send(app, sessionId, "讨论预算执行", "scope-1");
+    const titles = await search(app, qs("预算", "&agentId=default&scope=titles"));
+    expect(await titles.json()).toMatchObject({ hits: [], sessions: [{ sessionId, title: "预算复盘标题", score: 1 }] });
+    const all = await search(app, qs("预算", "&agentId=default&scope=all"));
+    const allBody = SearchResponseWithTitles.parse(await all.json());
+    expect(allBody.hits.length).toBeGreaterThan(0);
+    expect(allBody.sessions).toHaveLength(1);
+    db.close();
+  });
+
   it("用户与助手消息都命中，片段带关键词，标题与 Bot 一起返回", async () => {
     const provider = scriptedProvider([textEvents("预算按人头分就行")]);
     const { app, db } = makeHost({ provider });

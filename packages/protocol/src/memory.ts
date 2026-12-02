@@ -50,6 +50,8 @@ export const MemoryEntry = z.object({
   secret: z.boolean().optional(),
 });
 export type MemoryEntry = z.infer<typeof MemoryEntry>;
+export const MemorySearchEntry = MemoryEntry.extend({ score: z.number() });
+export const MemorySearchResponse = z.object({ entries: z.array(MemorySearchEntry) });
 
 /**
  * 一个 Bot 的记忆全貌。

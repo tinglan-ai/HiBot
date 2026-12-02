@@ -146,7 +146,7 @@ function recordingProvider(seen: unknown[]): { id: string; chat: (r: never) => A
 describe("gateToolsByCapability：只在确定不支持时降级", () => {
   it("不支持：摘掉 tools，并在系统提示后补一句", async () => {
     const seen: unknown[] = [];
-    const gated = gateToolsByCapability(recordingProvider(seen), { tools: false, ...TOOLS_ONLY, reason: "r", probedAt: NOW });
+    const gated = gateToolsByCapability(recordingProvider(seen), { tools: false, ...TOOLS_ONLY, embeddings: "unknown", reason: "r", probedAt: NOW });
     for await (const _ of gated.chat({
       model: "m",
       tools: [PROBE_TOOL],
@@ -166,7 +166,7 @@ describe("gateToolsByCapability：只在确定不支持时降级", () => {
 
   it("没有系统提示时补一条在最前面", async () => {
     const seen: unknown[] = [];
-    const gated = gateToolsByCapability(recordingProvider(seen), { tools: false, ...TOOLS_ONLY, reason: "r", probedAt: NOW });
+    const gated = gateToolsByCapability(recordingProvider(seen), { tools: false, ...TOOLS_ONLY, embeddings: "unknown", reason: "r", probedAt: NOW });
     for await (const _ of gated.chat({ model: "m", messages: [{ role: "user", content: "hi" }] })) {
       // 跑完
     }
@@ -177,8 +177,8 @@ describe("gateToolsByCapability：只在确定不支持时降级", () => {
 
   it("支持与未知都原样放行（宁可赌一次，也不让能用的模型失去能力）", () => {
     const inner = recordingProvider([]);
-    expect(gateToolsByCapability(inner, { tools: true, ...TOOLS_ONLY, reason: "r", probedAt: NOW })).toBe(inner);
-    expect(gateToolsByCapability(inner, { tools: "unknown", ...TOOLS_ONLY, reason: "r", probedAt: NOW })).toBe(inner);
+    expect(gateToolsByCapability(inner, { tools: true, ...TOOLS_ONLY, embeddings: "unknown", reason: "r", probedAt: NOW })).toBe(inner);
+    expect(gateToolsByCapability(inner, { tools: "unknown", ...TOOLS_ONLY, embeddings: "unknown", reason: "r", probedAt: NOW })).toBe(inner);
   });
 });
 
@@ -516,8 +516,8 @@ describe("探测真的发一次带工具的请求，结论进缓存", () => {
       const { catalog, providerId } = setup(gateway);
       const first = await catalog.probeCapabilities(providerId);
       expect(first.tools).toBe(false);
-      // 三项能力 = 三次极小请求：先 tools，再 stream，最后 reasoning
-      expect(gateway.requests).toHaveLength(3);
+      // 四项能力 = 四次极小请求：先 tools，再 stream、reasoning、embeddings
+      expect(gateway.requests).toHaveLength(4);
       expect(gateway.requests[0]?.path).toBe("/v1/chat/completions");
       // 密钥只进请求头（界面永远看不到明文）：这里只确认它真的带上了
       expect(gateway.requests[0]?.authorization).toMatch(/^Bearer sk-/);
@@ -551,10 +551,10 @@ describe("探测真的发一次带工具的请求，结论进缓存", () => {
 
       const second = await catalog.probeCapabilities(providerId);
       expect(second).toEqual(first);
-      expect(gateway.requests).toHaveLength(3);
+      expect(gateway.requests).toHaveLength(4);
 
       await catalog.probeCapabilities(providerId, { refresh: true });
-      expect(gateway.requests).toHaveLength(6);
+      expect(gateway.requests).toHaveLength(8);
     } finally {
       await gateway.close();
     }
@@ -597,8 +597,8 @@ describe("探测真的发一次带工具的请求，结论进缓存", () => {
       expect(Object.keys(file.probes)).toHaveLength(1);
       // 反向也要成立：写清单不能把探测结果抹掉（这正是"同一份文件分两个区"的代价）
       expect((await catalog.probeCapabilities(providerId)).tools).toBe(false);
-      // 探测 3 次 + 拉清单 1 次
-      expect(gateway.requests).toHaveLength(4);
+      // 探测 4 次 + 拉清单 1 次
+      expect(gateway.requests).toHaveLength(5);
     } finally {
       await gateway.close();
     }

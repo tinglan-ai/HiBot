@@ -59,6 +59,10 @@ const toSession = (r: RawSession): SessionRow => ({
 
 export function createSessionsRepo(db: Db) {
   return {
+    searchTitles(agentId: string, query: string, limit: number): Array<{ sessionId: string; title: string; score: number }> {
+      const rows = allRows<{ id: string; title: string }>(db, `SELECT id, title FROM sessions WHERE deleted_at IS NULL AND agent_id = ? AND title IS NOT NULL AND title LIKE ? ORDER BY updated_at DESC, rowid DESC LIMIT ?`, agentId, `%${query}%`, Math.max(1, Math.trunc(limit)));
+      return rows.map((row) => ({ sessionId: row.id, title: row.title, score: 1 }));
+    },
     /**
      * 建会话。
      *

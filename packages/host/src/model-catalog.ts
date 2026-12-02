@@ -38,6 +38,8 @@ export interface ModelList {
   stale: boolean;
   /** 上游失败的原因（人话，已擦过密钥）。stale 为 true 时才有 */
   staleReason?: string;
+  embeddings?: boolean | "unknown";
+  embeddingsReason?: string;
 }
 
 export type ModelCatalogErrorCode = "not_found" | "no_key" | "upstream";
@@ -57,6 +59,7 @@ export class ModelCatalogError extends Error {
 }
 
 export interface ModelCatalog {
+  peekCapabilities?(providerId: string): { embeddings: boolean | "unknown"; embeddingsReason?: string } | null;
   /**
    * 某个网关能看到的模型。
    *
@@ -161,6 +164,8 @@ function parseProbes(raw: unknown): Record<string, ModelCapabilities> {
     const streamReason = item["streamReason"];
     const reasoning = item["reasoning"];
     const reasoningReason = item["reasoningReason"];
+    const embeddings = item["embeddings"];
+    const embeddingsReason = item["embeddingsReason"];
     const reason = item["reason"];
     const probedAt = item["probedAt"];
     if (tools !== true && tools !== false && tools !== "unknown") continue;
@@ -179,9 +184,11 @@ function parseProbes(raw: unknown): Record<string, ModelCapabilities> {
        * （没有统一参数可以关掉思考），所以旧条目读成 unknown 只是徽标少了一枚结论。
        */
       reasoning: reasoning === true || reasoning === false ? reasoning : "unknown",
+      embeddings: embeddings === true || embeddings === false ? embeddings : "unknown",
       reason,
       ...(typeof streamReason === "string" ? { streamReason } : {}),
       ...(typeof reasoningReason === "string" ? { reasoningReason } : {}),
+      ...(typeof embeddingsReason === "string" ? { embeddingsReason } : {}),
       probedAt,
     };
   }
@@ -312,6 +319,13 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
   const probeTtlMs = options.probeTtlMs ?? DEFAULT_PROBE_TTL_MS;
   const now = options.now ?? Date.now;
   const cachePath = join(dataDir, MODELS_CACHE_FILE);
+  function cachedEmbedding(key: string): { embeddings: boolean | "unknown"; embeddingsReason?: string } {
+    const value = readCache(cachePath).probes[key];
+    return value === undefined ? { embeddings: "unknown" } : {
+      embeddings: value.embeddings ?? "unknown",
+      ...(value.embeddingsReason === undefined ? {} : { embeddingsReason: value.embeddingsReason }),
+    };
+  }
 
   /**
    * 发一次真实但极小的探测请求。
@@ -384,11 +398,32 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
       (res) => res.text(),
       REASONING_BODY_LIMIT,
     );
+    let embeddingsResponse: ProbeResponse;
+    try {
+      const response = await doFetch(`${baseURL}/embeddings`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ model, input: "hibot probe" }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      embeddingsResponse = { status: response.status, bodyText: sanitizeDetail(await response.text().catch(() => ""), apiKey) };
+    } catch (error) {
+      const reason = error instanceof Error && error.name === "TimeoutError"
+        ? `网关没有响应（超过 ${Math.round(timeoutMs / 1000)} 秒）`
+        : sanitizeDetail(`连不上网关：${error instanceof Error ? error.message : String(error)}`, apiKey);
+      embeddingsResponse = { status: 0, bodyText: reason };
+    }
+    const embeddingResult: Pick<ModelCapabilities, "embeddings" | "embeddingsReason"> = embeddingsResponse.status >= 200 && embeddingsResponse.status < 300
+      ? { embeddings: true, embeddingsReason: "网关接受 embeddings 请求" }
+      : embeddingsResponse.status >= 400 && embeddingsResponse.status < 500
+        ? { embeddings: false, embeddingsReason: `网关不支持 embeddings（HTTP ${embeddingsResponse.status}）` }
+        : { embeddings: "unknown", embeddingsReason: embeddingsResponse.status === 0 ? embeddingsResponse.bodyText : `网关响应异常（HTTP ${embeddingsResponse.status}）` };
     const at = now();
     return {
       ...classifyProbe(toolsResponse, at),
       ...classifyStreamProbe(streamResponse),
       ...classifyReasoningProbe(reasoningResponse),
+      ...embeddingResult,
     };
   }
 
@@ -460,6 +495,11 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
   }
 
   return {
+    peekCapabilities(providerId) {
+      const provider = readProvidersConfig(dataDir).providers.find((candidate) => candidate.id === providerId);
+      if (provider === undefined) return null;
+      return cachedEmbedding(capabilityCacheKey(providerId, provider.baseURL, keySuffixOf(provider), provider.model));
+    },
     async listModels(providerId, listOptions = {}) {
       const refresh = listOptions.refresh === true;
       const config = readProvidersConfig(dataDir);
@@ -470,12 +510,14 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
       if (apiKey === null) throw new ModelCatalogError("no_key", "还没填 API Key");
 
       const key = cacheKeyOf(providerId, provider.baseURL, keySuffixOf(provider));
+      const probeKey = capabilityCacheKey(providerId, provider.baseURL, keySuffixOf(provider), provider.model);
+      const embeddingStatus = (): Pick<ModelList, "embeddings" | "embeddingsReason"> => cachedEmbedding(probeKey);
       const at = now();
 
       if (!refresh) {
         const cached = readCache(cachePath).entries[key];
         if (cached !== undefined && at - cached.fetchedAt < ttlMs) {
-          return { models: cached.models, fetchedAt: cached.fetchedAt, fromCache: true, stale: false };
+          return { models: cached.models, fetchedAt: cached.fetchedAt, fromCache: true, stale: false, ...embeddingStatus() };
         }
       }
 
@@ -484,7 +526,7 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
         // 同一个飞行中请求可能失败：等它的一方也享受同一条退路，否则两条并发路径的结论会不一样
         try {
           const result = await pending;
-          return { ...result, fromCache: false, stale: false };
+          return { ...result, fromCache: false, stale: false, ...embeddingStatus() };
         } catch (error) {
           const fallback = staleFallback(key, error, refresh);
           if (fallback !== null) return fallback;
@@ -515,7 +557,7 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
       inFlight.set(key, flight);
       try {
         const result = await flight;
-        return { ...result, fromCache: false, stale: false };
+        return { ...result, fromCache: false, stale: false, ...embeddingStatus() };
       } catch (error) {
         const fallback = staleFallback(key, error, refresh);
         if (fallback !== null) return fallback;
@@ -532,11 +574,11 @@ export function createModelCatalog(options: ModelCatalogOptions): ModelCatalog {
       const at = now();
       // 配置不全不是"探测失败"，是一个还得先补的前提：说清楚缺哪一项，别让用户以为网关坏了
       if (provider.baseURL === "") {
-        return { tools: "unknown", stream: "unknown", reasoning: "unknown", reason: "还没填网关地址", probedAt: at };
+        return { tools: "unknown", stream: "unknown", reasoning: "unknown", embeddings: "unknown", reason: "还没填网关地址", probedAt: at };
       }
       const apiKey = provider.keyId === null ? null : secrets.get(provider.keyId);
       if (apiKey === null) {
-        return { tools: "unknown", stream: "unknown", reasoning: "unknown", reason: "还没填 API Key", probedAt: at };
+        return { tools: "unknown", stream: "unknown", reasoning: "unknown", embeddings: "unknown", reason: "还没填 API Key", probedAt: at };
       }
 
       const key = capabilityCacheKey(providerId, provider.baseURL, keySuffixOf(provider), provider.model);

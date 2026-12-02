@@ -25,7 +25,8 @@ import {
   SaveModelSettingsInput,
   SavePermissionInput,
   SaveProviderInput,
-  SearchResponse,
+  SearchResponseWithTitles,
+  SearchScope,
   SendMessageInput,
   SessionMessagesResponse,
   StopTaskResult,
@@ -2175,7 +2176,11 @@ export function buildApp(options: BuildAppOptions): Hono {
       ? Math.min(Math.max(Math.trunc(rawLimit), 1), SEARCH_MAX_LIMIT)
       : SEARCH_DEFAULT_LIMIT;
 
-    return c.json(SearchResponse.parse({ hits: messages.search({ agentId, query: q, limit }) }));
+    const scope = SearchScope.safeParse(c.req.query("scope") ?? "messages");
+    if (!scope.success) return c.json(makeProblem("VALIDATION_FAILED", { detail: "搜索范围不合法。" }), 400);
+    const hits = scope.data === "titles" ? [] : messages.search({ agentId, query: q, limit });
+    const titleHits = scope.data === "messages" ? undefined : sessions.searchTitles(agentId, q, limit);
+    return c.json(SearchResponseWithTitles.parse({ hits, ...(titleHits === undefined ? {} : { sessions: titleHits }) }));
   });
 
   /**
@@ -3161,7 +3166,8 @@ export function buildApp(options: BuildAppOptions): Hono {
     const refresh = raw === "1" || raw === "true";
     try {
       const list = await modelCatalog.listModels(c.req.param("id"), { refresh });
-      return c.json(ProviderModels.parse(list));
+      const cached = modelCatalog.peekCapabilities?.(c.req.param("id"));
+      return c.json(ProviderModels.parse({ ...list, embeddings: cached?.embeddings ?? "unknown", ...(cached?.embeddingsReason === undefined ? {} : { embeddingsReason: cached.embeddingsReason }) }));
     } catch (error) {
       if (!(error instanceof ModelCatalogError)) throw error;
       if (error.code === "not_found") {

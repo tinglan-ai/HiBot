@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import {
   AgentMemory,
   MemoryVersions,
+  MemorySearchResponse,
   RestoreMemoryInput,
   SaveMemoryInput,
   makeProblem,
@@ -11,6 +12,8 @@ import {
 import type { MemoryService } from "@hibot/store";
 import type { AgentsRepo, MemoryHandle } from "./ports.js";
 import { scanText } from "./secret-scan.js";
+import { fuseRRF } from "./retrieval.js";
+import { similarity } from "@hibot/store";
 
 /**
  * 长期记忆的 HTTP 面（《10-架构/03》§5）。
@@ -111,6 +114,24 @@ export function createMemoryRoutes(input: { memory: MemoryService; agents: Agent
     const id = c.req.param("id");
     if (!agentExists(id)) return c.json(notFound(id), 404);
     return c.json(snapshot(id));
+  });
+
+  app.get(`${API_PREFIX}/agents/:id/memory/search`, (c) => {
+    const id = c.req.param("id");
+    if (!agentExists(id)) return c.json(notFound(id), 404);
+    const q = (c.req.query("q") ?? "").trim();
+    if (q === "" || q.length > 200) return c.json(makeProblem("VALIDATION_FAILED", { detail: "搜索词要 1-200 个字。" }), 400);
+    const rawLimit = Number(c.req.query("limit") ?? 20);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50) : 20;
+    const entries = markSecrets(memory.read(id).entries);
+    const keyword = entries.filter((entry) => entry.content.toLocaleLowerCase().includes(q.toLocaleLowerCase())).map((entry) => ({ key: entry.content, entry, score: 1 }));
+    const approximate = entries
+      .map((entry) => ({ key: entry.content, entry, score: similarity(q, entry.content) }))
+      .filter((hit) => hit.score > 0)
+      .toSorted((a, b) => b.score - a.score);
+    const precise = q.includes('"') || q.includes("“") || q.includes("”");
+    const hits = fuseRRF(approximate, keyword, precise ? { wSemantic: 0.2, wKeyword: 0.8 } : {}).slice(0, limit);
+    return c.json(MemorySearchResponse.parse({ entries: hits.map((hit) => ({ ...hit.entry, score: hit.score ?? 0 })) }));
   });
 
   app.put(`${API_PREFIX}/agents/:id/memory`, async (c) => {

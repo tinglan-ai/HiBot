@@ -171,6 +171,8 @@ export type ModelTestResult = z.infer<typeof ModelTestResult>;
  * 也因此只能由用户点「检测」触发，绝不自动探测（自动探测 = 悄悄花钱）。
  */
 export const ModelCapabilities = z.object({
+  embeddings: z.union([z.boolean(), z.literal("unknown")]).default("unknown"),
+  embeddingsReason: z.string().optional(),
   /**
    * true = 确认支持工具调用；false = 确认不支持；"unknown" = 不知道。
    *
@@ -237,5 +239,7 @@ export const ProviderModels = z.object({
   stale: z.boolean().default(false),
   /** 上游失败的人话原因。只有 stale 为 true 时才给，用作悬停说明 */
   staleReason: z.string().optional(),
+  embeddings: z.union([z.boolean(), z.literal("unknown")]).default("unknown"),
+  embeddingsReason: z.string().optional(),
 });
 export type ProviderModels = z.infer<typeof ProviderModels>;

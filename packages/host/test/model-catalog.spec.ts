@@ -295,3 +295,31 @@ describe("模型清单缓存", () => {
     }
   });
 });
+
+describe("embeddings 能力探测", () => {
+  it("2xx 为 true、4xx 为 false、5xx 为 unknown，缓存命中不重探", async () => {
+    let status = 200;
+    const gateway = await startGateway((req, res) => {
+      if (req.url?.endsWith("/embeddings")) {
+        res.writeHead(status);
+        res.end("{}");
+        return;
+      }
+      modelsReply(["m-a"])(req, res);
+    });
+    try {
+      const { catalog, providerId } = setup(gateway);
+      const first = await catalog.probeCapabilities(providerId, { refresh: true });
+      expect(first.embeddings).toBe(true);
+      const requests = gateway.requests.length;
+      expect((await catalog.probeCapabilities(providerId)).embeddings).toBe(true);
+      expect(gateway.requests).toHaveLength(requests);
+      status = 404;
+      expect((await catalog.probeCapabilities(providerId, { refresh: true })).embeddings).toBe(false);
+      status = 500;
+      expect((await catalog.probeCapabilities(providerId, { refresh: true })).embeddings).toBe("unknown");
+    } finally {
+      await gateway.close();
+    }
+  });
+});

@@ -42,6 +42,10 @@ export type SearchHit = z.infer<typeof SearchHit>;
 
 export const SearchResponse = z.object({ hits: z.array(SearchHit) });
 export type SearchResponse = z.infer<typeof SearchResponse>;
+export const SearchScope = z.enum(["messages", "titles", "all"]);
+export type SearchScope = z.infer<typeof SearchScope>;
+export const SessionTitleHit = z.object({ sessionId: z.string(), title: z.string(), score: z.number() });
+export const SearchResponseWithTitles = SearchResponse.extend({ sessions: z.array(SessionTitleHit).optional() });
 
 /**
  * 一条回复是"被谁委派"来的（多智能体协作）。

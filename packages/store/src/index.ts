@@ -97,6 +97,7 @@ export {
   type MemoryService,
   type MemoryStore,
 } from "./memory.js";
+export { similarity } from "./memory.js";
 
 /** 迁移文件目录（相对本包解析，宿主直接用它，不猜路径）。 */
 export function defaultMigrationsDir(): string {
