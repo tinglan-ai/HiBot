@@ -413,18 +413,18 @@ providers:
 
 ### 换一台电脑：从 clone 到能跑
 
-只需要 **Node 24+**（自带 corepack）与一个 Git。**不要全局装 pnpm**——仓库锁的是 corepack 那条路。
+只需要 **Node ≥22.12**（本项目实测 **v26.3.0**）与 **pnpm ≥9**（实测 **9.15.0**），外加一个 Git。
+**Node 26 起不再自带包管理器转发层**，所以这里直接调用 pnpm——先 `npm i -g pnpm` 装一个即可（早期版本靠它转发，那条路已不需要）。
 
 ```bash
 git clone https://github.com/tinglan-ai/HiBot.git && cd HiBot
 
-corepack enable                 # 一次性：让 corepack 接管 pnpm
-corepack pnpm install           # 装依赖（有网时去掉 --offline）
+pnpm install                    # 装依赖（有网时去掉 --offline）
 
 # ★ 先构建工作区包，再做别的
-corepack pnpm -r --filter "./packages/**" build
+pnpm -r --filter "./packages/**" build
 
-corepack pnpm dev               # 起开发环境（Electron 窗口）
+pnpm dev                        # 起开发环境（Electron 窗口）
 ```
 
 > **第 4 步不能省。** `apps/desktop` 依赖 `@hibot/protocol`、`@hibot/store`、`@hibot/host` 的
@@ -434,24 +434,24 @@ corepack pnpm dev               # 起开发环境（Electron 窗口）
 ### 常用命令
 
 ```bash
-corepack pnpm -r --filter "./packages/**" build   # 构建工作区包（改 packages/ 后必跑）
-corepack pnpm dev                                 # 开发环境
-corepack pnpm -r test                             # 全部单测（约 1760 条）
-corepack pnpm -r typecheck                        # 六个 tsconfig 全过
-corepack pnpm lint                                # oxlint --deny-warnings
+pnpm -r --filter "./packages/**" build   # 构建工作区包（改 packages/ 后必跑）
+pnpm dev                                 # 开发环境
+pnpm -r test                             # 全部单测（当前 2137 通过 / 8 跳过）
+pnpm -r typecheck                        # 六个 tsconfig 全过
+pnpm lint                                # check-as + oxlint --deny-warnings
 npx playwright test                               # 端到端（真 Electron，全量约 55 分钟）
 npx playwright test e2e/cards.spec.ts --workers=1  # 只跑一个 spec（够快，推荐）
-corepack pnpm build                               # 生产构建
-corepack pnpm package:win                         # Windows 安装包（四步校验，见下）
+pnpm build                               # 生产构建
+pnpm package:win                         # Windows 安装包（四步校验，见下）
 
 # 真模型验收（默认全跳过：要花钱、要网络、要等真模型）
 # 先把三件套写进 docs-internal/.local/real-gateway.env（已 gitignore）：
 #   HIBOT_REAL_BASE_URL / HIBOT_REAL_API_KEY / HIBOT_REAL_MODEL
 set -a; . docs-internal/.local/real-gateway.env; set +a
-corepack pnpm test:live                           # 宿主层 7 条（真回合循环，约 20 秒）
-corepack pnpm e2e:real                            # 界面层 5 条（真 Electron，约 40 秒）
+pnpm test:live                           # 宿主层 7 条（真回合循环，约 20 秒）
+pnpm e2e:real                            # 界面层 5 条（真 Electron，约 40 秒）
 # 真生图网关（一次约一张图的钱，1–4 分钟）：HIBOT_IMAGE_* 三件套写在 image-gateway.env
-corepack pnpm e2e:image-real                      # 审批 → 真生成 → 对话里解码 → 工作区落文件
+pnpm e2e:image-real                      # 审批 → 真生成 → 对话里解码 → 工作区落文件
 ```
 
 > 这两个开关存在的原因写在《[30-工程/03-测试策略](docs-internal/30-工程/03-测试策略.md)》§4.4：
@@ -522,8 +522,8 @@ git clone git@github.com:tinglan-ai/HiBot.git && cd HiBot
 
 **拉完更新后记得三步**：
 
-1. `corepack pnpm install` —— 别人改过依赖时`pnpm-lock.yaml` 会变。
-2. 改过 `packages/` 就重跑 `corepack pnpm -r --filter "./packages/**" build`，否则 `apps/desktop` 读到的是旧 `dist`。
+1. `pnpm install` —— 别人改过依赖时`pnpm-lock.yaml` 会变。
+2. 改过 `packages/` 就重跑 `pnpm -r --filter "./packages/**" build`，否则 `apps/desktop` 读到的是旧 `dist`。
 3. **换行已统一为 LF**（`.gitattributes` 的 `* text=auto eol=lf`）：别让本机的 `core.autocrlf=true` 把整份文件变成 CRLF 再提交，那样每次 diff 都是整文件。
 
 **冲突高发区**：`README.md`、`docs-internal/00-产品/07-开发进度.md`（两边都爱写）。
