@@ -16,6 +16,8 @@
     "typecheck": "corepack pnpm -r typecheck",
     "lint": "node scripts/check-as.mjs --count && oxlint --deny-warnings --ignore-pattern \".recon/**\" .",
     "test": "corepack pnpm -r test",
+    "soak": "node scripts/soak.mjs",
+    "soak:smoke": "node scripts/soak.mjs --duration-ms=20000 --cycles=10 --interval-ms=100 --json",
     "package:win": "corepack pnpm -r build && corepack pnpm --filter @hibot/desktop package:win",
     "package:setup": "corepack pnpm -r --filter \"./packages/**\" build && node scripts/pack-setup.mjs --pack",
     "release:check": "node scripts/release.mjs --check",
