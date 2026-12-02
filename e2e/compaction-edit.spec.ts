@@ -241,20 +241,17 @@ test("摘要可编辑后进模型上下文，二次压缩升到 L2 且旧条标�
     expect(older[0]?.edited).toBe(true);
     expect(newer[0]?.superseded ?? false).toBe(false);
 
-    // 旧条读得到「已并入」。
-    // 注意口径：宿主在库里标 superseded 时只为**新**片段发 `part.updated`，旧片段的 DOM
-    // 不会自己重画——重进会话（这里用重载，等价于切走再切回）才是用户真正看到它的时机，
-    // 也是 P6 要求「刷新/重进后仍是编辑后的版本」的同一条路径。实时刷新缺失记为非阻塞。
-    await win.reload();
-    await win.waitForLoadState("domcontentloaded");
-    await expect(win.locator(".pill")).toHaveText(/已连接/, { timeout: 20_000 });
-    await dismissOnboarding(win);
-    const reloadedOld = win.locator('[data-testid=compaction-part][data-level="1"]').first();
-    await expect(reloadedOld.locator("[data-testid=compaction-superseded]")).toBeVisible({ timeout: 30_000 });
-    await expect(reloadedOld.locator("[data-testid=compaction-superseded]")).toHaveText("已并入");
-    // 编辑过的正文在重进后仍然是新内容（P6 的刷新保持）
-    await expect(reloadedOld.locator("[data-testid=compaction-edited]")).toBeVisible();
-    await expect(reloadedOld.locator("[data-testid=compaction-preview]")).toHaveText(EDITED);
+    // 旧条**不重载**就该显示「已并入」：宿主标 superseded 时对旧片段也发了
+// `message.part.updated`，renderer 收到后原地替换 content。这里不再 reload——
+// 一旦有人把那条事件漏发，这条断言会立刻红，而不是被一次重载悄悄掩盖。
+    const oldPart = win.locator('[data-testid=compaction-part][data-level="1"]').first();
+    await expect(oldPart.locator("[data-testid=compaction-superseded]")).toBeVisible({ timeout: 30_000 });
+    await expect(oldPart.locator("[data-testid=compaction-superseded]")).toHaveText("已并入");
+    // 编辑过的正文在同一会话里也仍然在（没有因实时替换被旧内容覆盖）
+    await expect(oldPart.locator("[data-testid=compaction-edited]")).toBeVisible();
+    await expect(oldPart.locator("[data-testid=compaction-preview]")).toHaveText(EDITED);
+    // 新条 L2 同时可见
+    await expect(win.locator('[data-testid=compaction-part][data-level="2"]').first()).toBeVisible();
 
     // ---- 第 5 步：两条摘要不能同时进 prompt ----
     const lastRequest = gateway.chatRequests.at(-1) ?? [];

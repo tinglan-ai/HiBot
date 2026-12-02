@@ -14,7 +14,7 @@
     "dev:host": "corepack pnpm --filter @hibot/host build && node packages/host/dist/cli.mjs",
     "build": "corepack pnpm -r build",
     "typecheck": "corepack pnpm -r typecheck",
-    "lint": "oxlint --deny-warnings --ignore-pattern \".recon/**\" .",
+    "lint": "node scripts/check-as.mjs --count && oxlint --deny-warnings --ignore-pattern \".recon/**\" .",
     "test": "corepack pnpm -r test",
     "package:win": "corepack pnpm -r build && corepack pnpm --filter @hibot/desktop package:win",
     "package:setup": "corepack pnpm -r --filter \"./packages/**\" build && node scripts/pack-setup.mjs --pack",
