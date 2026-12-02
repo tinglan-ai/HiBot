@@ -227,7 +227,7 @@ export function ApprovalsPanel({
         onKeyDown={keepFocusInside}
       >
         <h2 className="settings__title" id="approvals-title">
-          需要你
+          待你处理
         </h2>
 
         {/*

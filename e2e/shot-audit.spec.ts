@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -28,11 +29,13 @@ function cleanup(home: string): void {
   }
 }
 
-async function launch(home: string): Promise<{ app: ElectronApplication; win: Page }> {
-  const { ELECTRON_RUN_AS_NODE: _i, ...env } = process.env;
+async function launch(home: string, script: string | null = "echo"): Promise<{ app: ElectronApplication; win: Page }> {
+  const { ELECTRON_RUN_AS_NODE: _i, HIBOT_MOCK_SCRIPT: _m, ...env } = process.env;
   const app = await electron.launch({
     args: electronArgs(home),
-    env: { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: "echo" },
+    env: script === null
+      ? { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home }
+      : { ...env, HIBOT_HEADLESS: "1", HIBOT_HOME: home, HIBOT_MOCK_SCRIPT: script },
   });
   const win = await app.firstWindow();
   await win.waitForLoadState("domcontentloaded");
@@ -55,8 +58,16 @@ test("审计截图 @audit", async () => {
   try {
     const { win } = p;
 
-    // 首次启动的向导先过掉，否则挡住主界面
+    // 首次启动的向导：拍第 1、2 步后再跳过
     if ((await win.locator("[data-testid=onboarding]").count()) > 0) {
+      await win.waitForTimeout(300);
+      await win.screenshot({ path: join(outDir, "audit-onboarding-1.png") });
+      const next = win.locator("[data-testid=onboarding-next]");
+      if ((await next.count()) > 0) {
+        await next.click({ timeout: 5_000 }).catch(() => {});
+        await win.waitForTimeout(300);
+        await win.screenshot({ path: join(outDir, "audit-onboarding-2.png") });
+      }
       await win.locator("[data-testid=onboarding-skip]").click({ timeout: 5_000 }).catch(() => {});
       await expect(win.locator("[data-testid=onboarding]")).toHaveCount(0, { timeout: 10_000 });
     }
@@ -87,8 +98,29 @@ test("审计截图 @audit", async () => {
     await win.getByTestId("settings-nav-appearance").click();
     await win.waitForTimeout(300);
     await win.screenshot({ path: join(outDir, "audit-appearance.png") });
+    // 用量页（刚发过一轮消息，已有 token 数字）
+    await win.getByTestId("settings-nav-usage").click();
+    await expect(win.locator("[data-testid=usage-today-tokens]")).toBeVisible({ timeout: 20_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-usage.png") });
     await win.keyboard.press("Escape");
     await expect(win.locator("[data-testid=settings-panel]")).toHaveCount(0, { timeout: 10_000 });
+
+    // 记忆面板
+    await win.locator("[data-testid=open-memory]").click();
+    await expect(win.locator("[data-testid=memory-panel]")).toBeVisible({ timeout: 20_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-memory.png") });
+    await win.keyboard.press("Escape");
+    await win.waitForTimeout(300);
+
+    // Bot 表单弹窗（含头像、人格编辑）
+    await win.locator("[data-testid=bot-new]").click();
+    await expect(win.locator("[data-testid=bot-name]")).toBeVisible({ timeout: 20_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-bot-form.png") });
+    await win.keyboard.press("Escape");
+    await win.waitForTimeout(300);
 
     // 命令面板
     await win.keyboard.press("Control+k");
@@ -115,5 +147,81 @@ test("审计截图 @audit", async () => {
     await win.screenshot({ path: join(outDir, "audit-narrow.png") });
   } finally {
     await shut(p, home);
+  }
+
+  // 审批中心（含待审批卡片与高风险标记）
+  const approvalHome = mkdtempSync(join(tmpdir(), "hibot-audit-approval-"));
+  const ap = await launch(approvalHome, `tool_call:delete_path:${JSON.stringify({ path: "keep.txt" })}`);
+  try {
+    const { win } = ap;
+    if ((await win.locator("[data-testid=onboarding]").count()) > 0) {
+      await win.locator("[data-testid=onboarding-skip]").click({ timeout: 5_000 }).catch(() => {});
+      await expect(win.locator("[data-testid=onboarding]")).toHaveCount(0, { timeout: 10_000 });
+    }
+    await win.locator("[data-testid=composer]").fill("删掉 keep.txt");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await expect(win.locator("[data-testid=approval-badge]")).toBeVisible({ timeout: 20_000 });
+    await win.locator("[data-testid=open-approvals]").click();
+    await expect(win.locator("[data-testid=approvals-panel]")).toBeVisible({ timeout: 20_000 });
+    await expect(win.locator("[data-testid=pending-item]").first()).toBeVisible({ timeout: 10_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-approvals.png") });
+  } finally {
+    await shut(ap, approvalHome);
+  }
+
+  // 任务面板（含运行中任务）
+  const taskHome = mkdtempSync(join(tmpdir(), "hibot-audit-task-"));
+  const longCmd = `node -e "console.log('started'); setTimeout(() => {}, 60000)"`;
+  const tp = await launch(taskHome, `tool_call:run_command:${JSON.stringify({ command: longCmd })}`);
+  try {
+    const { win } = tp;
+    if ((await win.locator("[data-testid=onboarding]").count()) > 0) {
+      await win.locator("[data-testid=onboarding-skip]").click({ timeout: 5_000 }).catch(() => {});
+      await expect(win.locator("[data-testid=onboarding]")).toHaveCount(0, { timeout: 10_000 });
+    }
+    await win.locator("[data-testid=composer]").fill("跑个长任务");
+    await win.locator("[data-testid=composer]").press("Enter");
+    await expect(win.locator("[data-testid=jobs-badge]")).toBeVisible({ timeout: 30_000 });
+    await win.locator("[data-testid=open-jobs]").click();
+    await expect(win.locator("[data-testid=task-group-active]")).toBeVisible({ timeout: 20_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-tasks.png") });
+  } finally {
+    await shut(tp, taskHome);
+  }
+
+  // 引导向导第 1、2 步（不设 HIBOT_MOCK_SCRIPT，走真实首次启动向导）
+  const onboardingHome = mkdtempSync(join(tmpdir(), "hibot-audit-onboarding-"));
+  const gateway = createServer((req, res) => {
+    if (req.url?.endsWith("/models")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "audit-model" }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((done) => gateway.listen(0, "127.0.0.1", done));
+  const addr = gateway.address();
+  const baseURL = typeof addr === "object" && addr !== null ? `http://127.0.0.1:${addr.port}/v1` : "http://127.0.0.1:1/v1";
+  const ob = await launch(onboardingHome, null);
+  try {
+    const { win } = ob;
+    await expect(win.locator("[data-testid=onboarding]")).toBeVisible({ timeout: 20_000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-onboarding-1.png") });
+
+    await win.locator("[data-testid=onboarding-baseurl]").fill(baseURL);
+    await win.locator("[data-testid=onboarding-model]").fill("audit-model");
+    await win.locator("[data-testid=onboarding-apikey]").fill("sk-audit-test");
+    await win.locator("[data-testid=onboarding-test]").click();
+    await expect(win.locator("[data-testid=onboarding-next]")).toBeEnabled({ timeout: 15_000 });
+    await win.locator("[data-testid=onboarding-next]").click();
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: join(outDir, "audit-onboarding-2.png") });
+  } finally {
+    await shut(ob, onboardingHome);
+    await new Promise<void>((done) => gateway.close(() => done()));
   }
 });

@@ -155,7 +155,19 @@
   }
 
   .topbar__left {
-    gap: 4px;
+    gap: 8px;
+  }
+
+  .topbar__actions {
+    gap: 8px;
+  }
+
+  .topbar__actions > .pill {
+    margin-right: 0;
+  }
+
+  .topbar__actions > .pill::after {
+    right: -4px;
   }
 
   .brand,
@@ -163,9 +175,15 @@
     display: none;
   }
 
+  .btn.topbar__memory,
+  .btn.topbar__sessions,
   .topbar__actions > .btn {
-    padding: 0 8px;
+    padding: 0 7px;
     gap: 4px;
+  }
+
+  .topbar__bot {
+    max-width: 112px;
   }
 }
 

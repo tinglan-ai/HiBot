@@ -7,7 +7,7 @@
 .settings__panel--providers {
   --preferences-safe-bottom: var(--radius-xl);
   max-width: 840px;
-  height: auto;
+  height: fit-content;
   max-height: min(740px, 100%);
   padding: 0;
   display: grid;
@@ -27,16 +27,21 @@
 .preferences__header .dialog-close { position: static; }
 
 .preferences__layout {
+  position: relative;
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  padding-inline-start: 184px;
   min-height: 0;
 }
 
 .preferences__nav {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 184px;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 8px 10px var(--preferences-safe-bottom);
+  gap: 2px;
+  padding: 10px 10px var(--preferences-safe-bottom);
   overflow: auto;
   scrollbar-width: thin;
   background: var(--color-surface-2);
@@ -45,14 +50,14 @@
 
 .preferences__nav button {
   flex: none;
-  padding: 4px 10px;
+  padding: 6px 10px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-secondary);
   font: inherit;
-  font-size: var(--text-xs);
-  line-height: 18px;
+  font-size: var(--text-sm);
+  line-height: 20px;
   text-align: start;
   white-space: nowrap;
   cursor: pointer;
@@ -104,16 +109,16 @@
 }
 
 .preferences__group + .preferences__group {
-  margin-top: 3px;
-  padding-top: 4px;
+  margin-top: 6px;
+  padding-top: 8px;
   border-top: 1px solid var(--color-border);
 }
 
 .preferences__group-title {
-  padding: 1px 10px 2px;
+  padding: 2px 10px 3px;
   color: var(--color-text-tertiary);
   font-size: var(--text-2xs);
-  line-height: 14px;
+  line-height: 15px;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -129,7 +134,8 @@
   min-width: 0;
   overflow: auto;
   align-content: start;
-  padding: 20px 24px calc(var(--preferences-safe-bottom) + 10px);
+  padding: 20px 24px calc(var(--preferences-safe-bottom) + 12px);
+  scroll-padding-bottom: 72px;
   scrollbar-gutter: stable;
 }
 
@@ -148,6 +154,11 @@
   flex-wrap: wrap;
   border-top: 1px solid var(--color-border);
   background: var(--color-surface-2);
+  box-shadow: 0 -10px 18px -8px rgb(31 20 15 / 12%);
+}
+
+[data-theme="dark"] .preferences__provider-actions {
+  box-shadow: 0 -10px 18px -8px rgb(0 0 0 / 45%);
 }
 
 .preferences__provider-actions .settings__status:not(:empty) {
@@ -157,11 +168,14 @@
 
 @media (width < 900px) {
   .preferences__layout {
+    padding-inline-start: 0;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
   }
 
   .preferences__nav {
+    position: static;
+    width: auto;
     flex-direction: row;
     border-inline-end: 0;
     border-bottom: 1px solid var(--color-border);

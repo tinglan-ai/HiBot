@@ -449,13 +449,12 @@ input.settings__checkbox[type="radio"]:focus-visible {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 14px;
-  padding-top: 14px;
+  margin: 14px -24px -24px;
+  padding: 14px 24px 20px;
   border-top: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
   position: sticky;
-  bottom: 0;
+  bottom: -24px;
   z-index: 1;
-  padding-bottom: 0;
   background: var(--color-surface);
 }
 
