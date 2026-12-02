@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { LlmEvent, LlmProvider } from "@hibot/llm";
+import type { ModelRuntime } from "../src/model-runtime.js";
 import { buildOriginalPayload, compactionPrompt, estimatePromptTokens, planCompaction } from "../src/compaction.js";
+import { auth, createSession, makeHost } from "./helpers.js";
 
 const message = (seq: number, role: "user" | "assistant", text: string) => ({
   seq,
@@ -78,5 +81,58 @@ describe("压缩原文 payload", () => {
 
   it("空消息不进原文", () => {
     expect(buildOriginalPayload([identified(1, "user", "   ")]).original).toEqual([]);
+  });
+});
+
+describe("压缩摘要模型选择", () => {
+  it("摘要请求和用量记录都使用价格最低的模型", async () => {
+    const requests: string[] = [];
+    const provider = (id: string): LlmProvider => ({
+      id,
+      async *chat(request): AsyncGenerator<LlmEvent, void, void> {
+        requests.push(request.model);
+        yield { type: "text_delta", text: request.model === "deepseek-chat" ? "便宜模型摘要" : "主会话回复" };
+        yield { type: "usage", inputTokens: 10, outputTokens: 2 };
+        yield { type: "done", finishReason: "stop" };
+      },
+    });
+    const expensive = provider("expensive-provider");
+    const cheap = provider("cheap-provider");
+    const model = {
+      providers: () => ({
+        providers: [
+          { id: "expensive-provider", name: "贵价", baseURL: "https://expensive.invalid", model: "claude-opus-4", keyTail: "1111", configured: true, isDefault: true },
+          { id: "cheap-provider", name: "低价", baseURL: "https://cheap.invalid", model: "deepseek-chat", keyTail: "2222", configured: true, isDefault: false },
+        ],
+      }),
+      resolve: (agent?: { providerId?: string | null; model?: string | null }) => {
+        if (agent?.providerId === "cheap-provider") return { provider: cheap, model: "deepseek-chat" };
+        return { provider: expensive, model: "claude-opus-4" };
+      },
+    } as ModelRuntime;
+    const host = makeHost({ provider: null, modelRuntime: model });
+    const sessionId = await createSession(host.app);
+    for (let index = 0; index < 26; index += 1) {
+      const role = index % 2 === 0 ? "user" : "assistant";
+      const row = host.messages.append({ sessionId, role });
+      host.messages.appendPart({ messageId: row.message.id, kind: "text", content: `历史消息 ${index}` });
+      if (role === "assistant") host.messages.markCompleted(row.message.id);
+    }
+    for (let index = 0; index < 3; index += 1) {
+      host.usage.record({ sessionId, agentId: "default", providerId: "expensive-provider", model: "claude-opus-4", promptTokens: 60_000, completionTokens: 5 });
+    }
+
+    const before = host.usage.list().length;
+    const response = await host.app.request(`/v1/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ text: "继续", clientMessageId: "cheapest-compaction" }),
+    });
+    expect(response.status).toBe(200);
+    expect(requests).toContain("deepseek-chat");
+    expect(requests).toContain("claude-opus-4");
+    const added = host.usage.list().slice(before);
+    expect(added.find((row) => row.providerId === "cheap-provider")?.model).toBe("deepseek-chat");
+    host.db.close();
   });
 });
