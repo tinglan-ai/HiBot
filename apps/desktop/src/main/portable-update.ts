@@ -26,7 +26,23 @@ export type InstallLayout =
   | { state: "portable"; installDir: string }
   | { state: "rejected"; reason: string };
 
-export async function detectInstallLayout(installDir: string, dataDir: string): Promise<InstallLayout> {
+async function probeWritable(target: string): Promise<boolean> {
+  const probe = join(target, `.hibot-write-${process.pid}`);
+  try {
+    await writeFile(probe, "");
+    await rm(probe, { force: true });
+    return true;
+  } catch {
+    await rm(probe, { force: true }).catch(() => undefined);
+    return false;
+  }
+}
+
+export async function detectInstallLayout(
+  installDir: string,
+  dataDir: string,
+  canWrite: (target: string) => Promise<boolean> = probeWritable,
+): Promise<InstallLayout> {
   const target = resolve(installDir);
   if (target.toLowerCase() === resolve(dataDir).toLowerCase()) return { state: "rejected", reason: "应用目录不能与用户数据目录相同" };
   if (/(^|\\)Program Files(?: \(x86\))?(\\|$)/i.test(target)) return { state: "rejected", reason: "传统安装目录不支持便携自动更新，请手动安装更新包" };
@@ -35,9 +51,7 @@ export async function detectInstallLayout(installDir: string, dataDir: string): 
     await access(join(target, "resources", "app.asar"), constants.F_OK | constants.W_OK);
     const names = await readdir(target);
     if (names.some((name) => /^uninstall/i.test(name))) return { state: "rejected", reason: "检测到传统安装器目录，请手动安装更新包" };
-    const probe = join(target, `.hibot-write-${process.pid}`);
-    await writeFile(probe, "");
-    await rm(probe, { force: true });
+    if (!(await canWrite(target))) return { state: "rejected", reason: "应用目录不可写，请手动解压更新包覆盖后重启" };
     return { state: "portable", installDir: target };
   } catch {
     return { state: "rejected", reason: "应用目录不完整或不可写，请手动解压更新包覆盖后重启" };

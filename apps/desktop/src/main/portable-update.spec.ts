@@ -102,4 +102,13 @@ describe("portable update layout and replacement", () => {
     await writeFile(join(installerDir, "resources", "app.asar"), "x");
     expect(await detectInstallLayout(installerDir, paths.data)).toMatchObject({ state: "rejected" });
   });
+
+  it("accepts paths containing spaces and rejects read-only directories with manual guidance", async () => {
+    const paths = await layout();
+    expect(await detectInstallLayout(paths.app, paths.data)).toMatchObject({ state: "portable" });
+    const result = await detectInstallLayout(paths.app, paths.data, async () => false);
+    expect(result).toMatchObject({ state: "rejected" });
+    if (result.state === "rejected") expect(result.reason).toContain("手动解压");
+    expect(await readFile(join(paths.app, "HiBot.exe"), "utf8")).toBe("v0");
+  });
 });
