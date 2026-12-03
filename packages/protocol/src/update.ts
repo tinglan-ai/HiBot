@@ -1,75 +1,70 @@
 /**
- * 自动更新（M3 收尾）：本轮只做"检查"这一段。
- *
- * 为什么不一起做下载与安装：未签名的产物装上也会被 SmartScreen 拦、NSIS 要联网工具链，
- * 这台机器上验不了的事不写进文档（见《30-工程/04》§5 与交接文档 §3.1 的诚实边界）。
- * 所以这里只回答一个问题："有没有比我现在更新的版本，它在哪、说明是什么、摘要是什么"。
- *
- * 这里只放跨进程共享的形状与默认值，不放任何运行时依赖。
- */
+ * 鑷姩鏇存柊锛圡3 鏀跺熬锛夛細鏈疆鍙仛"妫€鏌?杩欎竴娈点€? *
+ * 涓轰粈涔堜笉涓€璧峰仛涓嬭浇涓庡畨瑁咃細鏈鍚嶇殑浜х墿瑁呬笂涔熶細琚?SmartScreen 鎷︺€丯SIS 瑕佽仈缃戝伐鍏烽摼锛? * 杩欏彴鏈哄櫒涓婇獙涓嶄簡鐨勪簨涓嶅啓杩涙枃妗ｏ紙瑙併€?0-宸ョ▼/04銆嬄? 涓庝氦鎺ユ枃妗?搂3.1 鐨勮瘹瀹炶竟鐣岋級銆? * 鎵€浠ヨ繖閲屽彧鍥炵瓟涓€涓棶棰橈細"鏈夋病鏈夋瘮鎴戠幇鍦ㄦ洿鏂扮殑鐗堟湰锛屽畠鍦ㄥ摢銆佽鏄庢槸浠€涔堛€佹憳瑕佹槸浠€涔?銆? *
+ * 杩欓噷鍙斁璺ㄨ繘绋嬪叡浜殑褰㈢姸涓庨粯璁ゅ€硷紝涓嶆斁浠讳綍杩愯鏃朵緷璧栥€? */
 
-/** 发布通道。beta 只发内网，公网通道永远只发 stable（《30-工程/04》§5.1） */
+/** 鍙戝竷閫氶亾銆俠eta 鍙彂鍐呯綉锛屽叕缃戦€氶亾姘歌繙鍙彂 stable锛堛€?0-宸ョ▼/04銆嬄?.1锛?*/
 export type UpdateChannel = "stable" | "beta";
 
 export interface UpdateSettings {
-  /** 更新源根地址（末尾斜杠可有可无）。空串 = 没配，检查会直接说"还没填更新源" */
+  /** 鏇存柊婧愭牴鍦板潃锛堟湯灏炬枩鏉犲彲鏈夊彲鏃狅級銆傜┖涓?= 娌￠厤锛屾鏌ヤ細鐩存帴璇?杩樻病濉洿鏂版簮" */
   feedUrl: string;
   channel: UpdateChannel;
+  /** 清单文件名，stable/beta 分别使用各自的便携更新清单。 */
+  manifestFile?: string;
 }
 
 export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
-  feedUrl: "",
+  feedUrl: "https://github.com/tinglan-ai/HiBot/releases/latest/download",
   channel: "stable",
+  manifestFile: "latest-portable.yml",
 };
 
-/** 清单（electron-builder 的 latest.yml）里我们真正用到的那几个字段 */
+/** 便携更新清单中的版本、文件名、摘要和精确 ZIP 大小。 */
 export interface UpdateManifest {
   version: string;
-  /** 相对更新源的文件名（latest.yml 的 path） */
+  /** 便携 ZIP 相对更新源的文件名。 */
   file: string;
-  /** base64 的 sha512。这里只透传：下载落盘时拿它比对，不匹配就拒绝 */
+  /** base64 鐨?sha512銆傝繖閲屽彧閫忎紶锛氫笅杞借惤鐩樻椂鎷垮畠姣斿锛屼笉鍖归厤灏辨嫆缁?*/
   sha512: string;
-  /** 更新说明，清单没写就是空串 */
+  /** ZIP 鐨勭簿纭瓧鑺傛暟銆?*/
+  size?: number;
+  /** 鏇存柊璇存槑锛屾竻鍗曟病鍐欏氨鏄┖涓?*/
   notes: string;
   releasedAt: string | null;
 }
 
 /**
- * 检查结果三态。
- *
- * 做成可辨识联合而不是"一个对象 + 若干可选字段"：界面按 state 分支就不会漏掉
- * "不可用"这一态——把网络失败画成"已是最新"是这类功能最坏的一种谎。
- */
+ * 妫€鏌ョ粨鏋滀笁鎬併€? *
+ * 鍋氭垚鍙鲸璇嗚仈鍚堣€屼笉鏄?涓€涓璞?+ 鑻ュ共鍙€夊瓧娈?锛氱晫闈㈡寜 state 鍒嗘敮灏变笉浼氭紡鎺? * "涓嶅彲鐢?杩欎竴鎬佲€斺€旀妸缃戠粶澶辫触鐢绘垚"宸叉槸鏈€鏂?鏄繖绫诲姛鑳芥渶鍧忕殑涓€绉嶈皫銆? */
 export type UpdateCheckResult =
   | { state: "up-to-date"; current: string; channel: UpdateChannel }
   | {
       state: "available";
       current: string;
       channel: UpdateChannel;
-      /** 源上的最新版本 */
+      /** 婧愪笂鐨勬渶鏂扮増鏈?*/
       version: string;
-      /** 完整下载地址，由宿主按"源 + 通道目录 + 文件名"拼好，界面不用知道目录规则 */
+      /** 瀹屾暣涓嬭浇鍦板潃锛岀敱瀹夸富鎸?婧?+ 閫氶亾鐩綍 + 鏂囦欢鍚?鎷煎ソ锛岀晫闈笉鐢ㄧ煡閬撶洰褰曡鍒?*/
       downloadUrl: string;
       sha512: string;
+      size?: number;
       notes: string;
       releasedAt: string | null;
     }
   | { state: "unavailable"; current: string; reason: string };
 
 /**
- * 下载并校验的结果。与检查同构的三态，但语义不同：
- * - downloaded：文件已经落在磁盘上，且摘要与清单一致；
- * - rejected：摘要**不一致**——文件已删掉，绝不留在盘上让人误装；
- * - unavailable：没地址、网络、磁盘等，文件没落盘或没写完。
- *
- * 这里刻意没有 "installing" / "installed"：本版不安装（未签名产物会被 SmartScreen 拦），
- * 装作会安装比不做更糟。
- */
+ * 涓嬭浇骞舵牎楠岀殑缁撴灉銆備笌妫€鏌ュ悓鏋勭殑涓夋€侊紝浣嗚涔変笉鍚岋細
+ * - downloaded锛氭枃浠跺凡缁忚惤鍦ㄧ鐩樹笂锛屼笖鎽樿涓庢竻鍗曚竴鑷达紱
+ * - rejected锛氭憳瑕?*涓嶄竴鑷?*鈥斺€旀枃浠跺凡鍒犳帀锛岀粷涓嶇暀鍦ㄧ洏涓婅浜鸿瑁咃紱
+ * - unavailable锛氭病鍦板潃銆佺綉缁溿€佺鐩樼瓑锛屾枃浠舵病钀界洏鎴栨病鍐欏畬銆? *
+ * 杩欓噷鍒绘剰娌℃湁 "installing" / "installed"锛氭湰鐗堜笉瀹夎锛堟湭绛惧悕浜х墿浼氳 SmartScreen 鎷︼級锛? * 瑁呬綔浼氬畨瑁呮瘮涓嶅仛鏇寸碂銆? */
 export type UpdateDownloadResult =
   | {
       state: "downloaded";
       version: string;
-      /** 落盘后的完整路径 */
+      /** 钀界洏鍚庣殑瀹屾暣璺緞 */
       path: string;
       bytes: number;
     }
@@ -77,27 +72,21 @@ export type UpdateDownloadResult =
   | { state: "unavailable"; reason: string };
 
 /**
- * 下载完成后落一条"待装记录"。
- *
- * 为什么不让客户端在安装时把路径传上来：那等于给宿主开了一个"执行任意程序"的口子，
- * 而更新源本来就是能往机器上放文件的地方。装的时候只认这条记录，且要求磁盘上的文件
- * 与记录里的 sha512 仍然一致（防止从下载完成到点安装之间被替换掉）。
- */
+ * 涓嬭浇瀹屾垚鍚庤惤涓€鏉?寰呰璁板綍"銆? *
+ * 涓轰粈涔堜笉璁╁鎴风鍦ㄥ畨瑁呮椂鎶婅矾寰勪紶涓婃潵锛氶偅绛変簬缁欏涓诲紑浜嗕竴涓?鎵ц浠绘剰绋嬪簭"鐨勫彛瀛愶紝
+ * 鑰屾洿鏂版簮鏈潵灏辨槸鑳藉線鏈哄櫒涓婃斁鏂囦欢鐨勫湴鏂广€傝鐨勬椂鍊欏彧璁よ繖鏉¤褰曪紝涓旇姹傜鐩樹笂鐨勬枃浠? * 涓庤褰曢噷鐨?sha512 浠嶇劧涓€鑷达紙闃叉浠庝笅杞藉畬鎴愬埌鐐瑰畨瑁呬箣闂磋鏇挎崲鎺夛級銆? */
 export interface UpdateReady {
   version: string;
   path: string;
-  /** base64，与清单里的 sha512 同一口径 */
+  /** base64锛屼笌娓呭崟閲岀殑 sha512 鍚屼竴鍙ｅ緞 */
   sha512: string;
   downloadedAt: string;
 }
 
 /**
- * 应用更新：启动安装器，让它等主程序退出后原地覆盖，再拉起新版本。
- *
- * 这一版真的会装：复用产品自己的安装器（打包后由 Setup.exe 带 --install-mode 启动的那条路径），
- * 所以更新与首次安装走同一套代码、同一套注册表与快捷方式。未签名带来的 SmartScreen 提示
- * 仍然在（ADR-0007），这一点改不了。
- */
+ * 搴旂敤鏇存柊锛氬惎鍔ㄥ畨瑁呭櫒锛岃瀹冪瓑涓荤▼搴忛€€鍑哄悗鍘熷湴瑕嗙洊锛屽啀鎷夎捣鏂扮増鏈€? *
+ * 杩欎竴鐗堢湡鐨勪細瑁咃細澶嶇敤浜у搧鑷繁鐨勫畨瑁呭櫒锛堟墦鍖呭悗鐢?Setup.exe 甯?--install-mode 鍚姩鐨勯偅鏉¤矾寰勶級锛? * 鎵€浠ユ洿鏂颁笌棣栨瀹夎璧板悓涓€濂椾唬鐮併€佸悓涓€濂楁敞鍐岃〃涓庡揩鎹锋柟寮忋€傛湭绛惧悕甯︽潵鐨?SmartScreen 鎻愮ず
+ * 浠嶇劧鍦紙ADR-0007锛夛紝杩欎竴鐐规敼涓嶄簡銆? */
 export type UpdateApplyResult =
   | { state: "applying"; version: string; message: string }
   | { state: "unavailable"; reason: string };

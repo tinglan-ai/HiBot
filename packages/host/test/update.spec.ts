@@ -162,6 +162,20 @@ describe("resolveChannelUrl", () => {
       "https://a.com/hibot/beta/latest.yml",
     );
   });
+
+  it("GitHub Releases stable/beta 清单与 ZIP 资产使用扁平路径", () => {
+    const feed = "https://github.com/tinglan-ai/HiBot/releases/latest/download";
+    expect(resolveChannelUrl(feed, "stable", "latest-portable.yml")).toBe(
+      `${feed}/latest-portable.yml`,
+    );
+    expect(resolveChannelUrl(feed, "beta", "latest-portable-beta.yml")).toBe(
+      `${feed}/latest-portable-beta.yml`,
+    );
+    expect(resolveChannelUrl(feed, "beta", "HiBot-0.2.0-win-x64-portable.zip")).toBe(
+      `${feed}/HiBot-0.2.0-win-x64-portable.zip`,
+    );
+    expect(resolveChannelUrl(feed, "stable", "latest.yml")).toBe(`${feed}/latest.yml`);
+  });
 });
 
 describe("更新设置的信任边界", () => {

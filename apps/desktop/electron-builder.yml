@@ -42,6 +42,12 @@ files:
 # 打进 asar：Windows 上安装慢的主因是文件数（杀毒软件逐个扫描），见《04-构建打包与发布》§2.3。
 asar: true
 
+extraResources:
+  - from: src/main/portable-update-helper.cjs
+    to: portable-update-helper.cjs
+  - from: ../../scripts/vendor/7za.exe
+    to: 7za.exe
+
 # 原生 .node 不能放进 asar（dlopen 打不开 asar 内的路径）。当前依赖树里还没有，
 # 留着是为了将来加 node-pty 这类原生模块时不必再想起这条规则。
 asarUnpack:

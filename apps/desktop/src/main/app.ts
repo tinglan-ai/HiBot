@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { execFileSync, spawn } from "node:child_process";
 import { BrowserWindow, app, dialog, ipcMain, nativeTheme, safeStorage, screen, shell } from "electron";
-import { startHost, writePending, type HostHandle, type SecretBox } from "@hibot/host";
+import { clearPending, startHost, writePending, type HostHandle, type SecretBox } from "@hibot/host";
 import {
   DEEP_LINK_CHANNEL,
   DEEP_LINK_PROTOCOL,
@@ -13,6 +13,7 @@ import {
   type DeepLinkTarget,
 } from "./deep-link.js";
 import { createStartupLog } from "./startup-log.js";
+import { detectInstallLayout } from "./portable-update.js";
 import { formatException, symbolizeStack, type ExceptionDetailsLike } from "./renderer-stack.js";
 import { AUTOSTART_ARG, isAutostartEnabled, setAutostart } from "./autostart.js";
 import { createTray, type TrayHandlers } from "./tray.js";
@@ -170,24 +171,47 @@ let isQuitting = false;
  * ECONNRESET，用户看到的不是"正在更新"，而是一条莫名的网络错误。
  */
 async function applyUpdateNow(input: { setupPath: string; version: string }): Promise<void> {
-  // 进程所在目录就是安装目录：更新必须原地覆盖，装到别处等于留两个 HiBot
-  await writePending(dataDir, {
-    version: input.version,
-    installDir: dirname(app.getPath("exe")),
-    pid: process.pid,
-    requestedAt: new Date().toISOString(),
-  });
-  const child = spawn(input.setupPath, [], { detached: true, stdio: "ignore" });
-  child.once("error", (error) => {
-    const detail = error instanceof Error ? error.message : String(error);
-    startupLog.stage("crash", {
-      kind: "update-launch",
-      message: detail,
-      stack: error instanceof Error ? error.stack ?? "" : "",
+  const installDir = dirname(app.getPath("exe"));
+  const layout = await detectInstallLayout(installDir, dataDir);
+  if (layout.state !== "portable") throw new Error(`${layout.reason}。已下载的更新包仍保留在 ${input.setupPath}，可手动解压覆盖应用目录。`);
+  if (!input.setupPath.toLowerCase().endsWith(".zip")) throw new Error("更新包不是便携 ZIP，文件仍保留在下载目录，可手动安装。");
+  if (process.platform !== "win32") throw new Error("便携自动替换目前仅支持 Windows，下载包已保留，可手动更新。");
+
+  const stagingRoot = await mkdtemp(join(dirname(installDir), ".hibot-update-"));
+  const stagingDir = join(stagingRoot, "new");
+  const helperDir = join(stagingRoot, "runner");
+  const backupDir = `${installDir}.hibot-backup-${Date.now()}`;
+  const helperPath = join(helperDir, "portable-update-helper.cjs");
+  const runnerPath = join(helperDir, "HiBot-runner.exe");
+  const logPath = join(dataDir, "update-error.log");
+  try {
+    await Promise.all([mkdir(stagingDir, { recursive: true }), mkdir(helperDir, { recursive: true })]);
+    const archiver = join(process.resourcesPath, "7za.exe");
+    execFileSync(archiver, ["x", input.setupPath, `-o${stagingDir}`, "-y"], { stdio: "ignore" });
+    const helperSource = app.isPackaged
+      ? join(process.resourcesPath, "portable-update-helper.cjs")
+      : join(app.getAppPath(), "src", "main", "portable-update-helper.cjs");
+    await copyFile(helperSource, helperPath);
+    await copyFile(process.execPath, runnerPath);
+    await writePending(dataDir, { version: input.version, installDir, pid: process.pid, requestedAt: new Date().toISOString() });
+    const child = spawn(runnerPath, [helperPath, installDir, stagingDir, backupDir, dataDir, String(process.pid), join(dataDir, "update-pending.json"), logPath, stagingRoot, join(installDir, "HiBot.exe")], {
+      detached: true,
+      stdio: "ignore",
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     });
-    dialog.showErrorBox("HiBot 更新启动失败", `安装器未能启动：${detail}`);
-  });
-  child.unref();
+    child.once("error", async (error) => {
+      await clearPending(dataDir);
+      await rm(stagingRoot, { recursive: true, force: true });
+      const detail = error instanceof Error ? error.message : String(error);
+      startupLog.stage("crash", { kind: "portable-update-launch", message: detail, stack: error instanceof Error ? error.stack ?? "" : "" });
+      dialog.showErrorBox("HiBot 更新启动失败", detail);
+    });
+    child.unref();
+  } catch (error) {
+    await clearPending(dataDir);
+    await rm(stagingRoot, { recursive: true, force: true });
+    throw error;
+  }
   setTimeout(() => {
     isQuitting = true;
     app.quit();

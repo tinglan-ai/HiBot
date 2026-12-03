@@ -136,10 +136,16 @@ export function parseLatestYml(text: string): ManifestParse {
     return { ok: false, detail: `清单里的 version 读不懂：${version === "" ? "(空)" : version}` };
   }
   const file = top.get("path") ?? "";
-  if (file === "") return { ok: false, detail: "清单里没有 path（安装包文件名）" };
+  if (file === "" || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:zip|exe)$/i.test(file)) {
+    return { ok: false, detail: "清单里的 path 不是合法的 portable ZIP 文件名" };
+  }
   const sha512 = top.get("sha512") ?? "";
   if (!/^[A-Za-z0-9+/]{86}==$/.test(sha512)) {
     return { ok: false, detail: "清单里的 sha512 不是 base64 的 SHA-512 摘要" };
+  }
+  const sizeRaw = top.get("size") ?? "";
+  if (file.toLowerCase().endsWith(".zip") && (!/^\d+$/.test(sizeRaw) || Number(sizeRaw) <= 0 || !Number.isSafeInteger(Number(sizeRaw)))) {
+    return { ok: false, detail: "清单里的 size 不是正整数" };
   }
   const releasedAt = (top.get("releaseDate") ?? "").trim();
   return {
@@ -148,6 +154,7 @@ export function parseLatestYml(text: string): ManifestParse {
       version,
       file,
       sha512,
+      ...(sizeRaw === "" ? {} : { size: Number(sizeRaw) }),
       notes: top.get("releaseNotes") ?? "",
       releasedAt: releasedAt === "" ? null : releasedAt,
     },
@@ -161,6 +168,9 @@ export function parseLatestYml(text: string): ManifestParse {
  * 换个通道不用改配置也不用重新发版（《30-工程/04》§5.1）。
  */
 export function resolveChannelUrl(feedUrl: string, channel: UpdateChannel, file: string): string {
+  if (feedUrl.includes("github.com/") && feedUrl.includes("/releases/latest/download")) {
+    return new URL(file, feedUrl.endsWith("/") ? feedUrl : `${feedUrl}/`).href;
+  }
   const base = feedUrl.endsWith("/") ? feedUrl : `${feedUrl}/`;
   return new URL(`${channel}/${file}`, base).href;
 }
@@ -199,6 +209,7 @@ export function decideUpdateCheck(input: {
     version: input.manifest.version,
     downloadUrl,
     sha512: input.manifest.sha512,
+    ...(input.manifest.size === undefined ? {} : { size: input.manifest.size }),
     notes: input.manifest.notes,
     releasedAt: input.manifest.releasedAt,
   };

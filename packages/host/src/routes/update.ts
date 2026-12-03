@@ -1,9 +1,9 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
 import {
   API_PREFIX,
-  DEFAULT_UPDATE_SETTINGS,
   makeProblem,
   type UpdateCheckResult,
   type UpdateSettings,
@@ -11,6 +11,7 @@ import {
 import { downloadUpdate } from "../update-download.js";
 import { clearReady, hashFile, readReady, writeReady } from "../update-apply.js";
 import { decideUpdateCheck, parseLatestYml, resolveChannelUrl } from "../update.js";
+import { validatePortableZip } from "../update-zip.js";
 
 /**
  * 自动更新的路由（M3 收尾）。
@@ -58,16 +59,18 @@ export function updateSettingsPath(dataDir: string): string {
  * 而"没配源"本身就是合法状态——检查会如实说"还没填更新源"。
  */
 export function readUpdateSettings(dataDir: string): UpdateSettings {
+  const legacyEmpty: UpdateSettings = { feedUrl: "", channel: "stable" };
   try {
     const raw: unknown = JSON.parse(readFileSync(updateSettingsPath(dataDir), "utf8"));
-    if (typeof raw !== "object" || raw === null) return DEFAULT_UPDATE_SETTINGS;
+    if (typeof raw !== "object" || raw === null) return legacyEmpty;
     const record = raw as Record<string, unknown>;
     return {
-      feedUrl: typeof record["feedUrl"] === "string" ? record["feedUrl"] : "",
+      feedUrl: typeof record["feedUrl"] === "string" ? record["feedUrl"] : legacyEmpty.feedUrl,
       channel: record["channel"] === "beta" ? "beta" : "stable",
+      ...(typeof record["manifestFile"] === "string" ? { manifestFile: record["manifestFile"] } : {}),
     };
   } catch {
-    return DEFAULT_UPDATE_SETTINGS;
+    return legacyEmpty;
   }
 }
 
@@ -110,7 +113,11 @@ export function parseUpdateSettings(
   if (channel !== "stable" && channel !== "beta") {
     return { ok: false, detail: "通道只能是 stable（稳定）或 beta（内测）。" };
   }
-  return { ok: true, settings: { feedUrl, channel } };
+  const manifestFile = record["manifestFile"];
+  if (manifestFile !== undefined && (typeof manifestFile !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.yml$/i.test(manifestFile))) {
+    return { ok: false, detail: "清单文件名不合法" };
+  }
+  return { ok: true, settings: { feedUrl, channel, ...(typeof manifestFile === "string" ? { manifestFile } : {}) } };
 }
 
 function timeoutDetail(): string {
@@ -133,7 +140,7 @@ export async function checkForUpdate(
   }
   let manifestUrl: string;
   try {
-    manifestUrl = resolveChannelUrl(settings.feedUrl, settings.channel, "latest.yml");
+    manifestUrl = resolveChannelUrl(settings.feedUrl, settings.channel, settings.manifestFile ?? "latest.yml");
   } catch {
     return { state: "unavailable", current, reason: "更新源地址拼不出清单地址" };
   }
@@ -217,12 +224,21 @@ export function createUpdateRoutes(deps: UpdateRouteDeps): Hono {
       version: check.version,
       fileName,
       sha512: check.sha512,
+      ...(check.size === undefined ? {} : { size: check.size }),
       downloadUrl: check.downloadUrl,
       targetDir: join(deps.dataDir, "downloads"),
     });
     // 只有真的落盘且摘要对得上才记"待装"。记录与文件是两份，所以要一起写：
     // 只写记录不写文件，apply 会去装一个不存在的路径；反过来则永远没人认领那个文件
     if (result.state === "downloaded") {
+      if (result.path.toLowerCase().endsWith(".zip")) {
+        const zipCheck = await validatePortableZip(result.path, result.version);
+        if (!zipCheck.ok) {
+          await clearReady(deps.dataDir);
+          await rm(result.path, { force: true }).catch(() => undefined);
+          return c.json({ state: "rejected", version: result.version, reason: zipCheck.reason });
+        }
+      }
       await writeReady(deps.dataDir, {
         version: result.version,
         path: result.path,
@@ -270,13 +286,17 @@ export function createUpdateRoutes(deps: UpdateRouteDeps): Hono {
     }
 
     try {
+      if (!ready.path.toLowerCase().endsWith(".zip")) {
+        await clearReady(deps.dataDir);
+        return c.json({ state: "unavailable", reason: "此运行方式仅支持便携 ZIP 自动更新，请手动安装下载的更新包" });
+      }
       await deps.applyUpdate({ setupPath: ready.path, version: ready.version });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       return c.json({ state: "unavailable", reason: `启动安装器失败：${detail}` });
     }
     return c.json(
-      { state: "applying", version: ready.version, message: "安装器已启动，应用马上会退出并完成更新" },
+      { state: "applying", version: ready.version, message: "便携更新助手已启动，应用将退出并完成更新" },
       202,
     );
   });

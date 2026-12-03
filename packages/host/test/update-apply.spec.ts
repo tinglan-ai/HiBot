@@ -112,7 +112,7 @@ describe("POST /v1/update/apply", () => {
 
   it("宿主单独跑（没有注入 applyUpdate）时说实话，不假装在装", async () => {
     const dir = mkdtempSync(join(root, "apply-cli-"));
-    const setup = join(dir, "setup.exe");
+    const setup = join(dir, "update.zip");
     writeFileSync(setup, "fake");
     await writeReady(dir, { version: "0.2.0", path: setup, sha512: HELLO_SHA512, downloadedAt: new Date().toISOString() });
     const res = await routesFor({ dir }).request("/v1/update/apply", { method: "POST" });
@@ -137,7 +137,7 @@ describe("POST /v1/update/apply", () => {
 
   it("摘要对不上就删记录：这是被换过，不是网络问题", async () => {
     const dir = mkdtempSync(join(root, "apply-swap-"));
-    const setup = join(dir, "setup.exe");
+    const setup = join(dir, "update.zip");
     writeFileSync(setup, "hello");
     await writeReady(dir, { version: "0.2.0", path: setup, sha512: "别的摘要", downloadedAt: new Date().toISOString() });
     let called = false;
@@ -155,7 +155,7 @@ describe("POST /v1/update/apply", () => {
 
   it("正常路径：202 + 回调拿到的是校验过的那个包", async () => {
     const dir = mkdtempSync(join(root, "apply-ok-"));
-    const setup = join(dir, "setup.exe");
+    const setup = join(dir, "update.zip");
     writeFileSync(setup, "hello");
     await writeReady(dir, { version: "0.2.0", path: setup, sha512: HELLO_SHA512, downloadedAt: new Date().toISOString() });
     const calls: Array<{ setupPath: string; version: string }> = [];
@@ -174,7 +174,7 @@ describe("POST /v1/update/apply", () => {
 
   it("安装器起不来时如实说，不留在 202 假装在装", async () => {
     const dir = mkdtempSync(join(root, "apply-fail-"));
-    const setup = join(dir, "setup.exe");
+    const setup = join(dir, "update.zip");
     writeFileSync(setup, "hello");
     await writeReady(dir, { version: "0.2.0", path: setup, sha512: HELLO_SHA512, downloadedAt: new Date().toISOString() });
     const res = await routesFor({

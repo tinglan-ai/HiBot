@@ -45,6 +45,7 @@ export async function downloadUpdate(input: {
   fileName: string;
   /** 清单里声明的 sha512，base64 */
   sha512: string;
+  size?: number;
   downloadUrl: string;
   /** 落盘目录，通常是 <dataDir>/downloads */
   targetDir: string;
@@ -61,6 +62,7 @@ export async function downloadUpdate(input: {
   } catch {
     return { state: "unavailable", reason: "建不了下载目录" };
   }
+  await rm(tempPath, { force: true }).catch(() => undefined);
 
   let response: Response;
   try {
@@ -108,6 +110,10 @@ export async function downloadUpdate(input: {
       version: input.version,
       reason: "下载到的文件与清单里的 sha512 对不上，已删除（可能是源被换过或传输被改）",
     };
+  }
+  if (input.size !== undefined && bytes !== input.size) {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    return { state: "rejected", version: input.version, reason: "下载文件大小与清单不一致，已删除" };
   }
 
   try {

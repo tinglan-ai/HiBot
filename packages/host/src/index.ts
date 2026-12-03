@@ -54,6 +54,7 @@ export type { SecretBox } from "./secrets.js";
 export type { ModelCatalog, ModelList } from "./model-catalog.js";
 export type { ModelRuntime } from "./model-runtime.js";
 export { buildApp } from "./app.js";
+export { validatePortableZip, type PortableZipCheck, type PortableZipError } from "./update-zip.js";
 export { runTurn } from "./turn.js";
 export { readContextSettings, writeContextSettings, type ContextSettings } from "./context-settings.js";
 export { compactionPrompt, estimatePromptTokens, planCompaction } from "./compaction.js";
