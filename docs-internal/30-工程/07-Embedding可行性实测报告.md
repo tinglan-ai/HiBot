@@ -8,15 +8,15 @@
 
 ## 0. 结论（先看这个）
 
-**建议：本轮先不开 0035 向量列。** 三个前置条件一个都还没满足：
+**建议：确认不开 0035 向量列，停在 C 路（第 1 段混合检索）。**
 
 | 前置条件 | 当前状态 |
 | --- | --- |
-| 网关 `/embeddings` 能用 | **未验证**（本机 `.local/real-gateway.env` 不存在，探测被凭据阻塞） |
+| 网关 `/embeddings` 能用 | ❌ **2026-12-03 实测不可用**（`POST /embeddings` HTTP 502，`GET /models` 共 10 个模型均非 embedding 模型） |
 | 或本地模型方案被接受 | **未决策**（安装包要 +95MB 起，见 §3） |
 | 检索侧的融合骨架已就绪 | ✅ 已就绪（第 6 轮 RRF 混合检索 + 第 10 轮稳定性） |
 
-三条候选路的具体判断在 §4。**下一步只要补上真网关凭据跑一次探测，就能把 A 路定下来**——那是当前最便宜的一步，一条命令的事。
+三条候选路的具体判断在 §4。当前网关既无 embedding 模型也不通 `/embeddings`，继续走现有关键词 + bigram RRF 混合检索最稳妥，无需加 `0035` 向量列。
 
 ---
 
@@ -39,9 +39,22 @@ node scripts/probe-embedding.mjs --env-file=docs-internal/.local/real-gateway.en
 
 ---
 
-## 2. Y2：网关 `/embeddings` 实测 —— **blocked（缺凭据）**
+## 2. Y2：网关 `/embeddings` 实测 —— **2026-12-03 实测不可用（HTTP 502 / 0 个 embedding 模型）**
 
-### 2.1 本轮实测结果（2026-12-02）
+### 2.0 2026-12-03 真网关实测结果（脱敏）
+
+使用 Owner 提供的真实网关凭据（通过临时环境变量注入，未写入仓库）：
+
+```json
+{"startedAt":"2026-12-03T06:47:31.063Z","status":"unknown","reason":"embedding request failed","missing":[],"httpStatus":502,"latencyMs":8149,"dimensions":null,"finishedAt":"2026-12-03T06:47:39.220Z"}
+```
+
+- 网关地址（脱敏）：`https://api.***.ai/v1`；测试模型：`gpt-6.2-sol`
+- `POST /embeddings`：返回 **HTTP 502**，往返耗时 **8149 ms**，向量维度 `null`（`status: "unknown"`）
+- `GET /models`：返回 HTTP 200，共 **10 个模型**，其中匹配 `embed|bge|ada|e5` 的模型数量为 **0**（`EmbedLike: []`）
+- 结论：当前网关未部署 embedding 模型且 `/embeddings` 接口不可用，**A 路（网关方案）不成立**。
+
+### 2.1 2026-12-02 初次探测记录（缺凭据）
 
 ```
 $ node scripts/probe-embedding.mjs
