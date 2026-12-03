@@ -12,6 +12,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { electronArgs } from "./launch.js";
+import { portableZip } from "./portable-zip-fixture.js";
 
 /**
  * 自动更新的真机验收（M3 收尾）。
@@ -23,7 +24,7 @@ import { electronArgs } from "./launch.js";
  * 只断言"界面显示了拒绝"是不够的——真正的风险是盘上躺着一个看着像安装包的东西。
  */
 
-const PAYLOAD = Buffer.from("假的安装包内容：HiBot 0.2.0", "utf8");
+const PAYLOAD = portableZip("9.9.9");
 const GOOD_SHA = createHash("sha512").update(PAYLOAD).digest("base64");
 /** 合法 base64 的 SHA-512 摘要：64 字节 → 88 字符 */
 const OTHER_SHA = `${"A".repeat(86)}==`;
@@ -33,11 +34,11 @@ function latestYml(version: string, sha512 = GOOD_SHA): string {
   return [
     `version: ${version}`,
     "files:",
-    `  - url: HiBot-${version}.exe`,
+    `  - url: HiBot-${version}-win-x64-portable.zip`,
     `    sha512: ${sha512}`,
-    "    size: 1024",
-    `path: HiBot-${version}.exe`,
+    `path: HiBot-${version}-win-x64-portable.zip`,
     `sha512: ${sha512}`,
+    `size: ${PAYLOAD.length}`,
     "releaseDate: '2026-11-27T10:00:00.000Z'",
     "releaseNotes: |",
     "  修了几处，新增自动更新检查",
@@ -53,7 +54,7 @@ interface Source {
 /**
  * 一个能同时提供清单和安装包的假更新源。
  *
- * 路径规则和真实源一致（/stable/latest.yml、/stable/*.exe），
+ * 路径规则和真实源一致（/stable/latest.yml、/stable/*.zip），
  * 这样下载地址拼接这一段也被真机走了一遍，而不是靠单测假设。
  */
 async function startSource(options: {
@@ -68,7 +69,7 @@ async function startSource(options: {
       res.end(options.yml ?? "");
       return;
     }
-    if (path.endsWith(".exe") && options.payload !== undefined) {
+    if (path.endsWith(".zip") && options.payload !== undefined) {
       res.writeHead(200, { "content-type": "application/octet-stream" });
       res.end(options.payload);
       return;
@@ -154,7 +155,7 @@ test("更新：源上有新版 → 三态里的「有新版」，并给出下载
       await expect(result).toContainText("9.9.9");
       await expect(result).toContainText("修了几处");
       await expect(win.locator("[data-testid=update-download-url]")).toContainText(
-        `${source.base}/stable/HiBot-9.9.9.exe`,
+        `${source.base}/stable/HiBot-9.9.9-win-x64-portable.zip`,
       );
     });
   } finally {
@@ -207,9 +208,9 @@ test("更新：摘要对得上 → 下载并校验通过，文件真的落在下
       await checkForUpdate(win);
       await win.locator("[data-testid=update-download]").click();
       const result = win.locator("[data-testid=update-download-result]");
-      await expect(result).toContainText("已下载并校验通过", { timeout: 60_000 });
+      await expect(result).toContainText("已下载便携包并校验通过", { timeout: 60_000 });
       // 界面说通过还不够：盘上得真有这个文件，且内容就是源上那份
-      const saved = join(home, "downloads", "HiBot-9.9.9.exe");
+      const saved = join(home, "downloads", "HiBot-9.9.9-win-x64-portable.zip");
       expect(existsSync(saved)).toBe(true);
     });
   } finally {
@@ -230,7 +231,7 @@ test("更新：摘要对不上 → 拒绝，且盘上不留安装包也不留 .p
       const result = win.locator("[data-testid=update-download-result]");
       await expect(result).toContainText("拒绝下载", { timeout: 60_000 });
       // 这条才是关键：拒绝之后盘上不能留下任何像安装包的东西
-      const saved = join(home, "downloads", "HiBot-9.9.9.exe");
+      const saved = join(home, "downloads", "HiBot-9.9.9-win-x64-portable.zip");
       expect(existsSync(saved)).toBe(false);
       expect(existsSync(`${saved}.part`)).toBe(false);
     });

@@ -12,11 +12,12 @@ import {
   type Page,
 } from "@playwright/test";
 import { electronArgs } from "./launch.js";
+import { portableZip } from "./portable-zip-fixture.js";
 
 /**
  * 自动更新的整条界面链路：填源 → 检查 → 下载并校验 → 二次确认。
  *
- * 假更新源是本地 node:http 服务（/stable/latest.yml + 一个小 .exe），与 e2e/update.spec.ts
+ * 假更新源是本地 node:http 服务（/stable/latest.yml + 一个便携 ZIP），与 e2e/update.spec.ts
  * 用同一套注入方式：**靠产品自己的设置界面填更新源**，不靠环境变量后门——那种后门
  * 一旦存在，就没人能保证真实路径还被走过。
  *
@@ -25,15 +26,16 @@ import { electronArgs } from "./launch.js";
  * "界面把后果说清了没有"。真正安装的那条路由 installer 的用例覆盖。
  */
 
-const PAYLOAD = Buffer.from("假的安装包内容：HiBot 0.2.0", "utf8");
+const PAYLOAD = portableZip("0.2.0");
 const GOOD_SHA = createHash("sha512").update(PAYLOAD).digest("base64");
 
 /** 只写宿主真正读的四个顶层字段（见 packages/host/src/update.ts 的 parseLatestYml） */
 function latestYml(version: string, sha512: string): string {
   return [
     `version: ${version}`,
-    `path: HiBot-${version}.exe`,
+    `path: HiBot-${version}-win-x64-portable.zip`,
     `sha512: ${sha512}`,
+    `size: ${PAYLOAD.length}`,
     "releaseNotes: |",
     "  修了几处，新增自动更新",
     "",
@@ -53,7 +55,7 @@ async function startSource(yml: string, payload: Buffer): Promise<Source> {
       res.end(yml);
       return;
     }
-    if (path.endsWith(".exe")) {
+    if (path.endsWith(".zip")) {
       res.writeHead(200, { "content-type": "application/octet-stream" });
       res.end(payload);
       return;
@@ -110,9 +112,9 @@ test("更新：有新版 → 下载并校验 → 二次确认说清后果 → �
 
     await win.locator("[data-testid=update-download]").click();
     const downloaded = win.locator("[data-testid=update-download-result]");
-    await expect(downloaded).toContainText("已下载并校验通过", { timeout: 60_000 });
+    await expect(downloaded).toContainText("已下载便携包并校验通过", { timeout: 60_000 });
     // 落盘路径要能看见：文件被隔离、要手动跑一次，都靠这一行找
-    await expect(downloaded).toContainText(join(home, "downloads", "HiBot-0.2.0.exe"));
+    await expect(downloaded).toContainText(join(home, "downloads", "HiBot-0.2.0-win-x64-portable.zip"));
 
     // 主按钮变了，且此时还没有"正在启动安装器"
     const apply = win.locator("[data-testid=update-apply]");
@@ -124,7 +126,7 @@ test("更新：有新版 → 下载并校验 → 二次确认说清后果 → �
     await expect(confirm).toBeVisible();
     // 二次确认必须说清两件会让用户不安的事，否则那一按就像赌博
     await expect(confirm).toContainText("应用会退出");
-    await expect(confirm).toContainText("窗口会消失几秒");
+    await expect(confirm).toContainText("几秒后自动重启");
     await expect(win.locator("[data-testid=update-applying]")).toHaveCount(0);
 
     await win.locator("[data-testid=update-apply-cancel]").click();
