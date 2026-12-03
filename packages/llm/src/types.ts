@@ -4,7 +4,6 @@ import { z } from "zod";
  * 内部统一 LLM 事件。
  *
  * 所有供应商的差异必须在适配器里吸收掉，内核只看到这 8 种事件
- * （见 docs-internal/10-架构/05-模型接入层 §2）。
  */
 export const LlmEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text_delta"), text: z.string() }),

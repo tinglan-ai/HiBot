@@ -5,11 +5,10 @@ import { _electron as electron, expect, test, type ElectronApplication, type Pag
 import { electronArgs } from "./launch.js";
 
 /**
- * 性能实测（HIB-136/137/141/143）。
+ * 性能实测。
  *
- * 《20-前端/02-性能预算与验收》§1 定了一组红线，但从来没有一次真实测量。
- * 这个 spec 就是那一次：量冷启动、空闲内存、面板切换首帧、数据库检索，
- * 结果写进 .tmp/perf/*.json（gitignore），由 docs-internal/20-前端/07-性能实测报告.md 引用。
+ * 量冷启动、空闲内存、面板切换首帧和数据库检索，
+ * 结果写进 .tmp/perf/*.json（gitignore）。
  *
  * 三条原则：
  * 1. **不为了数字改产品**。测出来超了就是超了，报告里写清原因与代价；

@@ -16,9 +16,7 @@ import { createMemorySecretBox, createSecretStore } from "../src/secrets.js";
  * 只有真跑一次才知道。这条用例把"探一次"的成本控制在三次极小请求（实测合计
  * 约 320 prompt token / 46 completion token）。
  *
- * 默认 skip：CI 与日常 pnpm test 里它一条都不跑，只有同时给了三个环境变量才真跑
- * （HIBOT_REAL_BASE_URL / HIBOT_REAL_API_KEY / HIBOT_REAL_MODEL，见
- * docs-internal/.local/real-gateway.env）。跟 live-eval.spec.ts 同一套开关。
+ * 默认跳过，只有同时配置 HIBOT_REAL_BASE_URL、HIBOT_REAL_API_KEY 与 HIBOT_REAL_MODEL 才运行。
  *
  * 断言的是"测得出确定结论"，不是"结论必须是 true"：换一个不支持工具的模型来跑，
  * tools 判成 false 也是正确行为。所以这里钉的是更硬的两条——① 三项都不是 unknown

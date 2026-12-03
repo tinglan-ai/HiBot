@@ -43,5 +43,8 @@ test-results/
 playwright-report/
 blob-report/
 
-# Íâ²¿²Î¿¼²Ö¿â£¨Ö»¶Á£¬²»ÄÉÈë°æ±¾¿ØÖÆ£©
+# ï¿½â²¿ï¿½Î¿ï¿½ï¿½Ö¿â£¨Ö»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½æ±¾ï¿½ï¿½ï¿½Æ£ï¿½
 .recon/
+
+# Private development history
+docs-internal/

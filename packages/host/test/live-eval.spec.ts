@@ -14,13 +14,9 @@ import { auth, createSession, makeHost } from "./helpers.js";
  * 用户看得见的行为还是对的"。真实供应商会在流式分片、工具调用增量、usage 时机、
  * reasoning_content、中文口吻这些地方各有各的脾气，这些只有真跑一次才知道。
  *
- * 跑的是什么：buildApp 组装出来的真实回合循环 + 真实 OpenAI 兼容适配器 + 真实工具
- * （packages/tools 的 decide / 审批 / 执行），唯一的替身是"网关那台机器在对面"。
+ * 验证真实回合循环、OpenAI 兼容适配器和工具执行，仅替换网关服务。
  *
- * 默认全 skip：CI 与日常 pnpm test 里它一条都不跑，只有同时给了三个环境变量才真跑
- * （HIBOT_REAL_BASE_URL / HIBOT_REAL_API_KEY / HIBOT_REAL_MODEL，见
- * docs-internal/.local/real-gateway.env）。用 describe.skipIf 而不是手改 .skip：
- * 手改的那种"跳过"迟早会被忘在仓库里，而 skipIf 的判断条件和真实运行共用一份。
+ * 默认跳过，只有同时配置 HIBOT_REAL_BASE_URL、HIBOT_REAL_API_KEY 与 HIBOT_REAL_MODEL 才运行。
  *
  * 请求预算：一次真跑约 15 次模型请求（1+2+2+4+3+2+1），按不超过 25 次设计。
  * 每个提示词都要求"一句话回答"，避免长输出把这组用例的花费放大。

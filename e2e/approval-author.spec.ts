@@ -334,7 +334,7 @@ test("协议注册：--print-protocol 打印出会注册成什么命令，且不
     expect(resolve(plan.args?.[0] ?? "").toLowerCase()).toBe(resolve(appRoot).toLowerCase());
 
     // 注意：这条用例证明的是"打出来的命令对"，**不证明注册表真的被写了**。
-    // 真实注册仍然只有手动路径，步骤见 docs-internal/30-工程/04-构建打包与发布.md
+    // 真实注册目前通过手动步骤完成。
   } finally {
     try {
       rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
