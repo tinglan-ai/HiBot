@@ -17,7 +17,14 @@ import { errorText } from "../../../lib/error.js";
  * 界面自己不推断"应该差不多了"，因为这一步之后应用会真的退出。
  */
 
-/** 字节数给人看：安装包动辄几十 MB，显示 12345678 字节没人读得出来 */
+/** 默认 GitHub 官方便携版更新源（与 protocol/update.ts 保持一致，不引入运行时依赖）。 */
+export const DEFAULT_GITHUB_UPDATE_SETTINGS: UpdateSettings = {
+  feedUrl: "https://github.com/tinglan-ai/HiBot/releases/latest/download",
+  channel: "stable",
+  manifestFile: "latest-portable.yml",
+};
+
+/** 字节数给人看：便携压缩包动辄几十 MB，显示 12345678 字节没人读得出来 */
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} 字节`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -63,8 +70,12 @@ export interface UpdateSectionViewProps {
   downloading: boolean;
   /** 点过「立即重启并更新」，正在等用户确认 */
   confirming: boolean;
-  /** 已提交安装：应用马上退出，此后所有按钮一律禁用 */
+  /** 已提交便携版覆盖更新：应用马上退出，此后所有按钮一律禁用 */
   applying: boolean;
+  /** 应用更新返回 unavailable 或抛错时的可读原因（不永久锁死，可重试） */
+  applyError?: string | null;
+  /** 应用更新已启动时宿主返回的状态说明 */
+  applyMessage?: string | null;
   onChange(settings: UpdateSettings): void;
   onSave(): void;
   onCheck(): void;
@@ -80,6 +91,8 @@ function DownloadResult({
   frozen,
   confirming,
   applying,
+  applyError = null,
+  applyMessage = null,
   onAskApply,
   onCancelApply,
   onApply,
@@ -88,6 +101,8 @@ function DownloadResult({
   frozen: boolean;
   confirming: boolean;
   applying: boolean;
+  applyError?: string | null;
+  applyMessage?: string | null;
   onAskApply(): void;
   onCancelApply(): void;
   onApply(): void;
@@ -104,14 +119,14 @@ function DownloadResult({
   return (
     <div className="update__ready" data-testid="update-download-result">
       <p className="settings__status settings__status--ok">
-        已下载并校验通过（{formatBytes(download.bytes)}），点下面开始安装
+        已下载便携包并校验通过（{formatBytes(download.bytes)}），点下面开始覆盖更新
       </p>
-      {/* 落盘路径必须露出来：杀毒软件把安装包隔离了、用户想手动跑一次，都要靠它找 */}
-      <p className="settings__hint update__path">{download.path}</p>
+      {/* 落盘路径必须露出来：杀毒软件拦截或自动替换失败时，用户可直接手动解压该 ZIP 覆盖程序目录 */}
+      <p className="settings__hint update__path" data-testid="update-download-path">{download.path}</p>
       {confirming ? (
         <div className="bot-confirm" role="alert" data-testid="update-apply-confirm">
           <span>
-            现在安装 {download.version}？应用会退出，安装期间窗口会消失几秒，装完会自动打开新版本。
+            现在应用便携版更新 {download.version}？应用会退出并用新版本替换当前程序目录（不启动 Setup.exe），几秒后自动重启；用户数据不会删除。
           </span>
           <span className="bot-confirm__actions">
             <button
@@ -130,7 +145,7 @@ function DownloadResult({
               disabled={frozen}
               data-testid="update-apply-ok"
             >
-              重启并安装
+              退出并覆盖更新
             </button>
           </span>
         </div>
@@ -149,9 +164,17 @@ function DownloadResult({
       )}
       {applying ? (
         <p className="settings__status settings__status--ok" data-testid="update-applying">
-          正在启动安装器，应用马上退出…
+          {applyMessage && applyMessage !== "" ? applyMessage : "正在准备便携版覆盖更新，应用马上退出并重启…"}
         </p>
       ) : null}
+      {applyError === null ? null : (
+        <div className="settings__status settings__status--bad" role="alert" data-testid="update-apply-error">
+          <p>{applyError}</p>
+          <p className="settings__hint">
+            可重新点击「立即重启并更新」重试；若仍失败，可手动解压上方 ZIP 覆盖当前程序目录。
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -165,6 +188,8 @@ function CheckResult({
   frozen,
   confirming,
   applying,
+  applyError = null,
+  applyMessage = null,
   onCheck,
   onDownload,
   onAskApply,
@@ -178,6 +203,8 @@ function CheckResult({
   frozen: boolean;
   confirming: boolean;
   applying: boolean;
+  applyError?: string | null;
+  applyMessage?: string | null;
   onCheck(): void;
   onDownload(): void;
   onAskApply(): void;
@@ -216,7 +243,8 @@ function CheckResult({
     <div data-testid="update-result">
       <p>
         有新版 <strong>{result.version}</strong>（当前 {result.current} ·{" "}
-        {result.channel === "beta" ? "内测通道" : "稳定通道"}）
+        {result.channel === "beta" ? "内测通道" : "稳定通道"}
+        {typeof result.size === "number" ? ` · ${formatBytes(result.size)}` : ""}）
       </p>
       {/* 更新说明是纯文本，换行要原样保留：那是作者写的分段，压成一行会读成一长句 */}
       {result.notes === "" ? null : <p className="update__notes">{result.notes}</p>}
@@ -242,7 +270,7 @@ function CheckResult({
       */}
       {downloading ? (
         <p className="settings__hint" data-testid="update-downloading">
-          安装包较大时可能要好几分钟，这期间别关应用。
+          便携版压缩包较大时可能要好几分钟，这期间别关应用。
         </p>
       ) : null}
       {download === null ? null : (
@@ -251,6 +279,8 @@ function CheckResult({
           frozen={frozen}
           confirming={confirming}
           applying={applying}
+          applyError={applyError}
+          applyMessage={applyMessage}
           onAskApply={onAskApply}
           onCancelApply={onCancelApply}
           onApply={onApply}
@@ -272,6 +302,8 @@ export function UpdateSectionView({
   downloading,
   confirming,
   applying,
+  applyError = null,
+  applyMessage = null,
   onChange,
   onSave,
   onCheck,
@@ -307,17 +339,46 @@ export function UpdateSectionView({
 
           <label className="settings__field">
             <span className="settings__label">更新源</span>
+            <div className="settings__field-row">
+              <input
+                className="settings__input"
+                data-testid="update-feed-url"
+                value={settings.feedUrl}
+                placeholder={DEFAULT_GITHUB_UPDATE_SETTINGS.feedUrl}
+                spellCheck={false}
+                autoComplete="off"
+                disabled={frozen}
+                onChange={(event) => onChange({ ...settings, feedUrl: event.target.value })}
+              />
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                data-testid="update-reset-default"
+                disabled={frozen}
+                onClick={() => onChange({ ...DEFAULT_GITHUB_UPDATE_SETTINGS })}
+              >
+                恢复默认 GitHub 源
+              </button>
+            </div>
+            <span className="settings__hint">默认 GitHub 官方便携版源；也可填公司内网源，留空则关闭自动更新</span>
+          </label>
+
+          <label className="settings__field">
+            <span className="settings__label">清单文件名</span>
             <input
               className="settings__input"
-              data-testid="update-feed-url"
-              value={settings.feedUrl}
-              placeholder="https://更新源根地址"
+              data-testid="update-manifest-file"
+              value={settings.manifestFile ?? ""}
+              placeholder={DEFAULT_GITHUB_UPDATE_SETTINGS.manifestFile}
               spellCheck={false}
               autoComplete="off"
               disabled={frozen}
-              onChange={(event) => onChange({ ...settings, feedUrl: event.target.value })}
+              onChange={(event) => {
+                const next = event.target.value;
+                onChange(next === "" ? { feedUrl: settings.feedUrl, channel: settings.channel } : { ...settings, manifestFile: next });
+              }}
             />
-            <span className="settings__hint">填公司内网地址也行；留空就是不用自动更新</span>
+            <span className="settings__hint">留空默认读取 latest-portable.yml</span>
           </label>
 
           <div className="settings__field">
@@ -380,6 +441,8 @@ export function UpdateSectionView({
               frozen={frozen}
               confirming={confirming}
               applying={applying}
+              applyError={applyError}
+              applyMessage={applyMessage}
               onCheck={onCheck}
               onDownload={onDownload}
               onAskApply={onAskApply}
@@ -411,6 +474,8 @@ export function UpdateSection({ client }: { client: HibotClient }): React.JSX.El
   const [downloading, setDownloading] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const [applyMessage, setApplyMessage] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -465,6 +530,7 @@ export function UpdateSection({ client }: { client: HibotClient }): React.JSX.El
   const runDownload = async (): Promise<void> => {
     setDownloading(true);
     setNote(null);
+    setApplyError(null);
     setConfirming(false);
     try {
       setDownload(await client.downloadUpdate());
@@ -475,24 +541,25 @@ export function UpdateSection({ client }: { client: HibotClient }): React.JSX.El
     }
   };
 
-  /** 装。成功就冻住整区：应用 1.5 秒后自己退出，界面不能再受理任何操作 */
+  /** 便携版覆盖更新。成功就冻住整区：应用很快退出并重启，界面不能再受理任何操作 */
   const runApply = async (): Promise<void> => {
     setConfirming(false);
     setApplying(true);
     setNote(null);
+    setApplyError(null);
+    setApplyMessage(null);
     try {
       const outcome = await client.applyUpdate();
       if (outcome.state === "unavailable") {
-        // 没装成：恢复可操作，原因照原文给（"还没有下载好的更新包""启动安装器失败：…"）
+        // 没更新成：恢复可操作，原因照原文给（非便携目录、包校验失败等）
         setApplying(false);
-        setNote({ text: outcome.reason, tone: "bad" });
+        setApplyError(outcome.reason);
         return;
       }
-      // 成功不再往 note 里塞一句："正在启动安装器…"由 applying 那一行显示，
-      // 两处都说一遍会让用户以为发生了两次
+      setApplyMessage(outcome.message);
     } catch (cause) {
       setApplying(false);
-      setNote(noteFromError(cause));
+      setApplyError(errorText(cause));
     }
   };
 
@@ -509,12 +576,15 @@ export function UpdateSection({ client }: { client: HibotClient }): React.JSX.El
       downloading={downloading}
       confirming={confirming}
       applying={applying}
+      applyError={applyError}
+      applyMessage={applyMessage}
       onChange={setSettings}
       onSave={() => void save()}
       onCheck={() => void check()}
       onDownload={() => void runDownload()}
       onAskApply={() => {
         setNote(null);
+        setApplyError(null);
         setConfirming(true);
       }}
       onCancelApply={() => setConfirming(false)}
